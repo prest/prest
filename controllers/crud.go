@@ -14,6 +14,7 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/queryguard"
 	"github.com/prest/prest/v2/rowbudget"
 
 	"github.com/structy/log"
@@ -47,7 +48,14 @@ func (h *CRUDHandler) bound(r *http.Request) *CRUDHandler {
 }
 
 // NewCRUDHandler creates a CRUDHandler.
+//
+// Table statements run through deps.TableExecutor, which Query Guard decorates
+// when enabled; callers that build Deps by hand fall back to deps.Executor.
 func NewCRUDHandler(deps Deps) *CRUDHandler {
+	executor := deps.TableExecutor
+	if executor == nil {
+		executor = deps.Executor
+	}
 	maxBatchRecords := deps.MaxBatchRecords
 	if maxBatchRecords <= 0 {
 		maxBatchRecords = config.DefaultHTTPMaxBatchRecords
@@ -55,7 +63,7 @@ func NewCRUDHandler(deps Deps) *CRUDHandler {
 	return &CRUDHandler{
 		builder:  deps.Builder,
 		sql:      deps.SQL,
-		executor: deps.Executor,
+		executor: executor,
 		perms:    deps.Perms,
 		db:       deps.DB,
 		cache:    deps.Cache,
@@ -224,6 +232,10 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 	sc := runQuery(ctx, sqlSelect, values...)
 	if err = sc.Err(); err != nil {
 		log.Errorln(logsafe.Error(err))
+		if rejection, ok := queryguard.Rejection(err); ok {
+			jsonGuardError(w, rejection)
+			return
+		}
 		writeStatementError(w, err, schema, table, "", "")
 		return
 	}

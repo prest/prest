@@ -33,6 +33,7 @@ type Deps struct {
 	Catalog         adapters.CatalogQuerier
 	Builder         adapters.RequestQueryBuilder
 	Executor        adapters.QueryExecutor
+	TableExecutor   adapters.QueryExecutor
 	SQL             adapters.SQLBuilder
 	Dialect         adapters.Dialect
 	Perms           adapters.PermissionsChecker
@@ -79,6 +80,7 @@ func NewDepsFromConfig(p *config.Prest) Deps {
 		Catalog:             p.Adapter,
 		Builder:             p.Adapter,
 		Executor:            p.Adapter,
+		TableExecutor:       p.Adapter,
 		SQL:                 p.Adapter,
 		Dialect:             dialect,
 		Perms:               p.Adapter,
