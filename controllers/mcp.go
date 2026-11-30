@@ -265,6 +265,8 @@ func (h *MCPHandler) dispatchRPC(r *http.Request, method string, params json.Raw
 		return map[string]any{"tools": tools}, nil
 	case "tools/call":
 		return h.callTool(r, params)
+	case "ping":
+		return map[string]any{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported method: %s", method)
 	}
