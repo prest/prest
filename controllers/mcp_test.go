@@ -380,6 +380,18 @@ func TestMCPHandler_HandleRPC_AcceptsUnknownFields(t *testing.T) {
 	require.Equal(t, "2025-06-18", result["protocolVersion"])
 }
 
+func TestMCPHandler_Ping_ReturnsEmptyResult(t *testing.T) {
+	t.Parallel()
+
+	h := NewMCPHandler(Deps{})
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":"123","method":"ping"}`)
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", body))
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"jsonrpc":"2.0","id":"123","result":{}}`, rec.Body.String())
+}
+
 func TestMCPHandler_DispatchRPC_ToolsList(t *testing.T) {
 	t.Parallel()
 

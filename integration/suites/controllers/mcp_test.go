@@ -131,6 +131,24 @@ func TestMCPInitializeAcceptsMeta(t *testing.T) {
 	assert.Equal(t, "prest", resp.Result.ServerInfo.Name)
 }
 
+func TestMCPPing(t *testing.T) {
+	base := helpers.ServerURL(t)
+	payload := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      "ping-1",
+		"method":  "ping",
+	}
+
+	// MCP clients send ping to check the connection is alive.
+	// Expected to succeed with HTTP status OK and an empty result.
+	testutils.DoRequest(
+		t, base+"/_mcp",
+		payload, http.MethodPost, http.StatusOK, "MCPPing",
+		`"id":"ping-1"`,
+		`"result":{}`,
+	)
+}
+
 func TestMCPToolsList(t *testing.T) {
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
