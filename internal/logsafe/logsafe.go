@@ -6,7 +6,9 @@ import (
 )
 
 var (
-	passwordKV = regexp.MustCompile(`(?i)password=(?:'[^']*'|"[^"]*"|[^\s'"]+)`)
+	// The first alternative reads \' and \\ as escapes, as a libpq key=value
+	// string does; the second still redacts a quoted value that is not escaped.
+	passwordKV = regexp.MustCompile(`(?i)password=(?:'(?:\\.|[^'\\])*'|'[^']*'|"[^"]*"|[^\s'"]+)`)
 	// The password group is greedy so it consumes up to the LAST "@" before
 	// the host rather than the first: a password containing "@" (e.g.
 	// postgres://user:p@ss@word@host/db) would otherwise leave everything

@@ -1317,3 +1317,73 @@ func TestAddDatabaseToPool_WrapsConnectErrors(t *testing.T) {
 		require.NotContains(t, err.Error(), "dbhost")
 	})
 }
+
+// Every configured value must reach lib/pq as written. Unquoted, a space ends
+// the value early and the driver reports `missing "=" after "ports"` (#350).
+func TestURI_ValuesRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{"plain", "plain"},
+		{"space", "dead ports"}, // no comma: in host it separates a list
+		{"injected pair", "x host=evil.example"},
+		{"single quote", "it's"},
+		{"backslash", `a\b`},
+		{"trailing backslash", `a\`},
+		{"wrapped in quotes", "'quoted'"},
+		{"newline", "a\nb"},
+		{"equals", "a=b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			v := tt.value
+			single := &config.Prest{
+				PGUser: v, PGPass: v, PGDatabase: v, PGHost: v, PGPort: 5432,
+				PGSSLMode: "disable", PGConnTimeout: 10,
+				PGSSLCert: v, PGSSLKey: v, PGSSLRootCert: v,
+			}
+			profile := config.DatabaseConf{
+				User: v, Pass: v, Database: v, Host: v, Port: 5432,
+				SSL: config.DatabaseSSLConf{Mode: "disable", Cert: v, Key: v, RootCert: v},
+			}
+			uris := map[string]string{
+				"single database":         NewManager(single).GetURI(""),
+				"requested name":          NewManager(single).GetURI(v),
+				"profile":                 BuildURI(profile, &config.Prest{PGConnTimeout: 10}),
+				"profile, all by default": BuildURI(config.DatabaseConf{}, single),
+			}
+			for source, uri := range uris {
+				got, err := pq.NewConfig(uri)
+				require.NoError(t, err, source)
+				require.Equal(t, v, got.User, source)
+				require.Equal(t, v, got.Password, source)
+				require.Equal(t, v, got.Database, source)
+				require.Equal(t, v, got.Host, source)
+				if source == "profile, all by default" {
+					continue // SSL files are not inherited from the defaults
+				}
+				require.Equal(t, v, got.SSLCert, source)
+				require.Equal(t, v, got.SSLKey, source)
+				require.Equal(t, v, got.SSLRootCert, source)
+			}
+		})
+	}
+}
+
+// An unset value must not swallow the pair after it (`user= dbname=db` is read
+// by lib/pq as the user "dbname=db").
+func TestGetURI_EmptyValueKeepsNextPair(t *testing.T) {
+	t.Parallel()
+
+	got, err := pq.NewConfig(NewManager(&config.Prest{
+		PGDatabase: "db", PGHost: "h", PGPort: 5432, PGSSLMode: "disable", PGConnTimeout: 10,
+	}).GetURI(""))
+	require.NoError(t, err)
+	require.Equal(t, "db", got.Database)
+	require.NotEqual(t, "dbname=db", got.User)
+}
