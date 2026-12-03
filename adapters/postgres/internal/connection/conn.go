@@ -101,7 +101,8 @@ func (m *Manager) hasRegistry() bool {
 	return m.cfg.HasDatabaseRegistry()
 }
 
-// GetURI postgres connection URI for alias or legacy database name.
+// GetURI postgres connection URI for alias or legacy database name. Values are
+// quoted as BuildURI quotes them.
 func (m *Manager) GetURI(name string) string {
 	if conf, ok := m.cfg.ProfileByAlias(name); ok {
 		return BuildURI(conf, m.cfg)
@@ -112,23 +113,23 @@ func (m *Manager) GetURI(name string) string {
 		dbName = m.cfg.PGDatabase
 	}
 	dbURI := fmt.Sprintf("user=%s dbname=%s host=%s port=%v sslmode=%v connect_timeout=%d",
-		m.cfg.PGUser,
-		dbName,
-		m.cfg.PGHost,
+		quoteURIValue(m.cfg.PGUser),
+		quoteURIValue(dbName),
+		quoteURIValue(m.cfg.PGHost),
 		m.cfg.PGPort,
-		m.cfg.PGSSLMode,
+		quoteURIValue(m.cfg.PGSSLMode),
 		m.cfg.PGConnTimeout)
 	if m.cfg.PGPass != "" {
-		dbURI += " password=" + m.cfg.PGPass
+		dbURI += " password=" + quoteURIValue(m.cfg.PGPass)
 	}
 	if m.cfg.PGSSLCert != "" {
-		dbURI += " sslcert=" + m.cfg.PGSSLCert
+		dbURI += " sslcert=" + quoteURIValue(m.cfg.PGSSLCert)
 	}
 	if m.cfg.PGSSLKey != "" {
-		dbURI += " sslkey=" + m.cfg.PGSSLKey
+		dbURI += " sslkey=" + quoteURIValue(m.cfg.PGSSLKey)
 	}
 	if m.cfg.PGSSLRootCert != "" {
-		dbURI += " sslrootcert=" + m.cfg.PGSSLRootCert
+		dbURI += " sslrootcert=" + quoteURIValue(m.cfg.PGSSLRootCert)
 	}
 	if m.cfg.PGTimezone != "" {
 		dbURI += " timezone=" + m.cfg.PGTimezone
@@ -136,7 +137,9 @@ func (m *Manager) GetURI(name string) string {
 	return dbURI
 }
 
-// BuildURI builds a postgres connection URI from a database profile.
+// BuildURI builds a postgres connection URI from a database profile. Values are
+// quoted when needed, so a space in one cannot end it early; the timezone is
+// validated at load and stays bare because withoutTimezone strips it by shape.
 func BuildURI(conf config.DatabaseConf, defaults *config.Prest) string {
 	tz := conf.Timezone
 	if tz == "" {
@@ -168,26 +171,26 @@ func BuildURI(conf config.DatabaseConf, defaults *config.Prest) string {
 	}
 
 	dbURI := fmt.Sprintf("user=%s dbname=%s host=%s port=%v sslmode=%v connect_timeout=%d",
-		user,
-		dbName,
-		host,
+		quoteURIValue(user),
+		quoteURIValue(dbName),
+		quoteURIValue(host),
 		port,
-		sslMode,
+		quoteURIValue(sslMode),
 		defaults.PGConnTimeout,
 	)
 	if conf.Pass != "" {
-		dbURI += " password=" + conf.Pass
+		dbURI += " password=" + quoteURIValue(conf.Pass)
 	} else if defaults.PGPass != "" {
-		dbURI += " password=" + defaults.PGPass
+		dbURI += " password=" + quoteURIValue(defaults.PGPass)
 	}
 	if conf.SSL.Cert != "" {
-		dbURI += " sslcert=" + conf.SSL.Cert
+		dbURI += " sslcert=" + quoteURIValue(conf.SSL.Cert)
 	}
 	if conf.SSL.Key != "" {
-		dbURI += " sslkey=" + conf.SSL.Key
+		dbURI += " sslkey=" + quoteURIValue(conf.SSL.Key)
 	}
 	if conf.SSL.RootCert != "" {
-		dbURI += " sslrootcert=" + conf.SSL.RootCert
+		dbURI += " sslrootcert=" + quoteURIValue(conf.SSL.RootCert)
 	}
 	if tz != "" {
 		dbURI += " timezone=" + tz

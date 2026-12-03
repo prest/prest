@@ -37,6 +37,16 @@ func TestError_passwordKV(t *testing.T) {
 			input: `connect failed: password="s3cret!" dbname=db`,
 			want:  `connect failed: password=*** dbname=db`,
 		},
+		{
+			name:  "single-quoted with escaped quote and backslash",
+			input: `connect failed: password='it\'s a \\ s3cret' dbname=db`,
+			want:  `connect failed: password=*** dbname=db`,
+		},
+		{
+			name:  "single-quoted ending in a bare backslash",
+			input: `connect failed: password='s3cret\' dbname=db`,
+			want:  `connect failed: password=*** dbname=db`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -306,6 +306,34 @@ func TestExecuteFromScripts_RejectsUnregisteredDatabase(t *testing.T) {
 	}
 }
 
+// TestExecuteFromScripts_SurvivesMalformedDatabaseName replays issue #350: one
+// request for a database name with a space used to become the server's current
+// database, and every later script failed with `missing "=" after "ports,"`.
+func TestExecuteFromScripts_SurvivesMalformedDatabaseName(t *testing.T) {
+	base := helpers.ServerURL(t)
+	const script = "/_QUERIES/fulltable/get_all?field1=gopher"
+
+	var testCases = []struct {
+		description string
+		url         string
+	}{
+		{"scanner probe from the issue is rejected", "/dead%20ports,/blabla.bak"},
+		{"table route with the same database is rejected", "/dead%20ports,/public/test"},
+		{"script route with the same database is rejected", "/_QUERIES/dead%20ports,/fulltable/get_all?field1=gopher"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			// The malformed name is refused before any connection is attempted.
+			testutils.DoRequest(t, base+tc.url, nil, "GET", http.StatusBadRequest,
+				"MalformedDatabase", "database not registered")
+
+			// The next script on the default database is unaffected.
+			testutils.DoRequest(t, base+script, nil, "GET", http.StatusOK, "ExecuteFromScripts")
+		})
+	}
+}
+
 func TestRenderWithXML(t *testing.T) {
 	base := helpers.ServerURL(t)
 
