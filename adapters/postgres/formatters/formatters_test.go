@@ -29,6 +29,10 @@ func TestFormatArray(t *testing.T) {
 		// numbers decoded without UseNumber arrive as float64
 		{"float array", []interface{}{float64(1), 2.5}, `{1,2.5}`},
 		{"mixed array", []interface{}{json.Number("3"), "x"}, `{3,"x"}`},
+		// JSON booleans and nulls inside an array must not be dropped
+		{"bool array", []interface{}{true, false}, `{true,false}`},
+		{"bool after string", []interface{}{"a", true}, `{"a",true}`},
+		{"null in array", []interface{}{"a", nil, "b"}, `{"a",NULL,"b"}`},
 	}
 
 	// define interface array
