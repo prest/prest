@@ -49,10 +49,33 @@ func TestParseRequestSettings(t *testing.T) {
 		require.False(t, cfg.PGRequestSettings)
 	})
 
-	t.Run("a value that is not a boolean leaves it off without failing startup", func(t *testing.T) {
+	t.Run("an env value that is not a boolean warns and leaves it off", func(t *testing.T) {
+		logs := captureSlog(t)
 		cfg := parseRequestSettingsFile(t, "[pg]\nrequest_settings = true\n",
 			map[string]string{"PREST_PG_REQUEST_SETTINGS": "yes please"})
 		require.False(t, cfg.PGRequestSettings)
+		require.Contains(t, logs.String(), "pg.request_settings is not a boolean")
+	})
+
+	// viper's GetBool reads "yes please" as false and 1 as true without a
+	// word, so the config file value is read strictly too.
+	for name, toml := range map[string]string{
+		"a string": "[pg]\nrequest_settings = \"yes please\"\n",
+		"a number": "[pg]\nrequest_settings = 1\n",
+	} {
+		t.Run("a config file value that is "+name+" warns and leaves it off", func(t *testing.T) {
+			logs := captureSlog(t)
+			cfg := parseRequestSettingsFile(t, toml, nil)
+			require.False(t, cfg.PGRequestSettings)
+			require.Contains(t, logs.String(), "pg.request_settings is not a boolean")
+		})
+	}
+
+	t.Run("a quoted boolean in the config file is read", func(t *testing.T) {
+		logs := captureSlog(t)
+		cfg := parseRequestSettingsFile(t, "[pg]\nrequest_settings = \"true\"\n", nil)
+		require.True(t, cfg.PGRequestSettings)
+		require.NotContains(t, logs.String(), "pg.request_settings")
 	})
 
 	// A MySQL root engine can still serve Postgres registry entries, so the

@@ -131,9 +131,13 @@ application_name = "prestd"
 # local to that transaction. Read them with current_setting, e.g. in a row
 # level security policy:
 #   current_setting('request.jwt.claims', true)::json->>'sub'
-# Credential headers (Authorization, Cookie, X-Api-Key, ...) are never
-# included. Each statement then costs a BEGIN, a set_config and a COMMIT
-# more. Off by default. Postgres and TimescaleDB only; MySQL ignores it.
+# Authorization, Proxy-Authorization, Cookie, X-Api-Key, X-Auth-Token and
+# X-Access-Token are left out of request.headers; strip any other header that
+# carries a secret before it reaches pREST. Row level security also needs
+# ALTER TABLE ... ENABLE ROW LEVEL SECURITY. Each statement then costs a
+# BEGIN, a set_config and a COMMIT more. A value that is not a boolean logs a
+# warning and leaves this off. Off by default. Postgres and TimescaleDB only;
+# MySQL ignores it.
 # Env: PREST_DB_REQUEST_SETTINGS / PREST_PG_REQUEST_SETTINGS.
 # request_settings = false
 

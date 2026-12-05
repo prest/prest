@@ -197,7 +197,7 @@ runs is then wrapped in a transaction that first sets:
 |---------|-------|
 | `request.method` | `GET`, `POST`, ... |
 | `request.path` | `/prest/public/orders` |
-| `request.headers` | JSON object of the request headers, keyed by lower-case name. Credential headers (`Authorization`, `Cookie`, `X-Api-Key`, ...) are left out |
+| `request.headers` | JSON object of the request headers, keyed by lower-case name, without `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`, `X-Auth-Token` and `X-Access-Token` |
 | `request.jwt.claims` | JSON object of the claims of the bearer token pREST verified (`jwt.default` or `auth.enabled`); `{}` without one |
 
 The settings are local to that transaction, so a pooled connection never
@@ -206,6 +206,7 @@ and row level security policies read them with `current_setting`:
 
 ```sql
 -- each caller sees only their own rows
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
 CREATE POLICY own_orders ON orders
     USING (owner = current_setting('request.jwt.claims', true)::json->>'sub');
 
@@ -213,11 +214,13 @@ CREATE POLICY own_orders ON orders
 NEW.updated_by := current_setting('request.jwt.claims', true)::json->'UserInfo'->>'username';
 ```
 
-Row level security never applies to superusers or `BYPASSRLS` roles, and
-applies to a table's owner only with `FORCE ROW LEVEL SECURITY`, so connect
-pREST as a role that is none of these. `[cache]` keys responses by URL and
-`/auth` user only: leave it off for endpoints whose result depends on other
-claims or on headers.
+Only the credential headers listed above are left out of `request.headers`:
+strip any other header that carries a secret, such as
+`X-Amz-Security-Token`, before requests reach pREST. Row level security never
+applies to superusers or `BYPASSRLS` roles, and applies to a table's owner
+only with `FORCE ROW LEVEL SECURITY`, so connect pREST as a role that is none
+of these. `[cache]` keys responses by URL and `/auth` user only: leave it off
+for endpoints whose result depends on other claims or on headers.
 
 Each statement costs a `BEGIN`, a `set_config` and a `COMMIT` more, and is
 prepared in its transaction instead of being reused from the `pg.cache`
