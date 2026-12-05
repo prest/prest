@@ -124,6 +124,18 @@ cache = true
 # fallback_application_name, so an application_name already in the URL wins.
 # Empty disables. Env: PREST_DB_APPLICATION_NAME / PREST_PG_APPLICATION_NAME.
 application_name = "prestd"
+# Expose each request to SQL, the way PostgREST does: every statement of a
+# table or /_QUERIES request runs in a transaction that first sets
+# request.method, request.path, request.headers (JSON, lower-case names) and
+# request.jwt.claims (JSON of the verified bearer token, {} without one),
+# local to that transaction. Read them with current_setting, e.g. in a row
+# level security policy:
+#   current_setting('request.jwt.claims', true)::json->>'sub'
+# Credential headers (Authorization, Cookie, X-Api-Key, ...) are never
+# included. Each statement then costs a BEGIN, a set_config and a COMMIT
+# more. Off by default. Postgres and TimescaleDB only; MySQL ignores it.
+# Env: PREST_DB_REQUEST_SETTINGS / PREST_PG_REQUEST_SETTINGS.
+# request_settings = false
 
 # TLS for the connection to PostgreSQL itself. This is unrelated to [https]
 # above, which is about pREST's own HTTP listener.

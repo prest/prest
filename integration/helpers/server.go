@@ -64,6 +64,13 @@ func RequestIDServerURL(t *testing.T) string {
 	return envURL(t, "PREST_REQUEST_ID_TEST_URL")
 }
 
+// RequestSettingsServerURL returns the base URL for the prestd service started
+// with PREST_PG_REQUEST_SETTINGS=true (the auth-enabled service).
+func RequestSettingsServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_REQUEST_SETTINGS_TEST_URL")
+}
+
 // RegistryServerURL returns the base URL for the prestd service configured with
 // a [[databases]] registry (MySQL: testdata/prest_mysql_registry.toml).
 func RegistryServerURL(t *testing.T) string {

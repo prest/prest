@@ -91,3 +91,23 @@ CREATE TABLE returning_errors(id serial PRIMARY KEY, code text UNIQUE, qty int C
 CREATE TABLE write_fields_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
 INSERT INTO write_fields_restricted(name) VALUES ('alice');
 CREATE TABLE write_only_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
+
+-- pg.request_settings fixtures (integration/postgres/controllers/request_settings_test.go).
+-- The trigger stamps every written row with the method and the /auth user of
+-- the request, as an audit trigger would; the view reads the settings of the
+-- request that selects it.
+CREATE TABLE request_settings_audit(id serial PRIMARY KEY, note text, username text, method text);
+CREATE FUNCTION request_settings_stamp() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.username := current_setting('request.jwt.claims', true)::json->'UserInfo'->>'username';
+    NEW.method := current_setting('request.method', true);
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER request_settings_stamp BEFORE INSERT OR UPDATE ON request_settings_audit
+    FOR EACH ROW EXECUTE FUNCTION request_settings_stamp();
+CREATE VIEW request_settings_view AS SELECT
+    current_setting('request.method', true) AS method,
+    current_setting('request.path', true) AS path,
+    current_setting('request.headers', true)::json->>'x-tenant' AS tenant,
+    current_setting('request.jwt.claims', true)::json->'UserInfo'->>'username' AS username;

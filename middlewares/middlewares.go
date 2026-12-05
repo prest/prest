@@ -2,6 +2,7 @@ package middlewares
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -95,7 +96,8 @@ func AuthMiddleware(settings AuthSettings) negroni.Handler {
 				return
 			}
 			claims := auth.Claims{}
-			if err := tok.Claims([]byte(settings.JWTKey), &claims); err != nil {
+			var rawClaims json.RawMessage
+			if err := tok.Claims([]byte(settings.JWTKey), &claims, &rawClaims); err != nil {
 				http.Error(rw, fmt.Sprintf(jsonErrFormat, err.Error()), http.StatusUnauthorized)
 				return
 			}
@@ -106,6 +108,7 @@ func AuthMiddleware(settings AuthSettings) negroni.Handler {
 
 			ctx := r.Context()
 			ctx = context.WithValue(ctx, pctx.UserInfoKey, claims.UserInfo)
+			ctx = context.WithValue(ctx, pctx.JWTClaimsKey, rawClaims)
 			r = r.WithContext(ctx)
 		}
 
@@ -246,7 +249,8 @@ func JwtMiddleware(key string, JWKSet, algo string, whitelist []string) (negroni
 			}
 		}
 
-		if err := tok.Claims(rawkey, &out); err != nil {
+		var rawClaims json.RawMessage
+		if err := tok.Claims(rawkey, &out, &rawClaims); err != nil {
 			http.Error(w, fmt.Sprintf(jsonErrFormat, ErrJWTValidate.Error()), http.StatusUnauthorized)
 			return
 		}
@@ -254,7 +258,7 @@ func JwtMiddleware(key string, JWKSet, algo string, whitelist []string) (negroni
 			http.Error(w, fmt.Sprintf(jsonErrFormat, err.Error()), http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), pctx.JWTClaimsKey, rawClaims)))
 	}), nil
 }
 

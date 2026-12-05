@@ -23,7 +23,7 @@ type QueryStack struct {
 // NewQueryStack builds the middleware chain for /_QUERIES execution routes.
 func NewQueryStack(cfg *config.Prest, perms adapters.ScriptPermissionsChecker) *QueryStack {
 	qc := cfg.QueriesConf
-	handlers := make([]negroni.Handler, 0, 2)
+	handlers := make([]negroni.Handler, 0, 3)
 
 	requireAuth := qc.Restrict || cfg.AuthEnabled
 	if requireAuth {
@@ -36,7 +36,7 @@ func NewQueryStack(cfg *config.Prest, perms adapters.ScriptPermissionsChecker) *
 	if qc.Restrict {
 		handlers = append(handlers, ScriptAccessControl(perms))
 	}
-	return &QueryStack{handlers: handlers}
+	return &QueryStack{handlers: withRequestSettings(handlers, cfg)}
 }
 
 // Handlers returns the negroni handlers for this stack.
