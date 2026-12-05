@@ -17,7 +17,7 @@ type CRUDStack struct {
 func NewCRUDStack(cfg *config.Prest, plg *plugins.Plugins) *CRUDStack {
 	perms := cfg.Adapter
 	return &CRUDStack{
-		handlers: []negroni.Handler{
+		handlers: withRequestSettings([]negroni.Handler{
 			AuthMiddleware(AuthSettings{
 				Enabled:      cfg.AuthEnabled,
 				JWTKey:       cfg.JWTKey,
@@ -27,14 +27,14 @@ func NewCRUDStack(cfg *config.Prest, plg *plugins.Plugins) *CRUDStack {
 			ExposureMiddleware(cfg.ExposeConf),
 			CacheMiddleware(&cfg.Cache, cfg.JWTWhiteList),
 			plg.Middleware(),
-		},
+		}, cfg),
 	}
 }
 
 // NewCRUDStackWithPerms builds the CRUD middleware chain with an explicit permissions checker.
 func NewCRUDStackWithPerms(cfg *config.Prest, plg *plugins.Plugins, perms adapters.PermissionsChecker) *CRUDStack {
 	return &CRUDStack{
-		handlers: []negroni.Handler{
+		handlers: withRequestSettings([]negroni.Handler{
 			AuthMiddleware(AuthSettings{
 				Enabled:      cfg.AuthEnabled,
 				JWTKey:       cfg.JWTKey,
@@ -44,7 +44,7 @@ func NewCRUDStackWithPerms(cfg *config.Prest, plg *plugins.Plugins, perms adapte
 			ExposureMiddleware(cfg.ExposeConf),
 			CacheMiddleware(&cfg.Cache, cfg.JWTWhiteList),
 			plg.Middleware(),
-		},
+		}, cfg),
 	}
 }
 

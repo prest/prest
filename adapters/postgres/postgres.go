@@ -1156,7 +1156,21 @@ func (adapter *postgres) QueryCtx(ctx context.Context, SQL string, params ...int
 	// fixed pREST-built statement. INSERT/UPDATE/DELETE, which scripts cannot reach
 	// through this path, still log their SQL at debug level.
 	slog.Debug("generated SQL", "parameter_count", len(params))
-	p, err := adapter.Prepare(db, SQL)
+	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.query(ctx, db, tx, SQL, params...)
+	})
+}
+
+// query runs the aggregated SELECT built by QueryCtx on tx, or on db when tx
+// is nil.
+func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+	var p *sql.Stmt
+	var err error
+	if tx != nil {
+		p, err = adapter.PrepareTxContext(ctx, tx, SQL)
+	} else {
+		p, err = adapter.Prepare(db, SQL)
+	}
 	if err != nil {
 		slog.Error("log details", "err", err)
 		return &scanner.PrestScanner{Error: err}
@@ -1236,7 +1250,21 @@ func (adapter *postgres) QueryCountCtx(ctx context.Context, SQL string, params .
 		return &scanner.PrestScanner{Error: err}
 	}
 	slog.Debug("generated SQL", "sql", SQL, "parameter_count", len(params))
-	p, err := adapter.Prepare(db, SQL)
+	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.queryCount(ctx, db, tx, SQL, params...)
+	})
+}
+
+// queryCount runs the count query of QueryCountCtx on tx, or on db when tx is
+// nil.
+func (adapter *postgres) queryCount(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+	var p *sql.Stmt
+	var err error
+	if tx != nil {
+		p, err = adapter.PrepareTxContext(ctx, tx, SQL)
+	} else {
+		p, err = adapter.Prepare(db, SQL)
+	}
 	if err != nil {
 		slog.Error("log details", "err", err)
 		return &scanner.PrestScanner{Error: err}
@@ -1380,6 +1408,12 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 			return
 		}
 	}()
+	if settings, ok := pctx.RequestSettingsFromContext(ctx); ok {
+		if err = applyRequestSettings(ctx, tx, settings); err != nil {
+			slog.Error("could not apply request settings", "err", logsafe.Error(err))
+			return &scanner.PrestScanner{Error: err}
+		}
+	}
 	for i := range keys {
 		if strings.HasPrefix(keys[i], `"`) {
 			keys[i], err = strconv.Unquote(keys[i])
@@ -1468,7 +1502,15 @@ func (adapter *postgres) BatchInsertValuesCtx(ctx context.Context, SQL string, v
 		slog.Error("log details", "err", logsafe.Error(err))
 		return &scanner.PrestScanner{Error: err}
 	}
-	stmt, err := adapter.fullInsert(ctx, db, nil, SQL)
+	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.batchInsertValues(ctx, db, tx, SQL, values...)
+	})
+}
+
+// batchInsertValues runs the multi-row INSERT of BatchInsertValuesCtx on tx,
+// or on db when tx is nil.
+func (adapter *postgres) batchInsertValues(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, values ...interface{}) adapters.Scanner {
+	stmt, err := adapter.fullInsert(ctx, db, tx, SQL)
 	if err != nil {
 		slog.Error("log details", "err", err)
 		return &scanner.PrestScanner{Error: err}
@@ -1543,7 +1585,9 @@ func (adapter *postgres) InsertCtx(ctx context.Context, SQL string, params ...in
 		slog.Error("log details", "err", logsafe.Error(err))
 		return &scanner.PrestScanner{Error: err}
 	}
-	return adapter.insert(ctx, db, nil, SQL, params...)
+	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.insert(ctx, db, tx, SQL, params...)
+	})
 }
 
 // InsertWithTransaction execute insert sql into a table
@@ -1587,7 +1631,9 @@ func (adapter *postgres) DeleteCtx(ctx context.Context, SQL string, params ...in
 		slog.Error("log details", "err", logsafe.Error(err))
 		return &scanner.PrestScanner{Error: err}
 	}
-	return adapter.delete(ctx, db, nil, SQL, params...)
+	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.delete(ctx, db, tx, SQL, params...)
+	})
 }
 
 // DeleteWithTransaction execute delete sql into a table
@@ -1719,7 +1765,9 @@ func (adapter *postgres) UpdateCtx(ctx context.Context, SQL string, params ...in
 		slog.Error("log details", "err", logsafe.Error(err))
 		return &scanner.PrestScanner{Error: err}
 	}
-	return adapter.update(ctx, db, nil, SQL, params...)
+	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.update(ctx, db, tx, SQL, params...)
+	})
 }
 
 // UpdateWithTransaction execute update sql into a table

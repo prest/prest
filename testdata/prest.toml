@@ -122,6 +122,17 @@ fields = ["id", "name"]
 name = "write_only_restricted"
 permissions = ["write", "delete"]
 
+# pg.request_settings fixtures: the auth service exposes the request to SQL.
+[[access.tables]]
+name = "request_settings_audit"
+permissions = ["read", "write"]
+fields = ["id", "note", "username", "method"]
+
+[[access.tables]]
+name = "request_settings_view"
+permissions = ["read"]
+fields = ["method", "path", "tenant", "username"]
+
 
 # Access for user
 [[access.tables]]

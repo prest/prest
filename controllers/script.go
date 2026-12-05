@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/internal/credheader"
 	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/middlewares"
 
@@ -160,30 +161,17 @@ type scriptError struct {
 func (e scriptError) Error() string { return e.public }
 func (e scriptError) Unwrap() error { return e.cause }
 
-// isCredentialHeader reports whether a header carries a caller credential, which
-// must never reach a script template with its real value.
-// sanitizeScriptParam screens for SQL composition, not for secrecy: a bearer
-// token or session cookie is plain base64url text and passes its allow-list
+// extractHeaders gets from the given request the headers and populate the provided templateData accordingly.
+// Values are routed through sanitizeScriptParam, the same gate used for query
+// parameters, since templates interpolate headers into SQL exactly the same way.
+// Credential-bearing headers (credheader.Is) are blanked rather than sanitized:
+// sanitizeScriptParam screens for SQL composition, not for secrecy, and a bearer
+// token or session cookie is plain base64url text that passes its allow-list
 // untouched, so a template referencing one would interpolate the caller's
 // credential into the SQL string that adapters log at debug level. The key is
 // kept with an empty value — the same shape sanitizeScriptParam gives a rejected
 // value — so an existing template still renders a valid empty literal instead of
-// Go's "<no value>". Keys are in net/http canonical form, which is how they are
-// stored in Request.Header.
-func isCredentialHeader(name string) bool {
-	switch http.CanonicalHeaderKey(name) {
-	case "Authorization", "Proxy-Authorization", "Cookie",
-		"X-Api-Key", "X-Auth-Token", "X-Access-Token":
-		return true
-	default:
-		return false
-	}
-}
-
-// extractHeaders gets from the given request the headers and populate the provided templateData accordingly.
-// Values are routed through sanitizeScriptParam, the same gate used for query
-// parameters, since templates interpolate headers into SQL exactly the same way.
-// Credential-bearing headers are dropped entirely rather than sanitized.
+// Go's "<no value>".
 //
 // Unlike a query parameter, a rejected header does not fail the request: every
 // inbound header is screened here, not only the ones a template reads, and an
@@ -198,7 +186,7 @@ func extractHeaders(rq *http.Request, templateData map[string]interface{}) {
 	for key, value := range rq.Header {
 		// Credentials are withheld from the raw map too: blanking them is about
 		// secrecy, not SQL composition, so binding must not become a way around it.
-		if isCredentialHeader(key) {
+		if credheader.Is(key) {
 			headers[key] = ""
 			raw[key] = ""
 			continue

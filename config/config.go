@@ -114,6 +114,7 @@ type Prest struct {
 	PGSSLRootCert        string
 	PGTimezone           string // validated PostgreSQL session TimeZone; empty means the server default
 	PGApplicationName    string // pg.application_name: fallback application_name of pooled connections; empty disables
+	PGRequestSettings    bool   // pg.request_settings: run table and _QUERIES statements with the request's method, path, headers and JWT claims as transaction-local settings
 	ContextPath          string
 	PGMaxIdleConn        int
 	PGMaxOpenConn        int
