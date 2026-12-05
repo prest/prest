@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/cache"
 	"github.com/prest/prest/v2/config"
@@ -24,11 +23,11 @@ import (
 // serveRequestSettings runs req through handlers and returns the request
 // settings the handler after them saw; ok is false when there were none or the
 // request did not get that far.
-func serveRequestSettings(t *testing.T, req *http.Request, handlers ...negroni.Handler) (settings adapters.RequestSettings, ok bool) {
+func serveRequestSettings(t *testing.T, req *http.Request, handlers ...negroni.Handler) (settings pctx.RequestSettings, ok bool) {
 	t.Helper()
 	n := negroni.New(handlers...)
 	n.UseHandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		settings, ok = adapters.RequestSettingsFromContext(r.Context())
+		settings, ok = pctx.RequestSettingsFromContext(r.Context())
 	})
 	n.ServeHTTP(httptest.NewRecorder(), req)
 	return settings, ok
@@ -48,7 +47,7 @@ func signTestJWTWithClaims(t *testing.T, key string, extra map[string]any) strin
 	return token
 }
 
-func TestRequestSettingsMiddleware(t *testing.T) {
+func TestRequestSettings(t *testing.T) {
 	t.Parallel()
 
 	req := httptest.NewRequest(http.MethodPost, "http://api.example.com/prest/public/orders?_returning=*", nil)
@@ -62,27 +61,27 @@ func TestRequestSettingsMiddleware(t *testing.T) {
 	req.Header.Set("Cookie", "session=secret")
 	req.Header.Set("X-Api-Key", "secret-key")
 
-	settings, ok := serveRequestSettings(t, req, RequestSettingsMiddleware())
+	settings, ok := serveRequestSettings(t, req, RequestSettings())
 	require.True(t, ok)
 	require.Len(t, settings, 4)
-	require.Equal(t, "POST", settings[adapters.RequestMethodSetting])
-	require.Equal(t, "/prest/public/orders", settings[adapters.RequestPathSetting])
+	require.Equal(t, "POST", settings[pctx.RequestMethodSetting])
+	require.Equal(t, "/prest/public/orders", settings[pctx.RequestPathSetting])
 	require.JSONEq(t, `{
 		"host": "api.example.com",
 		"x-tenant": "acme",
 		"accept": "application/json, text/csv",
 		"x-note": "a<b&c"
-	}`, settings[adapters.RequestHeadersSetting])
-	require.Contains(t, settings[adapters.RequestHeadersSetting], `"x-note":"a<b&c"`, "values are not HTML-escaped")
-	require.NotContains(t, settings[adapters.RequestHeadersSetting], "secret")
+	}`, settings[pctx.RequestHeadersSetting])
+	require.Contains(t, settings[pctx.RequestHeadersSetting], `"x-note":"a<b&c"`, "values are not HTML-escaped")
+	require.NotContains(t, settings[pctx.RequestHeadersSetting], "secret")
 	// Without a verified token the claims are an empty object, so SQL can
 	// always cast them to json.
-	require.Equal(t, "{}", settings[adapters.RequestJWTClaimsSetting])
+	require.Equal(t, "{}", settings[pctx.RequestJWTClaimsSetting])
 }
 
 // The claims keep the token's key order and number digits; only whitespace
 // is dropped.
-func TestRequestSettingsMiddleware_Claims(t *testing.T) {
+func TestRequestSettings_Claims(t *testing.T) {
 	t.Parallel()
 
 	req := httptest.NewRequest(http.MethodGet, "/prest/public/orders", nil)
@@ -90,10 +89,10 @@ func TestRequestSettingsMiddleware_Claims(t *testing.T) {
 		"tenant_id": 12345678901234567890, "UserInfo": {"username": "alice"} }`)
 	req = req.WithContext(context.WithValue(req.Context(), pctx.JWTClaimsKey, raw))
 
-	settings, ok := serveRequestSettings(t, req, RequestSettingsMiddleware())
+	settings, ok := serveRequestSettings(t, req, RequestSettings())
 	require.True(t, ok)
 	require.Equal(t, `{"sub":"42","tenant_id":12345678901234567890,"UserInfo":{"username":"alice"}}`,
-		settings[adapters.RequestJWTClaimsSetting])
+		settings[pctx.RequestJWTClaimsSetting])
 }
 
 func TestJWTClaimsJSON_Unusable(t *testing.T) {
@@ -179,8 +178,8 @@ func TestNewCRUDStack_RequestSettings(t *testing.T) {
 
 	settings, ok := serveRequestSettings(t, req, stack.Handlers()...)
 	require.True(t, ok)
-	require.Equal(t, "/prest-test/public/test", settings[adapters.RequestPathSetting])
-	require.Contains(t, settings[adapters.RequestJWTClaimsSetting], `"username":"alice"`)
+	require.Equal(t, "/prest-test/public/test", settings[pctx.RequestPathSetting])
+	require.Contains(t, settings[pctx.RequestJWTClaimsSetting], `"username":"alice"`)
 }
 
 func TestNewCRUDStackWithPerms_RequestSettings(t *testing.T) {
@@ -203,7 +202,7 @@ func TestNewCRUDStackWithPerms_RequestSettings(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/prest-test/public/test", nil)
 	settings, ok := serveRequestSettings(t, req, stack.Handlers()...)
 	require.True(t, ok)
-	require.Equal(t, "{}", settings[adapters.RequestJWTClaimsSetting])
+	require.Equal(t, "{}", settings[pctx.RequestJWTClaimsSetting])
 }
 
 // The /_QUERIES stack gets the settings middleware even when it has no auth
@@ -218,7 +217,7 @@ func TestNewQueryStack_RequestSettings(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/_QUERIES/reports/daily", nil)
 	settings, ok := serveRequestSettings(t, req, stack.Handlers()...)
 	require.True(t, ok)
-	require.Equal(t, "GET", settings[adapters.RequestMethodSetting])
+	require.Equal(t, "GET", settings[pctx.RequestMethodSetting])
 
 	cfg = &config.Prest{AuthEnabled: true, JWTKey: testJWTHS256Key}
 	stack = NewQueryStack(cfg, stubScriptPerms{allow: true})

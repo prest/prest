@@ -186,47 +186,6 @@ Prefer binding for anything user-supplied, search phrases especially, since a
 phrase containing a common word such as `do`, `as` or `or` is exactly what the
 interpolation screen refuses.
 
-## Request settings in SQL
-
-Set `pg.request_settings = true` (`PREST_PG_REQUEST_SETTINGS=true`) to let SQL
-see who is calling and how, the way PostgREST does. Every statement a table
-route (`/{database}/{schema}/{table}`, `/batch/...`) or a `/_QUERIES` script
-runs is then wrapped in a transaction that first sets:
-
-| Setting | Value |
-|---------|-------|
-| `request.method` | `GET`, `POST`, ... |
-| `request.path` | `/prest/public/orders` |
-| `request.headers` | JSON object of the request headers, keyed by lower-case name, without `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`, `X-Auth-Token` and `X-Access-Token` |
-| `request.jwt.claims` | JSON object of the claims of the bearer token pREST verified (`jwt.default` or `auth.enabled`); `{}` without one |
-
-The settings are local to that transaction, so a pooled connection never
-carries them into another request. Views, functions, triggers, column defaults
-and row level security policies read them with `current_setting`:
-
-```sql
--- each caller sees only their own rows
-ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
-CREATE POLICY own_orders ON orders
-    USING (owner = current_setting('request.jwt.claims', true)::json->>'sub');
-
--- in a trigger: stamp the /auth user on every write
-NEW.updated_by := current_setting('request.jwt.claims', true)::json->'UserInfo'->>'username';
-```
-
-Only the credential headers listed above are left out of `request.headers`:
-strip any other header that carries a secret, such as
-`X-Amz-Security-Token`, before requests reach pREST. Row level security never
-applies to superusers or `BYPASSRLS` roles, and applies to a table's owner
-only with `FORCE ROW LEVEL SECURITY`, so connect pREST as a role that is none
-of these. `[cache]` keys responses by URL and `/auth` user only: leave it off
-for endpoints whose result depends on other claims or on headers.
-
-Each statement costs a `BEGIN`, a `set_config` and a `COMMIT` more, and is
-prepared in its transaction instead of being reused from the `pg.cache`
-statement cache. Off by default; Postgres and TimescaleDB only, MySQL ignores
-it. See [`samples/prest.sample.toml`](samples/prest.sample.toml).
-
 ## Request security (opt-in)
 
 The `[guard]` config section (env: `PREST_GUARD_*`) adds per-client rate

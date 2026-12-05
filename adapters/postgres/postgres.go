@@ -1408,7 +1408,7 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 			return
 		}
 	}()
-	if settings, ok := adapters.RequestSettingsFromContext(ctx); ok {
+	if settings, ok := pctx.RequestSettingsFromContext(ctx); ok {
 		if err = applyRequestSettings(ctx, tx, settings); err != nil {
 			slog.Error("could not apply request settings", "err", logsafe.Error(err))
 			return &scanner.PrestScanner{Error: err}

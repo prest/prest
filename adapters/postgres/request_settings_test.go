@@ -10,22 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/prest/prest/v2/adapters"
+	pctx "github.com/prest/prest/v2/context"
 )
 
-// testRequestSettings are the settings RequestSettingsMiddleware stores for a
-// request; applyRequestSettings binds them in name order.
-var testRequestSettings = adapters.RequestSettings{
-	adapters.RequestMethodSetting:    "POST",
-	adapters.RequestPathSetting:      "/db/public/users",
-	adapters.RequestHeadersSetting:   `{"x-tenant":"acme"}`,
-	adapters.RequestJWTClaimsSetting: `{"sub":"42"}`,
+// testRequestSettings are the settings middlewares.RequestSettings stores for
+// a request; applyRequestSettings binds them in name order.
+var testRequestSettings = pctx.RequestSettings{
+	pctx.RequestMethodSetting:    "POST",
+	pctx.RequestPathSetting:      "/db/public/users",
+	pctx.RequestHeadersSetting:   `{"x-tenant":"acme"}`,
+	pctx.RequestJWTClaimsSetting: `{"sub":"42"}`,
 }
 
 var setConfigSQL = regexp.QuoteMeta(`SELECT set_config($1, $2, true), set_config($3, $4, true), ` +
 	`set_config($5, $6, true), set_config($7, $8, true)`)
 
 func requestSettingsCtx() context.Context {
-	return adapters.WithRequestSettings(context.Background(), testRequestSettings)
+	return pctx.WithRequestSettings(context.Background(), testRequestSettings)
 }
 
 // expectRequestSettings expects the transaction a statement runs in when the
@@ -208,7 +209,7 @@ func TestRequestSettings_NoneRunsWithoutTransaction(t *testing.T) {
 
 	for name, ctx := range map[string]context.Context{
 		"no settings":    context.Background(),
-		"empty settings": adapters.WithRequestSettings(context.Background(), adapters.RequestSettings{}),
+		"empty settings": pctx.WithRequestSettings(context.Background(), pctx.RequestSettings{}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -13,11 +13,12 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/scanner"
+	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/internal/logsafe"
 )
 
 // inRequestTx runs exec for a statement of the request ctx belongs to. Without
-// request settings in ctx (adapters.WithRequestSettings) exec runs on db, as
+// request settings in ctx (pctx.WithRequestSettings) exec runs on db, as
 // before. With them it runs in a transaction that first applies every setting
 // with set_config(name, value, true): local settings end with the transaction,
 // so the pooled connection never carries one request's values into the next.
@@ -25,7 +26,7 @@ import (
 // it returns. The transaction commits when exec reports no error and rolls
 // back otherwise.
 func (adapter *postgres) inRequestTx(ctx context.Context, db *sqlx.DB, exec func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner) adapters.Scanner {
-	settings, ok := adapters.RequestSettingsFromContext(ctx)
+	settings, ok := pctx.RequestSettingsFromContext(ctx)
 	if !ok {
 		return exec(db, nil)
 	}
@@ -53,7 +54,7 @@ func (adapter *postgres) inRequestTx(ctx context.Context, db *sqlx.DB, exec func
 
 // applyRequestSettings sets every request setting local to tx in a single
 // statement. Names and values are both bound, so neither is parsed as SQL.
-func applyRequestSettings(ctx context.Context, tx *sql.Tx, settings adapters.RequestSettings) error {
+func applyRequestSettings(ctx context.Context, tx *sql.Tx, settings pctx.RequestSettings) error {
 	names := slices.Sorted(maps.Keys(settings))
 	calls := make([]string, len(names))
 	args := make([]any, 0, 2*len(names))

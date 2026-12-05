@@ -10,43 +10,41 @@ import (
 
 	"github.com/urfave/negroni/v3"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/internal/credheader"
 )
 
-// RequestSettingsMiddleware stores the settings pg.request_settings exposes to
-// SQL in the request context (adapters.WithRequestSettings): the method, the
-// path, the headers and the claims of the bearer token a JWT middleware
-// verified. The postgres adapter then runs each statement of the request in a
-// transaction that sets them first, where SQL reads them with
+// RequestSettings stores the settings pg.request_settings exposes to SQL in
+// the request context (pctx.WithRequestSettings): the method, the path, the
+// headers and the claims of the bearer token a JWT middleware verified. The
+// postgres adapter then runs each statement of the request in a transaction
+// that sets them first, where SQL reads them with
 // current_setting('request.jwt.claims', true) and the like.
 //
 // It must run after the auth and JWT middlewares, whose verified claims it
 // reads from the context.
-func RequestSettingsMiddleware() negroni.Handler {
+func RequestSettings() negroni.Handler {
 	return negroni.HandlerFunc(func(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 		ctx := r.Context()
-		settings := adapters.RequestSettings{
-			adapters.RequestMethodSetting:    r.Method,
-			adapters.RequestPathSetting:      r.URL.Path,
-			adapters.RequestHeadersSetting:   requestHeadersJSON(r),
-			adapters.RequestJWTClaimsSetting: jwtClaimsJSON(ctx),
+		settings := pctx.RequestSettings{
+			pctx.RequestMethodSetting:    r.Method,
+			pctx.RequestPathSetting:      r.URL.Path,
+			pctx.RequestHeadersSetting:   requestHeadersJSON(r),
+			pctx.RequestJWTClaimsSetting: jwtClaimsJSON(ctx),
 		}
-		next(w, r.WithContext(adapters.WithRequestSettings(ctx, settings)))
+		next(w, r.WithContext(pctx.WithRequestSettings(ctx, settings)))
 	})
 }
 
-// withRequestSettings ends a route stack's handlers with
-// RequestSettingsMiddleware when pg.request_settings is on. It goes last so it
-// sees the claims the auth middleware verified and the request as any plugin
-// middleware left it.
+// withRequestSettings ends a route stack's handlers with RequestSettings when
+// pg.request_settings is on. It goes last so it sees the claims the auth
+// middleware verified and the request as any plugin middleware left it.
 func withRequestSettings(handlers []negroni.Handler, cfg *config.Prest) []negroni.Handler {
 	if !cfg.PGRequestSettings {
 		return handlers
 	}
-	return append(handlers, RequestSettingsMiddleware())
+	return append(handlers, RequestSettings())
 }
 
 // requestHeadersJSON renders the request headers as a JSON object keyed by

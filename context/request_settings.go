@@ -1,10 +1,6 @@
-package adapters
+package context
 
-import (
-	"context"
-
-	pctx "github.com/prest/prest/v2/context"
-)
+import "context"
 
 // Names of the settings a request's statements can read with current_setting
 // when pg.request_settings is on. They are the names PostgREST uses, so SQL
@@ -30,12 +26,12 @@ type RequestSettings map[string]string
 
 // WithRequestSettings returns a copy of ctx carrying s.
 func WithRequestSettings(ctx context.Context, s RequestSettings) context.Context {
-	return context.WithValue(ctx, pctx.RequestSettingsKey, s)
+	return context.WithValue(ctx, RequestSettingsKey, s)
 }
 
 // RequestSettingsFromContext returns the settings WithRequestSettings stored
 // in ctx; ok is false when there are none.
 func RequestSettingsFromContext(ctx context.Context) (s RequestSettings, ok bool) {
-	s, _ = ctx.Value(pctx.RequestSettingsKey).(RequestSettings)
+	s, _ = ctx.Value(RequestSettingsKey).(RequestSettings)
 	return s, len(s) > 0
 }
