@@ -6,6 +6,7 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql"
+	"github.com/prest/prest/v2/adapters/timescaledb"
 	"github.com/prest/prest/v2/app"
 	"github.com/prest/prest/v2/config"
 
@@ -29,6 +30,7 @@ func TestNew_Registry_OneUnreachable_StartsAndRegistersLazy(t *testing.T) {
 	down, err := got.Adapters.Get("down")
 	require.NoError(t, err)
 	require.Equal(t, "*postgres.postgres", fmt.Sprintf("%T", down))
+	require.Equal(t, "down", down.GetDatabase(), "the lazy adapter selects its alias, like a connected one")
 	require.Equal(t, 1, dials["down_db"])
 
 	live, err := got.Adapters.Get("live")
@@ -108,4 +110,48 @@ func TestNew_DefaultAdapterIsFirstConfiguredAlias(t *testing.T) {
 		require.NoError(t, err)
 		require.Same(t, want, cfg.Adapter)
 	}
+}
+
+// TestNew_Registry_PostgresSelectsAlias: a postgres entry whose alias differs
+// from its physical database reports the alias as its current database, so a
+// request without {database} passes the registry check (#1135). Every dial
+// still targets the physical database.
+func TestNew_Registry_PostgresSelectsAlias(t *testing.T) {
+	var dsns []string
+	stubDBConnect(t, func(_, dsn string) (*sqlx.DB, error) {
+		dsns = append(dsns, dsn)
+		sqlxDB, _ := newPingableSQLMock(t)
+		return sqlxDB, nil
+	})
+
+	cfg := &config.Prest{Databases: []config.DatabaseConf{baseDBConf("main")}}
+	got, err := app.New(cfg)
+	require.NoError(t, err)
+
+	adapter, err := got.Adapters.Get("main")
+	require.NoError(t, err)
+	require.Equal(t, "*postgres.postgres", fmt.Sprintf("%T", adapter))
+	require.Equal(t, "main", adapter.GetDatabase())
+	require.True(t, adapter.IsRegistered(cfg.Adapter.GetDatabase()))
+
+	require.NotEmpty(t, dsns)
+	for _, dsn := range dsns {
+		require.Contains(t, dsn, "dbname=main_db ")
+	}
+}
+
+// TestNew_Registry_TimescaleSelectsAlias: the TimescaleDB branch selects the
+// alias the same way as the postgres fallback.
+func TestNew_Registry_TimescaleSelectsAlias(t *testing.T) {
+	stubTimescaleConnect(t)
+
+	cfg := &config.Prest{Databases: []config.DatabaseConf{baseDBConf("metrics")}}
+	got, err := app.New(cfg)
+	require.NoError(t, err)
+
+	adapter, err := got.Adapters.Get("metrics")
+	require.NoError(t, err)
+	_, isTS := adapter.(*timescaledb.Adapter)
+	require.True(t, isTS)
+	require.Equal(t, "metrics", adapter.GetDatabase())
 }
