@@ -95,3 +95,14 @@ func TestSameHostRegistry_UnreachableAliasIs503(t *testing.T) {
 	testutils.DoRequest(t, base+"/_health",
 		nil, http.MethodGet, http.StatusOK, "SameHostRegistryHealth")
 }
+
+func TestSameHostRegistry_ScriptWithoutDatabaseUsesDefaultAlias(t *testing.T) {
+	base := helpers.SameHostServerURL(t)
+
+	// The default alias main differs from its physical name prest-test (#1135).
+	// Expected: a script path without {database} runs on main, like the explicit path.
+	testutils.DoRequest(t, base+"/_QUERIES/fulltable/get_all?field1=gopher",
+		nil, http.MethodGet, http.StatusOK, "SameHostRegistryScriptDefault", `"gopher"`)
+	testutils.DoRequest(t, base+"/_QUERIES/main/fulltable/get_all?field1=gopher",
+		nil, http.MethodGet, http.StatusOK, "SameHostRegistryScriptMain", `"gopher"`)
+}

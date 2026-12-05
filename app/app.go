@@ -485,8 +485,12 @@ func connectAdapterForDatabase(dbCfg *config.Prest, dbConf *config.DatabaseConf)
 		return nil, fmt.Errorf("database %s: unknown database engine %q", dbConf.Alias, dbCfg.Engine)
 	}
 
-	// Try TimescaleDB first, fall back to PostgreSQL
+	// Try TimescaleDB first, fall back to PostgreSQL. Both select the entry by
+	// its alias before connecting, as the MySQL branch does, so GetDatabase
+	// reports a registered name; the pool resolves the alias to the entry's
+	// profile and still dials its physical database.
 	tsAdapter := timescaledb.New(dbCfg)
+	tsAdapter.SetDatabase(dbConf.Alias)
 	err := timescaledb.Connect(tsAdapter)
 	if err == nil {
 		slog.Info("detected TimescaleDB for database", "alias", dbConf.Alias)
@@ -498,6 +502,7 @@ func connectAdapterForDatabase(dbCfg *config.Prest, dbConf *config.DatabaseConf)
 
 	// Reachable but not TimescaleDB: fall back to PostgreSQL
 	pgAdapter := postgres.New(dbCfg)
+	pgAdapter.SetDatabase(dbConf.Alias)
 	if err := postgres.Connect(pgAdapter); err != nil {
 		return nil, fmt.Errorf("failed to connect to database %s: %w", dbConf.Alias, err)
 	}
@@ -517,7 +522,7 @@ func lazyAdapterForDatabase(dbCfg *config.Prest, dbConf *config.DatabaseConf) ad
 	}
 	slog.Warn("timescaledb detection skipped: database unreachable at startup", "alias", dbConf.Alias)
 	pg := postgres.New(dbCfg)
-	// Same database selection postgres.Connect would have made.
-	pg.SetDatabase(dbCfg.PGDatabase)
+	// Same alias selection connectAdapterForDatabase makes before connecting.
+	pg.SetDatabase(dbConf.Alias)
 	return pg
 }
