@@ -127,23 +127,35 @@ func guardRawBool(v *viper.Viper, key string, g *GuardConf) (bool, bool) {
 // guardRawInt reads key strictly, reporting whether the key was set at all
 // so unset keys keep their defaults while explicitly invalid values fail
 // closed. Viper's GetInt turns a typo like PREST_GUARD_RATE_LIMIT=100/min
-// into 0, silently disabling rate limiting.
-func guardRawInt(v *viper.Viper, key string, g *GuardConf) (int64, bool, bool) {
+// into 0, silently disabling rate limiting. Values outside int fail closed
+// instead of being truncated.
+func guardRawInt(v *viper.Viper, key string, g *GuardConf) (int, bool, bool) {
 	switch raw := v.Get(key).(type) {
 	case nil:
 		return 0, false, true
 	case int:
-		return int64(raw), true, true
-	case int64:
 		return raw, true, true
+	case int64:
+		n := int(raw)
+		if int64(n) != raw {
+			g.Invalid = fmt.Errorf("%s: %v is out of range", key, raw)
+			return 0, true, false
+		}
+		return n, true, true
 	case float64:
 		if raw != math.Trunc(raw) {
 			g.Invalid = fmt.Errorf("%s: %v is not an integer", key, raw)
 			return 0, true, false
 		}
-		return int64(raw), true, true
+		// -float64(math.MinInt) is exactly 2^(IntSize-1) on both widths, so the
+		// upper bound is exclusive. +Inf and -Inf land outside the range too.
+		if raw < float64(math.MinInt) || raw >= -float64(math.MinInt) {
+			g.Invalid = fmt.Errorf("%s: %v is out of range", key, raw)
+			return 0, true, false
+		}
+		return int(raw), true, true
 	case string:
-		parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		parsed, err := strconv.Atoi(strings.TrimSpace(raw))
 		if err != nil {
 			g.Invalid = fmt.Errorf("%s: %q is not a valid integer", key, raw)
 			return 0, true, false
@@ -242,7 +254,7 @@ func parseGuardConfig(v *viper.Viper, cfg *Prest) {
 		fail()
 		return
 	}
-	g.RateLimit = int(rateLimit)
+	g.RateLimit = rateLimit
 
 	window, set, ok := guardRawInt(v, "guard.rate_limit_window", g)
 	if !ok {
@@ -257,7 +269,7 @@ func parseGuardConfig(v *viper.Viper, cfg *Prest) {
 	if !set {
 		window = defaultGuardRateLimitWindow
 	}
-	g.RateLimitWindow = int(window)
+	g.RateLimitWindow = window
 
 	maxBody, set, ok := guardRawInt(v, "guard.max_body_bytes", g)
 	if !ok {
@@ -272,7 +284,7 @@ func parseGuardConfig(v *viper.Viper, cfg *Prest) {
 	if !set {
 		maxBody = defaultGuardMaxBodyBytes
 	}
-	g.MaxBodyBytes = maxBody
+	g.MaxBodyBytes = int64(maxBody)
 
 	lists := []struct {
 		key string
