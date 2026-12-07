@@ -2,6 +2,7 @@ package config
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -43,14 +44,15 @@ func TestGuardRawHelpers(t *testing.T) {
 	})
 
 	t.Run("int", func(t *testing.T) {
-		cases := []struct {
+		type intCase struct {
 			name    string
 			set     any
-			want    int64
+			want    int
 			isSet   bool
 			ok      bool
 			invalid string
-		}{
+		}
+		cases := []intCase{
 			{"unset", nil, 0, false, true, ""},
 			{"int", 7, 7, true, true, ""},
 			{"int64", int64(8), 8, true, true, ""},
@@ -60,6 +62,37 @@ func TestGuardRawHelpers(t *testing.T) {
 			{"string", " 10 ", 10, true, true, ""},
 			{"bad string", "100/min", 0, true, false, `guard.k: "100/min" is not a valid integer`},
 			{"unsupported type", true, 0, true, false, "guard.k: unsupported value true"},
+
+			// Bounds of int, valid on any width.
+			{"max int", math.MaxInt, math.MaxInt, true, true, ""},
+			{"max int string", strconv.Itoa(math.MaxInt), math.MaxInt, true, true, ""},
+			{"min int string", strconv.Itoa(math.MinInt), math.MinInt, true, true, ""},
+			{"min int64", int64(math.MinInt), math.MinInt, true, true, ""},
+
+			// Outside int on any width.
+			{"huge float", 1e20, 0, true, false, "guard.k: 1e+20 is out of range"},
+			{"huge negative float", -1e20, 0, true, false, "guard.k: -1e+20 is out of range"},
+			// float64(math.MaxInt) rounds up to 2^63, so the bound is exclusive.
+			{"float at 2^63", math.Exp2(63), 0, true, false, "guard.k: 9.223372036854776e+18 is out of range"},
+			{"+inf float", math.Inf(1), 0, true, false, "guard.k: +Inf is out of range"},
+			{"-inf float", math.Inf(-1), 0, true, false, "guard.k: -Inf is out of range"},
+			{"string overflows int64", "9223372036854775808", 0, true, false, `guard.k: "9223372036854775808" is not a valid integer`},
+		}
+
+		// 2^31 fits in a 64-bit int and overflows a 32-bit one.
+		above := int64(math.MaxInt32) + 1
+		if strconv.IntSize == 64 {
+			cases = append(cases,
+				intCase{"int64 above int32", above, int(above), true, true, ""},
+				intCase{"string above int32", "2147483648", int(above), true, true, ""},
+				intCase{"float above int32", float64(above), int(above), true, true, ""},
+			)
+		} else {
+			cases = append(cases,
+				intCase{"int64 above int32", above, 0, true, false, "guard.k: 2147483648 is out of range"},
+				intCase{"string above int32", "2147483648", 0, true, false, `guard.k: "2147483648" is not a valid integer`},
+				intCase{"float above int32", float64(above), 0, true, false, "guard.k: 2.147483648e+09 is out of range"},
+			)
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -148,10 +181,13 @@ func TestParseGuardConfigFailsClosedPerKey(t *testing.T) {
 		{"guard.passive", "yes", "guard.passive"},
 		{"guard.rate_limit", "100/min", "guard.rate_limit"},
 		{"guard.rate_limit", -1, "guard.rate_limit: -1 is negative"},
+		{"guard.rate_limit", 1e20, "guard.rate_limit: 1e+20 is out of range"},
 		{"guard.rate_limit_window", "soon", "guard.rate_limit_window"},
+		{"guard.rate_limit_window", math.Inf(1), "guard.rate_limit_window: +Inf is out of range"},
 		{"guard.rate_limit_window", 0, "guard.rate_limit_window: 0 is not positive"},
 		{"guard.max_body_bytes", "big", "guard.max_body_bytes"},
 		{"guard.max_body_bytes", 0, "guard.max_body_bytes: 0 is not positive"},
+		{"guard.max_body_bytes", "9223372036854775808", "guard.max_body_bytes"},
 		{"guard.blacklist", 4, "guard.blacklist"},
 		{"guard.whitelist", []interface{}{1}, "guard.whitelist"},
 		{"guard.exclude_paths", 4, "guard.exclude_paths"},
