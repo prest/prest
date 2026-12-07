@@ -9,6 +9,9 @@ on:
     workflows: ["test-unit"]
     types: [completed]
 
+permissions:
+  contents: read
+
 jobs:
   post-coverage-comment:
     name: Post coverage comment (fork)
@@ -38,7 +41,7 @@ jobs:
       - name: Download coverage comment artifact
         id: download
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: coverage-pr-comment
           github-token: ${{ github.token }}
