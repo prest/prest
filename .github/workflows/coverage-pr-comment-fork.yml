@@ -20,19 +20,40 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     steps:
       - name: Resolve PR number
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          PR_NUMBER=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/pulls" \
-            --jq '.[0].number')
-          if [ -z "$PR_NUMBER" ] || [ "$PR_NUMBER" = "null" ]; then
-            echo "::error::Could not resolve PR number for commit ${HEAD_SHA}"
+          set -euo pipefail
+
+          # commits/{sha}/pulls returns nothing when the head commit only exists
+          # on the fork, so list open pulls by head owner:branch instead and
+          # require the head SHA to match.
+          PR_NUMBER=$(gh api -X GET "repos/${BASE_REPO}/pulls" \
+            -f state=open -f head="${HEAD_OWNER}:${HEAD_BRANCH}" --paginate \
+            | jq -r --arg sha "$HEAD_SHA" '.[] | select(.head.sha == $sha) | .number' \
+            | head -n 1) || PR_NUMBER=""
+
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No open PR found by head branch, falling back to SHA search"
+            PR_NUMBER=$(gh pr list --repo "$BASE_REPO" --state open --search "$HEAD_SHA" \
+              --json number,headRefOid \
+              | jq -r --arg sha "$HEAD_SHA" '.[] | select(.headRefOid == $sha) | .number' \
+              | head -n 1) || PR_NUMBER=""
+          fi
+
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not resolve an open PR whose head is ${HEAD_SHA} (${HEAD_OWNER}:${HEAD_BRANCH})"
             exit 1
           fi
+          echo "::notice::Resolved PR #${PR_NUMBER} for ${HEAD_SHA}"
           echo "number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
 
       - name: Download coverage comment artifact

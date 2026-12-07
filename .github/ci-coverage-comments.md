@@ -13,7 +13,7 @@ GitHub **does not pass secrets** (repository or organization) to workflows trigg
 Flow:
 
 1. **Generate** — job **Coverage PR comment (fork)** in `test-unit.yml` builds the markdown with `skip-comment: true` and uploads artifact `coverage-pr-comment`.
-2. **Post** — workflow [`.github/workflows/coverage-pr-comment-fork.yml`](workflows/coverage-pr-comment-fork.yml) runs on `workflow_run` after `test-unit` succeeds. In the base-repo context it can read `secrets.PR_TOKEN` and posts (or replaces) the comment.
+2. **Post** — workflow [`.github/workflows/coverage-pr-comment-fork.yml`](workflows/coverage-pr-comment-fork.yml) runs on `workflow_run` after `test-unit` succeeds. In the base-repo context it can read `secrets.PR_TOKEN` and posts (or replaces) the comment. The PR number is resolved by listing open pulls with `head=<owner>:<branch>` and matching `head.sha`, with a SHA search as fallback; the job fails if nothing matches.
 
 ### Maintainer setup
 
