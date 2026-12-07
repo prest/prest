@@ -307,7 +307,7 @@ func (p *postgres) PrepareTxContext(ctx context.Context, tx *sql.Tx, SQL string)
 func (adapter *postgres) GetTransaction() (tx *sql.Tx, err error) {
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Info("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelInfo, "log details", err)
 		return
 	}
 	return db.Begin()
@@ -317,7 +317,7 @@ func (adapter *postgres) GetTransaction() (tx *sql.Tx, err error) {
 func (adapter *postgres) GetTransactionCtx(ctx context.Context) (tx *sql.Tx, err error) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("error details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "error details", err)
 		return
 	}
 	return db.BeginTx(ctx, nil)
@@ -760,13 +760,13 @@ func (adapter *postgres) SetByRequest(r *http.Request, initialPlaceholderID int)
 		case reflect.Map:
 			jsonData, err := json.Marshal(value)
 			if err != nil {
-				slog.Error("error details", "err", err)
+				logErr(slog.LevelError, "error details", err)
 			}
 			values = append(values, string(jsonData))
 		case reflect.Slice:
 			value, err = sliceToJSONList(value)
 			if err != nil {
-				slog.Error("error details", "err", err)
+				logErr(slog.LevelError, "error details", err)
 			}
 			values = append(values, value)
 		default:
@@ -778,10 +778,15 @@ func (adapter *postgres) SetByRequest(r *http.Request, initialPlaceholderID int)
 	return
 }
 
+// logErr logs err with credentials redacted. Callers keep returning the raw err.
+func logErr(level slog.Level, msg string, err error) {
+	slog.Log(context.Background(), level, msg, "err", logsafe.Error(err))
+}
+
 func closer(body io.Closer) {
 	err := body.Close()
 	if err != nil {
-		slog.Error("error details", "err", err)
+		logErr(slog.LevelError, "error details", err)
 	}
 }
 
@@ -1146,7 +1151,7 @@ func (adapter *postgres) QueryCtx(ctx context.Context, SQL string, params ...int
 	// use the db_name that was set on request to avoid runtime collisions
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	SQL = fmt.Sprintf("SELECT %s(s) FROM (%s) s", adapter.cfg.JSONAggType, SQL)
@@ -1172,7 +1177,7 @@ func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL
 		p, err = adapter.Prepare(db, SQL)
 	}
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	var jsonData []byte
@@ -1190,7 +1195,7 @@ func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL
 func (adapter *postgres) Query(SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Info("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelInfo, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	SQL = fmt.Sprintf("SELECT %s(s) FROM (%s) s", adapter.cfg.JSONAggType, SQL)
@@ -1220,7 +1225,7 @@ func (adapter *postgres) QueryCount(SQL string, params ...interface{}) (sc adapt
 		return &scanner.PrestScanner{Error: err}
 	}
 
-	slog.Debug("generated SQL", "sql", SQL, "parameter_count", len(params))
+	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
 	p, err := adapter.Prepare(db, SQL)
 	if err != nil {
 		return &scanner.PrestScanner{Error: err}
@@ -1246,10 +1251,10 @@ func (adapter *postgres) QueryCount(SQL string, params ...interface{}) (sc adapt
 func (adapter *postgres) QueryCountCtx(ctx context.Context, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	slog.Debug("generated SQL", "sql", SQL, "parameter_count", len(params))
+	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
 		return adapter.queryCount(ctx, db, tx, SQL, params...)
 	})
@@ -1266,7 +1271,7 @@ func (adapter *postgres) queryCount(ctx context.Context, db *sqlx.DB, tx *sql.Tx
 		p, err = adapter.Prepare(db, SQL)
 	}
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 
@@ -1276,7 +1281,7 @@ func (adapter *postgres) queryCount(ctx context.Context, db *sqlx.DB, tx *sql.Tx
 
 	row := p.QueryRowContext(ctx, params...)
 	if err = row.Scan(&result.Count); err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	var byt []byte
@@ -1315,12 +1320,12 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 	}
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer func() {
@@ -1328,14 +1333,14 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 		if err != nil {
 			txerr = tx.Rollback()
 			if txerr != nil {
-				slog.Error("log details", "err", txerr)
+				logErr(slog.LevelError, "log details", txerr)
 				return
 			}
 			return
 		}
 		txerr = tx.Commit()
 		if txerr != nil {
-			slog.Error("log details", "err", txerr)
+			logErr(slog.LevelError, "log details", txerr)
 			return
 		}
 	}()
@@ -1343,14 +1348,14 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 		if strings.HasPrefix(keys[i], `"`) {
 			keys[i], err = strconv.Unquote(keys[i])
 			if err != nil {
-				slog.Error("log details", "err", err)
+				logErr(slog.LevelError, "log details", err)
 				return &scanner.PrestScanner{Error: err}
 			}
 		}
 	}
 	stmt, err := tx.Prepare(pq.CopyInSchema(schema, table, keys...))
 	if err != nil {
-		slog.Info("log details", "err", err)
+		logErr(slog.LevelInfo, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	initOffSet := 0
@@ -1358,7 +1363,7 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 	for limitOffset <= len(values) {
 		_, err = stmt.Exec(values[initOffSet:limitOffset]...)
 		if err != nil {
-			slog.Error("log details", "err", err)
+			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		initOffSet = limitOffset
@@ -1366,12 +1371,12 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 	}
 	_, err = stmt.Exec()
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	err = stmt.Close()
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return &scanner.PrestScanner{}
@@ -1384,12 +1389,12 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 	}
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer func() {
@@ -1397,20 +1402,20 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 		if err != nil {
 			txerr = tx.Rollback()
 			if txerr != nil {
-				slog.Error("log details", "err", txerr)
+				logErr(slog.LevelError, "log details", txerr)
 				return
 			}
 			return
 		}
 		txerr = tx.Commit()
 		if txerr != nil {
-			slog.Error("log details", "err", txerr)
+			logErr(slog.LevelError, "log details", txerr)
 			return
 		}
 	}()
 	if settings, ok := pctx.RequestSettingsFromContext(ctx); ok {
 		if err = applyRequestSettings(ctx, tx, settings); err != nil {
-			slog.Error("could not apply request settings", "err", logsafe.Error(err))
+			logErr(slog.LevelError, "could not apply request settings", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 	}
@@ -1418,14 +1423,14 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 		if strings.HasPrefix(keys[i], `"`) {
 			keys[i], err = strconv.Unquote(keys[i])
 			if err != nil {
-				slog.Error("log details", "err", err)
+				logErr(slog.LevelError, "log details", err)
 				return &scanner.PrestScanner{Error: err}
 			}
 		}
 	}
 	stmt, err := tx.PrepareContext(ctx, pq.CopyInSchema(schema, table, keys...))
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	initOffSet := 0
@@ -1433,7 +1438,7 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 	for limitOffset <= len(values) {
 		_, err = stmt.ExecContext(ctx, values[initOffSet:limitOffset]...)
 		if err != nil {
-			slog.Error("log details", "err", err)
+			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		initOffSet = limitOffset
@@ -1441,12 +1446,12 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 	}
 	_, err = stmt.ExecContext(ctx)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	err = stmt.Close()
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return &scanner.PrestScanner{}
@@ -1456,29 +1461,29 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 func (adapter *postgres) BatchInsertValues(SQL string, values ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	stmt, err := adapter.fullInsert(context.Background(), db, nil, SQL)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	jsonData := []byte("[")
 	rows, err := stmt.Query(adapters.BoundValues(values)...)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	for rows.Next() {
 		if err = rows.Err(); err != nil {
-			slog.Error("log details", "err", err)
+			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		var data []byte
 		err = rows.Scan(&data)
 		if err != nil {
-			slog.Error("log details", "err", err)
+			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		if !bytes.Equal(jsonData, []byte("[")) {
@@ -1499,7 +1504,7 @@ func (adapter *postgres) BatchInsertValues(SQL string, values ...interface{}) (s
 func (adapter *postgres) BatchInsertValuesCtx(ctx context.Context, SQL string, values ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
@@ -1512,24 +1517,24 @@ func (adapter *postgres) BatchInsertValuesCtx(ctx context.Context, SQL string, v
 func (adapter *postgres) batchInsertValues(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, values ...interface{}) adapters.Scanner {
 	stmt, err := adapter.fullInsert(ctx, db, tx, SQL)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	jsonData := []byte("[")
 	rows, err := stmt.QueryContext(ctx, adapters.BoundValues(values)...)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	for rows.Next() {
 		if err = rows.Err(); err != nil {
-			slog.Error("log details", "err", err)
+			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		var data []byte
 		err = rows.Scan(&data)
 		if err != nil {
-			slog.Error("log details", "err", err)
+			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		if !bytes.Equal(jsonData, []byte("[")) {
@@ -1572,7 +1577,7 @@ func (adapter *postgres) fullInsert(ctx context.Context, db *sqlx.DB, tx *sql.Tx
 func (adapter *postgres) Insert(SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.insert(nil, db, nil, SQL, params...)
@@ -1582,7 +1587,7 @@ func (adapter *postgres) Insert(SQL string, params ...interface{}) (sc adapters.
 func (adapter *postgres) InsertCtx(ctx context.Context, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
@@ -1598,10 +1603,10 @@ func (adapter *postgres) InsertWithTransaction(tx *sql.Tx, SQL string, params ..
 func (adapter *postgres) insert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	stmt, err := adapter.fullInsert(ctx, db, tx, SQL)
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	slog.Debug("log details", "sql", SQL, "parameter_count", len(params))
+	slog.Debug("generated SQL", "parameter_count", len(params))
 	var jsonData []byte
 	if ctx != nil {
 		err = stmt.QueryRowContext(ctx, params...).Scan(&jsonData)
@@ -1618,7 +1623,7 @@ func (adapter *postgres) insert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 func (adapter *postgres) Delete(SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.delete(nil, db, nil, SQL, params...)
@@ -1628,7 +1633,7 @@ func (adapter *postgres) Delete(SQL string, params ...interface{}) (sc adapters.
 func (adapter *postgres) DeleteCtx(ctx context.Context, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
@@ -1642,7 +1647,7 @@ func (adapter *postgres) DeleteWithTransaction(tx *sql.Tx, SQL string, params ..
 }
 
 func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
-	slog.Debug("generated SQL", "sql", SQL, "parameter_count", len(params))
+	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
 	var stmt *sql.Stmt
 	var err error
 	if tx != nil {
@@ -1657,7 +1662,7 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 		stmt, err = adapter.Prepare(db, SQL)
 	}
 	if err != nil {
-		slog.Error("could not prepare sql", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not prepare sql", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
@@ -1672,12 +1677,12 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 		result, err = stmt.Exec(params...)
 	}
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	rowsAffected, err = result.RowsAffected()
 	if err != nil {
-		slog.Error("log details", "err", err)
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	data := make(map[string]interface{})
@@ -1703,14 +1708,14 @@ func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...i
 		rows, err = stmt.Query(params...)
 	}
 	if err != nil {
-		slog.Error("could not execute sql", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not execute sql", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer rows.Close()
 	cols, err := rows.Columns()
 	if err != nil {
-		slog.Error("could not read returned columns", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not read returned columns", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	var data []map[string]interface{}
@@ -1721,7 +1726,7 @@ func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...i
 			columnPointers[i] = &columns[i]
 		}
 		if err = rows.Scan(columnPointers...); err != nil {
-			slog.Error("row scan error", "err", logsafe.Error(err))
+			logErr(slog.LevelError, "row scan error", err)
 			return &scanner.PrestScanner{Error: err}
 		}
 		m := make(map[string]interface{})
@@ -1737,7 +1742,7 @@ func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...i
 		data = append(data, m)
 	}
 	if err = rows.Err(); err != nil {
-		slog.Error("could not execute sql", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not execute sql", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
@@ -1752,7 +1757,7 @@ func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...i
 func (adapter *postgres) Update(SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.conn.Get()
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.update(nil, db, nil, SQL, params...)
@@ -1762,7 +1767,7 @@ func (adapter *postgres) Update(SQL string, params ...interface{}) (sc adapters.
 func (adapter *postgres) UpdateCtx(ctx context.Context, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		slog.Error("log details", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
@@ -1790,11 +1795,11 @@ func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 		stmt, err = adapter.Prepare(db, SQL)
 	}
 	if err != nil {
-		slog.Error("could not prepare sql", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not prepare sql", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
-	slog.Debug("generated SQL", "sql", SQL, "parameter_count", len(params))
+	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
 	if strings.Contains(SQL, "RETURNING") {
 		return queryReturning(ctx, stmt, SQL, params...)
 	}
@@ -1806,13 +1811,13 @@ func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 		result, err = stmt.Exec(params...)
 	}
 	if err != nil {
-		slog.Error("could not execute sql", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not execute sql", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
 	rowsAffected, err = result.RowsAffected()
 	if err != nil {
-		slog.Error("could not get rows affected", "err", logsafe.Error(err))
+		logErr(slog.LevelError, "could not get rows affected", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
