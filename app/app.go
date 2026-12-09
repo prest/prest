@@ -118,6 +118,7 @@ func New(cfg *config.Prest) (*App, error) {
 	if cfg.Otel.Enabled {
 		// Outermost span covers the whole middleware chain and extracts inbound
 		// W3C trace context. Per-route http.route tags are added in the router.
+		defaultOtelHTTPMetricsOptIn()
 		handler = otelhttp.NewHandler(handler, "prest")
 	}
 	return &App{Config: cfg, Handler: handler, Adapters: registry, pg: cfg.Adapter}, nil
