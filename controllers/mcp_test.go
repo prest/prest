@@ -1738,6 +1738,16 @@ func TestMCP_ValueSchemaForColumn(t *testing.T) {
 		"timestamp with time zone": "date-time",
 		"time without time zone":   "time",
 		"text":                     "string",
+		// MySQL information_schema data_type names
+		"int":       "integer",
+		"tinyint":   "integer",
+		"mediumint": "integer",
+		"double":    "number",
+		"float":     "number",
+		"datetime":  "date-time",
+		"timestamp": "date-time",
+		"time":      "time",
+		"varchar":   "string",
 	}
 	for dataType, format := range cases {
 		schema := valueSchemaForColumn(mcpColumn{DataType: dataType})
