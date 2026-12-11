@@ -79,6 +79,25 @@ func TestPrestScanQuery(t *testing.T) {
 	}
 }
 
+func TestPrestScanQueryPreservesLargeInteger(t *testing.T) {
+	t.Parallel()
+
+	const want int64 = 9007199254740993
+	s := &PrestScanner{
+		Buff:    bytes.NewBufferString(`[{"id":9007199254740993}]`),
+		IsQuery: true,
+	}
+	var row struct {
+		ID int64 `json:"id"`
+	}
+	if _, err := s.Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if row.ID != want {
+		t.Errorf("scanned ID = %d, want %d", row.ID, want)
+	}
+}
+
 func TestPrestScanNotQuery(t *testing.T) {
 	t.Parallel()
 
