@@ -60,6 +60,7 @@ func TestError_passwordKV(t *testing.T) {
 func TestError_mysqlURL(t *testing.T) {
 	t.Parallel()
 
+	//lint:ignore SA1007 the URL is invalid on purpose: its parse error must be redacted
 	_, err := url.Parse("mysql://app:s3cret@db.internal:abc/shop")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "s3cret")

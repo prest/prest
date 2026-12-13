@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { Activity, ArrowRight, CheckCircle2, Database, Send, Sparkles, XCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { usePrestClient, useAuth } from '@/app/providers'
+import { usePrestClient, useAuth } from '@/app/contexts'
 import {
 	getHealth,
 	getMeta,

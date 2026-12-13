@@ -574,7 +574,7 @@ func joinClauseSQL(clause string) (string, string, error) {
 		return "", "", errInvalidJoin
 	}
 	exposed := joinArgs[1]
-	target := joinArgs[1]
+	var target string
 	if parts := strings.Split(joinArgs[1], "."); len(parts) == 2 {
 		exposed = parts[1]
 		left, err := quoteIdent(parts[0])

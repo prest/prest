@@ -1,24 +1,23 @@
 import * as React from 'react'
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
+import { QueryClientProvider, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { PrestClient } from '@/lib/api/client'
-import { tokenStore, type TokenStore, type TokenSnapshot } from '@/lib/auth/token'
+import { tokenStore, type TokenStore } from '@/lib/auth/token'
+import {
+	AuthContext,
+	PrestClientContext,
+	ThemeContext,
+	createQueryClient,
+	type AuthContextValue,
+	type ResolvedTheme,
+	type Theme,
+	type ThemeContextValue,
+} from './contexts'
 
 /* -------------------------------------------------------------------------- */
 /* Theme                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export type Theme = 'light' | 'dark' | 'system'
-export type ResolvedTheme = 'light' | 'dark'
-
 const THEME_KEY = 'prest.studio.theme'
-
-interface ThemeContextValue {
-	theme: Theme
-	resolvedTheme: ResolvedTheme
-	setTheme: (theme: Theme) => void
-}
-
-const ThemeContext = React.createContext<ThemeContextValue | null>(null)
 
 function readStoredTheme(): Theme {
 	try {
@@ -71,23 +70,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 	return <ThemeContext value={value}>{children}</ThemeContext>
 }
 
-export function useTheme(): ThemeContextValue {
-	const ctx = React.useContext(ThemeContext)
-	if (!ctx) throw new Error('useTheme must be used within <ThemeProvider>')
-	return ctx
-}
-
 /* -------------------------------------------------------------------------- */
 /* Auth                                                                       */
 /* -------------------------------------------------------------------------- */
-
-interface AuthContextValue extends TokenSnapshot {
-	hasToken: boolean
-	setToken: (token: string, remember?: boolean) => void
-	clearToken: () => void
-}
-
-const AuthContext = React.createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({
 	store = tokenStore,
@@ -125,17 +110,9 @@ export function AuthProvider({
 	return <AuthContext value={value}>{children}</AuthContext>
 }
 
-export function useAuth(): AuthContextValue {
-	const ctx = React.useContext(AuthContext)
-	if (!ctx) throw new Error('useAuth must be used within <AuthProvider>')
-	return ctx
-}
-
 /* -------------------------------------------------------------------------- */
 /* pREST client                                                               */
 /* -------------------------------------------------------------------------- */
-
-const PrestClientContext = React.createContext<PrestClient | null>(null)
 
 export function PrestClientProvider({
 	client,
@@ -151,28 +128,6 @@ export function PrestClientProvider({
 		[client],
 	)
 	return <PrestClientContext value={instance}>{children}</PrestClientContext>
-}
-
-export function usePrestClient(): PrestClient {
-	const ctx = React.useContext(PrestClientContext)
-	if (!ctx) throw new Error('usePrestClient must be used within <PrestClientProvider>')
-	return ctx
-}
-
-/* -------------------------------------------------------------------------- */
-/* Query client                                                               */
-/* -------------------------------------------------------------------------- */
-
-export function createQueryClient(): QueryClient {
-	return new QueryClient({
-		defaultOptions: {
-			queries: {
-				retry: false,
-				refetchOnWindowFocus: false,
-				staleTime: 30_000,
-			},
-		},
-	})
 }
 
 /* -------------------------------------------------------------------------- */

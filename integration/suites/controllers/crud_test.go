@@ -63,7 +63,7 @@ func TestGetTablesByDatabaseAndSchema(t *testing.T) {
 
 	for _, db := range helpers.Databases() {
 		for _, tc := range testCases {
-			t.Log(fmt.Sprintf("(DB: %s) %s", db, tc.description))
+			t.Logf("(DB: %s) %s", db, tc.description)
 			testutils.DoRequest(t, fmt.Sprintf(base+tc.url, db), nil, tc.method, tc.status, "GetTablesByDatabaseAndSchema")
 		}
 	}
@@ -133,7 +133,7 @@ func TestSelectFromTables(t *testing.T) {
 	}
 	for _, db := range helpers.Databases() {
 		for _, tc := range testCases {
-			t.Log(fmt.Sprintf("(DB: %s) %s", db, tc.description))
+			t.Logf("(DB: %s) %s", db, tc.description)
 
 			if tc.body != "" {
 				testutils.DoRequest(t, fmt.Sprintf(base+tc.url, db), nil, tc.method, tc.status, "SelectFromTables", tc.body)

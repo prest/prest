@@ -76,9 +76,11 @@ func SecondaryClusterHost() string {
 }
 
 // LoadMultiClusterConfig loads the multi-cluster test configuration.
+// It skips the test outside the Docker stack, like LoadTestConfig.
 // It must not be called from tests that use t.Parallel() because it sets PREST_CONF via t.Setenv.
 func LoadMultiClusterConfig(t *testing.T) *config.Prest {
 	t.Helper()
+	MultiClusterServerURL(t)
 	t.Setenv("PREST_CONF", filepath.Join(TestdataDir(), "prest_multicluster.toml"))
 	cfg, err := config.Load()
 	if err != nil {
@@ -97,8 +99,11 @@ func LoadMultiClusterConfig(t *testing.T) *config.Prest {
 // Config and DB connection are initialized once; each call returns a fresh
 // shallow copy so per-test field mutations do not leak across tests. The
 // shared Adapter pointer is reused (tests mutate config fields, not the adapter).
+// It skips the test when PREST_TEST_URL is unset, so a plain `go test ./...`
+// never connects to whatever Postgres is running on the developer's machine.
 func LoadTestConfig(t *testing.T) *config.Prest {
 	t.Helper()
+	ServerURL(t)
 	if os.Getenv("PREST_CONF") == "" {
 		t.Setenv("PREST_CONF", TestConfigPath())
 	}

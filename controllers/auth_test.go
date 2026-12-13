@@ -309,7 +309,7 @@ func TestAuthHandler_token(t *testing.T) {
 	require.NotNil(t, claims.Expiry)
 	require.NotNil(t, claims.NotBefore)
 
-	sig, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{jose.HS256})
+	sig, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.HS256})
 	require.NoError(t, err)
 	require.Equal(t, "HS256", string(sig.Signatures[0].Header.Algorithm))
 }

@@ -57,3 +57,6 @@ func GETHelloWithStatusHandler() (ret string, code int) {
 	code = http.StatusAccepted
 	return
 }
+
+// main is never called: -buildmode=plugin ignores it, but `go build ./...` needs it.
+func main() {}

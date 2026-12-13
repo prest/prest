@@ -299,6 +299,7 @@ func Test_CORS_Middleware(t *testing.T) {
 }
 
 func TestExposeTablesMiddleware(t *testing.T) {
+	helpers.ServerURL(t) // skips outside the Docker stack: EnsureAdapter connects
 	t.Setenv("PREST_DEBUG", "true")
 	t.Setenv("PREST_CONF", helpers.TestExposeConfigPath())
 	cfg, err := config.Load()
@@ -340,6 +341,7 @@ func TestExposeTablesMiddleware(t *testing.T) {
 // The MCP catalog tools now consult the same [expose] predicates as the REST
 // routes.
 func TestExposeMCPEndpoint(t *testing.T) {
+	helpers.ServerURL(t) // skips outside the Docker stack: EnsureAdapter connects
 	t.Setenv("PREST_DEBUG", "true")
 	t.Setenv("PREST_CONF", helpers.TestExposeConfigPath())
 	cfg, err := config.Load()

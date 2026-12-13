@@ -2497,7 +2497,7 @@ func Test_postgres_delete(t *testing.T) {
 				mock.ExpectPrepare(`DELETE FROM`).WillReturnError(errors.New("prepare failed"))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:     deleteSQL,
 			params:  []interface{}{1},
@@ -2513,7 +2513,7 @@ func Test_postgres_delete(t *testing.T) {
 					WillReturnError(errors.New("exec failed"))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:     deleteSQL,
 			params:  []interface{}{1},
@@ -2529,7 +2529,7 @@ func Test_postgres_delete(t *testing.T) {
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:      deleteSQL,
 			params:   []interface{}{1},
@@ -2560,7 +2560,7 @@ func Test_postgres_delete(t *testing.T) {
 				mock.ExpectPrepare(`DELETE FROM`).WillReturnError(errors.New("prepare failed"))
 				tx, err := adapter.GetTransaction()
 				require.NoError(t, err)
-				return adapter, nil, nil, tx
+				return adapter, context.Background(), nil, tx
 			},
 			sql:     deleteSQL,
 			params:  []interface{}{1},
@@ -2577,7 +2577,7 @@ func Test_postgres_delete(t *testing.T) {
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				tx, err := adapter.GetTransaction()
 				require.NoError(t, err)
-				return adapter, nil, nil, tx
+				return adapter, context.Background(), nil, tx
 			},
 			sql:      deleteSQL,
 			params:   []interface{}{1},
@@ -2593,7 +2593,7 @@ func Test_postgres_delete(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(1), "alice"))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:      `DELETE FROM "test"."public"."users" WHERE "id"=$1 RETURNING "id","name"`,
 			params:   []interface{}{1},
@@ -2609,7 +2609,7 @@ func Test_postgres_delete(t *testing.T) {
 					WillReturnResult(errRowsAffectedResult{})
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:     deleteSQL,
 			params:  []interface{}{1},
@@ -2673,7 +2673,7 @@ func Test_postgres_update(t *testing.T) {
 				mock.ExpectPrepare(`UPDATE "test"."public"."users"`).WillReturnError(errors.New("prepare failed"))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:     updateSQL,
 			params:  []interface{}{"bob", 1},
@@ -2689,7 +2689,7 @@ func Test_postgres_update(t *testing.T) {
 					WillReturnError(errors.New("exec failed"))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:     updateSQL,
 			params:  []interface{}{"bob", 1},
@@ -2705,7 +2705,7 @@ func Test_postgres_update(t *testing.T) {
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:      updateSQL,
 			params:   []interface{}{"bob", 1},
@@ -2736,7 +2736,7 @@ func Test_postgres_update(t *testing.T) {
 				mock.ExpectPrepare(`UPDATE "test"."public"."users"`).WillReturnError(errors.New("prepare failed"))
 				tx, err := adapter.GetTransaction()
 				require.NoError(t, err)
-				return adapter, nil, nil, tx
+				return adapter, context.Background(), nil, tx
 			},
 			sql:     updateSQL,
 			params:  []interface{}{"bob", 1},
@@ -2753,7 +2753,7 @@ func Test_postgres_update(t *testing.T) {
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				tx, err := adapter.GetTransaction()
 				require.NoError(t, err)
-				return adapter, nil, nil, tx
+				return adapter, context.Background(), nil, tx
 			},
 			sql:      updateSQL,
 			params:   []interface{}{"bob", 1},
@@ -2769,7 +2769,7 @@ func Test_postgres_update(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(1), "bob"))
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:      `UPDATE "test"."public"."users" SET "name"=$1 WHERE "id"=$2 RETURNING "id","name"`,
 			params:   []interface{}{"bob", 1},
@@ -2785,7 +2785,7 @@ func Test_postgres_update(t *testing.T) {
 					WillReturnResult(errRowsAffectedResult{})
 				db, err := adapter.DB()
 				require.NoError(t, err)
-				return adapter, nil, db, nil
+				return adapter, context.Background(), db, nil
 			},
 			sql:     updateSQL,
 			params:  []interface{}{"bob", 1},

@@ -7,7 +7,7 @@ import { Sidebar } from '@/components/layout/sidebar'
 import { MobileNav } from '@/components/layout/mobile-nav'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 import { AuthDialog } from '@/components/layout/auth-dialog'
-import { useAuth } from '@/app/providers'
+import { useAuth } from '@/app/contexts'
 import { maskToken } from '@/lib/auth/token'
 
 /** Top-level chrome: header, responsive navigation and routed content. */

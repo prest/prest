@@ -19,3 +19,6 @@ func HelloMiddlewareLoad() negroni.Handler {
 		next(rw, rq)
 	})
 }
+
+// main is never called: -buildmode=plugin ignores it, but `go build ./...` needs it.
+func main() {}
