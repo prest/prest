@@ -427,6 +427,47 @@ func TestQueryRegistryAndScripts(t *testing.T) {
 	require.Equal(t, "select 2", src.Content)
 }
 
+// GHSA-vcmj-hc24-8wfw: a _select entry naming its schema (the MySQL database) is
+// checked against the table it names, not against the queried table's "*".
+func TestFieldsPermissions_JoinSchemaQualifiedSelect(t *testing.T) {
+	t.Parallel()
+
+	cfg := testCfg()
+	cfg.AccessConf.Restrict = true
+	cfg.AccessConf.Tables = []config.TablesConf{
+		{Name: "items", Permissions: []string{"read"}, Fields: []string{"*"}},
+		{Name: "orders", Permissions: []string{"read"}, Fields: []string{"id"}},
+		{Name: "secrets", Permissions: []string{"write"}, Fields: []string{"*"}},
+	}
+	a := New(cfg).(*Adapter)
+
+	testCases := []struct {
+		description string
+		joined      string
+		query       string
+		want        []string
+	}{
+		{"column of an unreadable joined table is dropped", "secrets", "id,shop.secrets.token", []string{"items.id"}},
+		{"table.* of an unreadable joined table is dropped", "secrets", "shop.secrets.*", nil},
+		{"four part column is dropped", "secrets", "id,db.shop.secrets.token", []string{"items.id"}},
+		{"aggregate is dropped", "secrets", "id,max:shop.secrets.token", []string{"items.id"}},
+		{"normalized aggregate is dropped", "secrets", "id,max:shop.secrets.token&_groupby=id", []string{"items.id"}},
+		{"joined table's field list applies", "orders", "shop.orders.id,shop.orders.total", []string{"shop.orders.id"}},
+		{"queried table follows its own rule", "orders", "shop.items.id,shop.items.*", []string{"shop.items.id", "shop.items.*"}},
+		{"another schema is dropped", "orders", "id,other.orders.id", []string{"items.id"}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+
+			url := "/t?_join=INNER:" + tc.joined + ":" + tc.joined + ".id:$eq:items.id&_select=" + tc.query
+			fields, err := a.FieldsPermissions(req(url), "shop", "shop", "items", "read", "")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, fields)
+		})
+	}
+}
+
 func TestPermissionsJoinsAndConnect(t *testing.T) {
 	cfg := testCfg()
 	cfg.AccessConf.Restrict = true

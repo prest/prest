@@ -49,7 +49,7 @@ func (a *Adapter) FieldsPermissions(r *http.Request, database, schema, table, op
 	}
 	allowed := access.FieldsFor(a.cfg, database, schema, table, op, userName)
 	if len(targets) > 0 {
-		return joinedFields(a, database, table, targets, allowed, cols, op, userName), nil
+		return joinedFields(a, database, schema, table, targets, allowed, cols, op, userName), nil
 	}
 	if containsAsterisk(allowed) {
 		if len(cols) > 0 {
@@ -106,18 +106,19 @@ func joinTargetByClause(clause, schema string) (joinTarget, bool) {
 }
 
 type joinedTable struct {
+	schema  string
 	table   string
 	allowed []string
 }
 
-func joinedFields(a *Adapter, database, table string, targets []joinTarget, allowedFields, cols []string, op, userName string) []string {
-	tables := []joinedTable{{table: table, allowed: allowedFields}}
+func joinedFields(a *Adapter, database, schema, table string, targets []joinTarget, allowedFields, cols []string, op, userName string) []string {
+	tables := []joinedTable{{schema: schema, table: table, allowed: allowedFields}}
 	for _, target := range targets {
 		var joinAllowed []string
 		if a.TablePermissions(database, target.schema, target.table, op, userName) {
 			joinAllowed = access.FieldsFor(a.cfg, database, target.schema, target.table, op, userName)
 		}
-		tables = append(tables, joinedTable{table: target.table, allowed: joinAllowed})
+		tables = append(tables, joinedTable{schema: target.schema, table: target.table, allowed: joinAllowed})
 	}
 	if len(cols) == 0 {
 		return allJoinedFields(tables)
@@ -157,14 +158,19 @@ func tableFields(table string, allowed []string) []string {
 	return fields
 }
 
+// permittedJoinedField resolves one _select entry against the joined tables. A
+// dotted entry is checked against the table it names, as "<table>.<column>" or
+// "<schema>.<table>.<column>", and refused when it names none of them, so it
+// never reaches the queried table's "*" (GHSA-vcmj-hc24-8wfw).
 func permittedJoinedField(col string, tables []joinedTable) (string, bool) {
 	queried := tables[0]
 	if checkField(col, queried.allowed) != "" {
 		return qualifyField(queried.table, col), true
 	}
-	if prefix, name, qualified := strings.Cut(col, "."); qualified && !strings.Contains(name, ".") {
+	if i := strings.LastIndex(col, "."); i >= 0 {
+		name := col[i+1:]
 		for _, t := range tables {
-			if t.table == prefix {
+			if prefix := col[:i]; prefix == t.table || prefix == t.schema+"."+t.table {
 				return col, containsAsterisk(t.allowed) || checkField(name, t.allowed) != ""
 			}
 		}

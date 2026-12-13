@@ -332,6 +332,59 @@ func TestJoinRestricted_SelectCannotWidenPermittedColumns(t *testing.T) {
 	}
 }
 
+// TestJoinRestricted_SchemaQualifiedColumn is GHSA-vcmj-hc24-8wfw: a column
+// written schema.table.column skipped the joined table's rule whenever the
+// queried table allows "*". test5 allows "*"; employee_secret is write-only.
+func TestJoinRestricted_SchemaQualifiedColumn(t *testing.T) {
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+
+	// The ON clause names only readable columns: naming one of employee_secret's
+	// is refused on its own and would hide what is tested here.
+	const secretJoin = "/prest-test/public/test5?_join=inner:employee_secret:test5.id:$eq:test5.id"
+
+	// Selecting only the hidden table's columns leaves nothing to read.
+	// Expected: 400 with the "no permission" message.
+	for _, sel := range []string{
+		"public.employee_secret.ssn",
+		"public.employee_secret.*",
+		"max:public.employee_secret.ssn",
+	} {
+		t.Run("_select="+sel+" is refused", func(t *testing.T) {
+			helpers.DoAuthRequest(
+				t, base+secretJoin+"&_select="+sel,
+				nil, http.MethodGet, token, http.StatusBadRequest, "JoinSchemaQualified",
+				"you don't have permission for this action")
+		})
+	}
+
+	// Outside _select the same name would be a value oracle. Expected: 403.
+	for _, ref := range []string{
+		"&public.employee_secret.ssn=$eq.ssn-top-secret-1",
+		"&_order=public.employee_secret.ssn",
+		"&_groupby=name,public.employee_secret.ssn",
+		"&_count=public.employee_secret.ssn",
+	} {
+		t.Run(ref+" is refused", func(t *testing.T) {
+			helpers.DoAuthRequest(
+				t, base+secretJoin+"&_select=name"+ref,
+				nil, http.MethodGet, token, http.StatusForbidden, "JoinSchemaQualifiedRef",
+				"is not readable on this table")
+		})
+	}
+
+	// department allows dept and employee allows name, so the schema-qualified
+	// spelling returns both. employee.salary is not allowed and is dropped.
+	t.Run("permitted schema-qualified columns are returned", func(t *testing.T) {
+		var rows []joinRow
+		helpers.DoAuthRequestJSON(
+			t, base+"/prest-test/public/department?_join=inner:employee:department.emp_id:$eq:employee.id"+
+				"&_select=public.department.dept,public.employee.name,public.employee.salary",
+			nil, http.MethodGet, token, http.StatusOK, "JoinSchemaQualifiedAllowed", &rows)
+		require.Equal(t, []string{"dept", "name"}, sortedKeys(keysOf(t, rows)))
+	})
+}
+
 // TestJoin_MalformedClauseIsRejected covers the _join parser's negative paths
 // end to end. Every one of these is rejected before a statement is built, so
 // none of them can reach the database.

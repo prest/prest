@@ -1979,7 +1979,7 @@ func (adapter *postgres) FieldsPermissions(r *http.Request, database, schema, ta
 	allowedFields := adapter.fieldsByPermission(database, schema, table, op, userName)
 
 	if len(targets) > 0 {
-		fields = adapter.joinedFields(database, table, targets, allowedFields, cols, op, userName)
+		fields = adapter.joinedFields(database, schema, table, targets, allowedFields, cols, op, userName)
 		return
 	}
 
@@ -2048,6 +2048,7 @@ func joinTargetByClause(clause, schema string) (target joinTarget, ok bool) {
 // joinedTable is one table of a joined query and the columns its own
 // permissions allow the caller to read.
 type joinedTable struct {
+	schema  string
 	table   string
 	allowed []string
 }
@@ -2056,15 +2057,15 @@ type joinedTable struct {
 // table contributes only the columns its own permissions allow, qualified with
 // its table name so a column present in more than one of them is never
 // ambiguous. The queried table always comes first.
-func (adapter *postgres) joinedFields(database, table string, targets []joinTarget, allowedFields, cols []string, op, userName string) (fields []string) {
+func (adapter *postgres) joinedFields(database, schema, table string, targets []joinTarget, allowedFields, cols []string, op, userName string) (fields []string) {
 	tables := make([]joinedTable, 0, len(targets)+1)
-	tables = append(tables, joinedTable{table: table, allowed: allowedFields})
+	tables = append(tables, joinedTable{schema: schema, table: table, allowed: allowedFields})
 	for _, target := range targets {
 		var joinAllowed []string
 		if adapter.TablePermissions(database, target.schema, target.table, op, userName) {
 			joinAllowed = adapter.fieldsByPermission(database, target.schema, target.table, op, userName)
 		}
-		tables = append(tables, joinedTable{table: target.table, allowed: joinAllowed})
+		tables = append(tables, joinedTable{schema: target.schema, table: target.table, allowed: joinAllowed})
 	}
 	if len(cols) == 0 {
 		return allJoinedFields(tables)
@@ -2109,16 +2110,18 @@ func tableFields(table string, allowed []string) (fields []string) {
 // permittedJoinedField resolves one _select entry against the joined tables. A
 // qualified entry is checked against the table it names; a bare entry belongs
 // to the queried table, so a joined table's columns must be selected as
-// "<table>.<column>".
+// "<table>.<column>" or "<schema>.<table>.<column>". A dotted entry that names
+// none of the tables is refused: it must never reach the queried table's "*"
+// (GHSA-vcmj-hc24-8wfw).
 func permittedJoinedField(col string, tables []joinedTable) (field string, permitted bool) {
 	queried := tables[0]
 	if checkField(col, queried.allowed) != "" {
 		return qualifyField(queried.table, col), true
 	}
-	if prefix, name, qualified := strings.Cut(col, "."); qualified && !strings.Contains(name, ".") {
+	if i := strings.LastIndex(col, "."); i >= 0 {
 		for _, t := range tables {
-			if t.table == prefix {
-				return col, permits(t.allowed, name)
+			if prefix := col[:i]; prefix == t.table || prefix == t.schema+"."+t.table {
+				return col, permits(t.allowed, col[i+1:])
 			}
 		}
 		return "", false
