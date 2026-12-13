@@ -12,6 +12,8 @@ Before any `git add` or `git commit`:
 
 After approval, stage exactly the listed paths and commit only those paths, with the message you showed. If anything changed since the review, show it again first.
 
+`git add` replaces what is already staged for a path with its working tree version. If a listed path has staged edits that its working tree lacks, show that difference and wait for approval before you stage it.
+
 After the commit, compare `git show HEAD` with what was approved. A hook can rewrite or stage files during a commit that succeeds. If they differ, show the difference and wait for a new approval before you push or do anything else.
 
 If the human would rather commit themselves, give them the ready-to-run commands.
