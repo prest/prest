@@ -10,15 +10,19 @@ description: >-
 
 # Adding SQL Database Support
 
-MUST invariants: `.cursor/rules/sql-database-support.mdc`. Compose/workflow
-package ownership: `.cursor/rules/integration-layout.mdc`. This skill is the
-full analysis → where-to-change → scaffold playbook.
+This is the one home for adding a SQL engine: analysis → where-to-change →
+scaffold. Compose, workflow and package ownership: skill
+[prest-integration-tests](../prest-integration-tests/SKILL.md#layout).
+
+Three gates are mandatory: classify the engine first (Phase A), write
+`DIFFERENCES.md` before any CI that claims support (Phase B), and keep the
+[safety rules](#safety).
 
 Use this to **think through and start** support for a SQL engine — not to ship
 a full product surface in one pass.
 
-Reference engine: `integration/timescaledb/` (+ `DIFFERENCES.md`). See
-[examples.md](examples.md). Integration request style: skill `prest-integration-tests`.
+Reference engines: TimescaleDB for a wire variant and MySQL for a new dialect,
+each with an `integration/<db>/DIFFERENCES.md`. See [examples.md](examples.md).
 
 ## Phase A — Classify
 
@@ -26,8 +30,8 @@ Decide **before** scaffolding CI or adapters.
 
 | Kind | Examples | Implication |
 |------|----------|-------------|
-| Postgres-wire variant | TimescaleDB, Citus | Reuse `adapters/postgres`; compose, seed, catalog quirks, specific tests |
-| New dialect | MySQL, SQLite, … | New `adapters/<engine>` implementing `adapters.Adapter`; driver selection in `app/app.go` |
+| Postgres-wire variant | TimescaleDB, Citus | Reuse `adapters/postgres`, wrapped in a thin `adapters/<engine>` only if some behavior differs; compose, seed, catalog quirks, specific tests |
+| New dialect | MySQL, SQLite, … | New `adapters/<engine>` implementing `adapters.Adapter`; engine selection in `app/app.go` |
 
 ### Decision criteria
 
@@ -70,22 +74,23 @@ Template shape: see `integration/timescaledb/DIFFERENCES.md`.
 | Engine E2E | `integration/<db>/...` only |
 | Make target | `Makefile` → `test-integration-<db>` |
 | CI | `.github/workflows/test-integration-<db>.yml` (parallel with Postgres) |
+| Overrides (only if behavior differs) | `adapters/<engine>/` embedding the Postgres adapter, plus detection in `app/app.go` |
 
-Do **not**: new `adapters/<engine>`; fold into `integration/postgres/docker-compose.yml`.
+Do **not**: write a second full adapter; fold into `integration/postgres/docker-compose.yml`.
 
-### New dialect (future MySQL / SQLite path)
+### New dialect (MySQL path)
 
 | Add / change | Path |
 |--------------|------|
-| Ports (only if contract gaps) | `adapters/*.go` then `make mockgen` |
+| Ports (only if contract gaps) | A **new** optional interface in `adapters/*.go`, then `make mockgen`; never change an existing port ([architecture.md](../../rules/architecture.md#adapter-compatibility-is-a-hard-constraint)) |
 | Driven adapter | `adapters/<engine>/` implementing `adapters.Adapter` (+ connector/pinger as needed) |
-| Composition root | `app/app.go` `New` / `EnsureAdapter` (today hardcodes `postgres.New`) |
-| Config | `config/config.go` (+ fail-closed for credentials; see `config-resilience.mdc`) |
-| Unit tests | co-located under `adapters/<engine>/` — TDD, ≥80% package coverage, no live DB (`unit-tests-tdd.mdc`, `adapter-unit-tests.mdc`) |
+| Composition root | `app/app.go`: `EnsureAdapter`, `detectAndCreateAdapter`, `connectAdapterForDatabase`, `lazyAdapterForDatabase` |
+| Config | `config/config.go` (+ fail-closed for credentials; see [config.md](../../rules/config.md)) |
+| Unit tests | co-located under `adapters/<engine>/` — TDD, ≥80% package coverage, no live DB ([testing.md](../../rules/testing.md)) |
 | Integration + CI | same layout as wire variant under `integration/<db>/` |
 
 Do **not**: import the engine from `controllers/`, `middlewares/`, or `router/`
-(hexagonal: `hexagonal-architecture.mdc`).
+([architecture.md](../../rules/architecture.md)).
 
 ### Layout reminder
 
@@ -98,49 +103,23 @@ integration/
     ... engine-specific tests ...
 ```
 
-Details: `integration-layout.mdc`.
-
 ## Phase D — Test policy
 
 1. **Smoke / specific** — extension present, one engine-native feature under `integration/<db>/`.
 2. **Compat** — shared `suites/` run on Postgres compose; add a DB-specific compat job only if you intentionally gate that engine against the suite.
-3. Document every request per skill `prest-integration-tests` / `integration-tests.mdc`.
+3. Document every request per skill `prest-integration-tests`.
 
 ## Safety
 
 - Parameterized SQL only; no concatenating untrusted identifiers unchecked.
 - Auth / ACL / JWT / secrets fail closed — never weaken for “compatibility”.
-- Do not call `postgres.Load()` or open live DBs outside `integration/` and `cmd/`.
+- Open live DB connections only in `app/`, `cmd/` and `integration/`.
 
 ## Adapter-Specific Features
 
-When a feature is unique to one database engine (e.g., TimescaleDB's `time_bucket`):
-
-**Pattern:**
-1. Base adapter provides empty/no-op implementation with a clear comment
-2. Specialized adapter overrides with the actual feature
-3. Handlers depend on the interface method, not the concrete adapter
-
-**Example — time_bucket (TimescaleDB-only):**
-
-Base postgres adapter:
-```go
-func (adapter *postgres) TimeBucketClause(r *http.Request) (groupBySQL string, err error) {
-	return  // Not supported in base postgres
-}
-```
-
-TimescaleDB adapter:
-```go
-func (a *Adapter) TimeBucketClause(req *http.Request) (groupBySQL string, err error) {
-	// Full time_bucket implementation here
-	return
-}
-```
-
-**Why:** Base adapter must remain database-agnostic. Wire-compatible variants (Citus, Cockroach) inherit the base adapter unchanged; specialized variants override only what they need.
-
-See rule: `adapter-features.mdc`.
+When a feature exists in one engine only (TimescaleDB's `time_bucket`, for
+example), follow
+[architecture.md](../../rules/architecture.md#engine-specific-features).
 
 ## Checklist (opening a new DB)
 
@@ -157,4 +136,4 @@ See rule: `adapter-features.mdc`.
 
 ## Examples
 
-[examples.md](examples.md) — TimescaleDB skeleton + new-dialect file stub list.
+[examples.md](examples.md) — TimescaleDB and MySQL layouts.

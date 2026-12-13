@@ -15,7 +15,7 @@ import (
 // the interface change is the bug: it breaks every adapter outside this repo,
 // at compile time, with no deprecation path. Rework the change so the port
 // stays as it is -- see the adapter-compatibility section of
-// .cursor/rules/hexagonal-architecture.mdc.
+// .agents/rules/architecture.md.
 //
 // The in-repo doubles (adapters/mock, adapters/mockgen) cannot catch this:
 // mockgen regenerates from whatever the interface currently says, so it always

@@ -48,7 +48,7 @@ func defaultTestConf() *config.Prest {
 }
 
 // withFailingDBConnect stubs sqlx.Connect via a package-level hook. Callers must
-// not use t.Parallel(); see agentic-loop serial test rules for shared globals.
+// not use t.Parallel(); see Parallelism in .agents/rules/testing.md.
 func withFailingDBConnect(t *testing.T, msg string) *postgres {
 	t.Helper()
 	restore := connection.SetDBConnectForTest(func(_, _ string) (*sqlx.DB, error) {
