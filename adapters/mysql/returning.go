@@ -19,9 +19,9 @@ type pkColumn struct {
 }
 
 var (
-	insertHeadRe = regexp.MustCompile("(?is)^\\s*INSERT\\s+INTO\\s+(.+?)\\s*\\((.*?)\\)\\s*VALUES")
-	updateHeadRe = regexp.MustCompile("(?is)^\\s*UPDATE\\s+(.+?)\\s+SET\\s+")
-	deleteHeadRe = regexp.MustCompile("(?is)^\\s*DELETE\\s+FROM\\s+(.+?)(?:\\s+WHERE\\s+|\\s*$)")
+	insertHeadRe = regexp.MustCompile(`(?is)^\s*INSERT\s+INTO\s+(.+?)\s*\((.*?)\)\s*VALUES`)
+	updateHeadRe = regexp.MustCompile(`(?is)^\s*UPDATE\s+(.+?)\s+SET\s+`)
+	deleteHeadRe = regexp.MustCompile(`(?is)^\s*DELETE\s+FROM\s+(.+?)(?:\s+WHERE\s+|\s*$)`)
 )
 
 func splitReturning(query string) (string, string, bool) {

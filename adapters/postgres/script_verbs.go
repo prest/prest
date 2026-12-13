@@ -28,12 +28,3 @@ func scriptVerbColumn(verb string) (string, error) {
 	}
 	return col, nil
 }
-
-func scriptSuffixForColumn(col string) string {
-	for suffix, column := range scriptSuffixColumns {
-		if column == col {
-			return suffix
-		}
-	}
-	return ""
-}

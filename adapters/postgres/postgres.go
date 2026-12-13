@@ -47,8 +47,6 @@ const (
 	pageNumberKey   = "_page"
 	pageSizeKey     = "_page_size"
 	defaultPageSize = 10
-	//nolint
-	defaultPageNumber = 1
 )
 
 var removeOperatorRegex *regexp.Regexp
@@ -1353,6 +1351,7 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 			}
 		}
 	}
+	//lint:ignore SA1019 it quotes the schema, table and column names for us
 	stmt, err := tx.Prepare(pq.CopyInSchema(schema, table, keys...))
 	if err != nil {
 		logErr(slog.LevelInfo, "log details", err)
@@ -1428,6 +1427,7 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 			}
 		}
 	}
+	//lint:ignore SA1019 it quotes the schema, table and column names for us
 	stmt, err := tx.PrepareContext(ctx, pq.CopyInSchema(schema, table, keys...))
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
@@ -1562,15 +1562,9 @@ func (adapter *postgres) fullInsert(ctx context.Context, db *sqlx.DB, tx *sql.Tx
 	}
 	SQL = fmt.Sprintf(`%s RETURNING row_to_json("%s")`, SQL, tableName[2])
 	if tx != nil {
-		if ctx != nil {
-			return adapter.PrepareTxContext(ctx, tx, SQL)
-		}
-		return adapter.PrepareTx(tx, SQL)
+		return adapter.PrepareTxContext(ctx, tx, SQL)
 	}
-	if ctx != nil {
-		return adapter.PrepareContext(ctx, db, SQL)
-	}
-	return adapter.Prepare(db, SQL)
+	return adapter.PrepareContext(ctx, db, SQL)
 }
 
 // Insert execute insert sql into a table
@@ -1580,7 +1574,7 @@ func (adapter *postgres) Insert(SQL string, params ...interface{}) (sc adapters.
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	return adapter.insert(nil, db, nil, SQL, params...)
+	return adapter.insert(context.Background(), db, nil, SQL, params...)
 }
 
 // InsertCtx execute insert sql into a table
@@ -1597,7 +1591,7 @@ func (adapter *postgres) InsertCtx(ctx context.Context, SQL string, params ...in
 
 // InsertWithTransaction execute insert sql into a table
 func (adapter *postgres) InsertWithTransaction(tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
-	return adapter.insert(nil, nil, tx, SQL, params...)
+	return adapter.insert(context.Background(), nil, tx, SQL, params...)
 }
 
 func (adapter *postgres) insert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
@@ -1608,11 +1602,7 @@ func (adapter *postgres) insert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	}
 	slog.Debug("generated SQL", "parameter_count", len(params))
 	var jsonData []byte
-	if ctx != nil {
-		err = stmt.QueryRowContext(ctx, params...).Scan(&jsonData)
-	} else {
-		err = stmt.QueryRow(params...).Scan(&jsonData)
-	}
+	err = stmt.QueryRowContext(ctx, params...).Scan(&jsonData)
 	return &scanner.PrestScanner{
 		Error: err,
 		Buff:  bytes.NewBuffer(jsonData),
@@ -1626,7 +1616,7 @@ func (adapter *postgres) Delete(SQL string, params ...interface{}) (sc adapters.
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	return adapter.delete(nil, db, nil, SQL, params...)
+	return adapter.delete(context.Background(), db, nil, SQL, params...)
 }
 
 // Delete execute delete sql into a table
@@ -1643,7 +1633,7 @@ func (adapter *postgres) DeleteCtx(ctx context.Context, SQL string, params ...in
 
 // DeleteWithTransaction execute delete sql into a table
 func (adapter *postgres) DeleteWithTransaction(tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
-	return adapter.delete(nil, nil, tx, SQL, params...)
+	return adapter.delete(context.Background(), nil, tx, SQL, params...)
 }
 
 func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
@@ -1651,15 +1641,9 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	var stmt *sql.Stmt
 	var err error
 	if tx != nil {
-		if ctx != nil {
-			stmt, err = adapter.PrepareTxContext(ctx, tx, SQL)
-		} else {
-			stmt, err = adapter.PrepareTx(tx, SQL)
-		}
-	} else if ctx != nil {
-		stmt, err = adapter.PrepareContext(ctx, db, SQL)
+		stmt, err = adapter.PrepareTxContext(ctx, tx, SQL)
 	} else {
-		stmt, err = adapter.Prepare(db, SQL)
+		stmt, err = adapter.PrepareContext(ctx, db, SQL)
 	}
 	if err != nil {
 		logErr(slog.LevelError, "could not prepare sql", err)
@@ -1671,11 +1655,7 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	}
 	var result sql.Result
 	var rowsAffected int64
-	if ctx != nil {
-		result, err = stmt.ExecContext(ctx, params...)
-	} else {
-		result, err = stmt.Exec(params...)
-	}
+	result, err = stmt.ExecContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
@@ -1700,13 +1680,7 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 // when it starts (a constraint violation, a value of the wrong type) or while
 // its rows are read, is reported through the scanner like the Exec path does.
 func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...interface{}) adapters.Scanner {
-	var rows *sql.Rows
-	var err error
-	if ctx != nil {
-		rows, err = stmt.QueryContext(ctx, params...)
-	} else {
-		rows, err = stmt.Query(params...)
-	}
+	rows, err := stmt.QueryContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "could not execute sql", err)
 		logFailedSQL(SQL)
@@ -1760,7 +1734,7 @@ func (adapter *postgres) Update(SQL string, params ...interface{}) (sc adapters.
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	return adapter.update(nil, db, nil, SQL, params...)
+	return adapter.update(context.Background(), db, nil, SQL, params...)
 }
 
 // Update execute update sql into a table
@@ -1777,22 +1751,16 @@ func (adapter *postgres) UpdateCtx(ctx context.Context, SQL string, params ...in
 
 // UpdateWithTransaction execute update sql into a table
 func (adapter *postgres) UpdateWithTransaction(tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
-	return adapter.update(nil, nil, tx, SQL, params...)
+	return adapter.update(context.Background(), nil, tx, SQL, params...)
 }
 
 func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	var stmt *sql.Stmt
 	var err error
 	if tx != nil {
-		if ctx != nil {
-			stmt, err = adapter.PrepareTxContext(ctx, tx, SQL)
-		} else {
-			stmt, err = adapter.PrepareTx(tx, SQL)
-		}
-	} else if ctx != nil {
-		stmt, err = adapter.PrepareContext(ctx, db, SQL)
+		stmt, err = adapter.PrepareTxContext(ctx, tx, SQL)
 	} else {
-		stmt, err = adapter.Prepare(db, SQL)
+		stmt, err = adapter.PrepareContext(ctx, db, SQL)
 	}
 	if err != nil {
 		logErr(slog.LevelError, "could not prepare sql", err)
@@ -1805,11 +1773,7 @@ func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	}
 	var result sql.Result
 	var rowsAffected int64
-	if ctx != nil {
-		result, err = stmt.ExecContext(ctx, params...)
-	} else {
-		result, err = stmt.Exec(params...)
-	}
+	result, err = stmt.ExecContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "could not execute sql", err)
 		logFailedSQL(SQL)

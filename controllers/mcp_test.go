@@ -1475,7 +1475,7 @@ func TestMCPHandler_SelectableColumns_PartialFieldsAndErrors(t *testing.T) {
 
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
 	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return(nil, errors.New("fields failed"))
-	columns, err = h.selectableColumns(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", "public", "users")
+	_, err = h.selectableColumns(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", "public", "users")
 	require.Error(t, err)
 }
 

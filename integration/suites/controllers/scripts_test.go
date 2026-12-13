@@ -195,7 +195,7 @@ func TestExecuteFromScripts_RejectsUnquotedContextInjection(t *testing.T) {
 // TestExecuteFromScripts_PreservesSingleTokenValues is the regression test for
 // issue #1030. The keyword screen used to blank any value containing a token like
 // `do` or `as`, which is a large share of Portuguese slugs — the reporter measured
-// 17.5% of a 226k-article catalog. The value came back as '', the query still ran,
+// 17.5% of a 226k-article catalog. The value came back empty, the query still ran,
 // and the endpoint returned HTTP 200 with a row belonging to a different record,
 // so callers could not tell that apart from a genuine miss.
 //
@@ -636,7 +636,7 @@ func TestExecuteFromScripts_BoundWriteVerbs(t *testing.T) {
 	base := helpers.ServerURL(t)
 
 	const (
-		name    = "bound do write"    // rejected inline: keyword "do" plus spaces
+		name    = "bound do write" // rejected inline: keyword "do" plus spaces
 		surname = "sobrenome do teste"
 		updated = "atualizado do teste"
 	)

@@ -484,7 +484,7 @@ func TestQueryCtx(t *testing.T) {
 		}
 
 		for _, tc := range testCases {
-			t.Log(fmt.Sprintf("(DB: %s) %s", db, tc.description))
+			t.Logf("(DB: %s) %s", db, tc.description)
 			if tc.param {
 				sc = testCfg.Adapter.QueryCtx(ctx, tc.sql, "public")
 			} else {
@@ -624,7 +624,7 @@ func TestInsertCtx(t *testing.T) {
 		ctx := context.WithValue(context.Background(), pctx.DBNameKey, db)
 
 		for _, tc := range testCases {
-			t.Log(fmt.Sprintf("(DB: %s) %s", db, tc.description))
+			t.Logf("(DB: %s) %s", db, tc.description)
 			sc := testCfg.Adapter.InsertCtx(ctx, fmt.Sprintf(tc.sql, db), tc.values...)
 			if sc.Err() != nil {
 				t.Errorf("expected no errors, but got %s", sc.Err())
@@ -1727,7 +1727,7 @@ func TestCacheQueryCountCtx(t *testing.T) {
 	for _, db := range helpers.Databases() {
 		ctx := context.WithValue(context.Background(), pctx.DBNameKey, db)
 
-		t.Log(fmt.Sprintf("(DB: %s) Cached query count", db))
+		t.Logf("(DB: %s) Cached query count", db)
 		sc := testCfg.Adapter.QueryCountCtx(ctx, `SELECT COUNT(*) FROM "TestCase"`)
 		if err := sc.Err(); err != nil {
 			t.Errorf("expected no errors, but got %v", err)
@@ -1929,7 +1929,7 @@ func TestBatchInsertValuesCtx(t *testing.T) {
 		setupTestDB(t)
 
 		for _, tc := range testCases {
-			t.Log(fmt.Sprintf("(DB: %s) %s", db, tc.description))
+			t.Logf("(DB: %s) %s", db, tc.description)
 			sc := testCfg.Adapter.BatchInsertValuesCtx(ctx, fmt.Sprintf(tc.sql, db), tc.records...)
 			if sc.Err() != nil {
 				t.Errorf("expected no errors, but got %s", sc.Err())

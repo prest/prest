@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"syscall"
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
@@ -27,17 +28,11 @@ func TestPostgresDB_ErrAdapterNotPostgres(t *testing.T) {
 }
 
 func TestPostgresDB_EnsureAdapterConnects(t *testing.T) {
-	t.Parallel()
+	dials := stubConnectFailure(t, "x")
 
-	cfg := &config.Prest{
-		PGHost:     "invalid-host",
-		PGPort:     1,
-		PGUser:     "x",
-		PGDatabase: "x",
-		PGSSLMode:  "disable",
-	}
-	_, err := app.PostgresDB(cfg)
-	require.Error(t, err)
+	_, err := app.PostgresDB(connectablePrest("x"))
+	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	require.NotZero(t, dials["x"])
 }
 
 func TestPostgresDB_GenericDBError(t *testing.T) {
@@ -61,17 +56,12 @@ func TestEnsureAdapter_AlreadyConfigured(t *testing.T) {
 }
 
 func TestEnsureAdapter_ConnectError(t *testing.T) {
-	t.Parallel()
+	dials := stubConnectFailure(t, "x")
 
-	cfg := &config.Prest{
-		PGHost:     "invalid-host",
-		PGPort:     1,
-		PGUser:     "x",
-		PGDatabase: "x",
-		PGSSLMode:  "disable",
-	}
+	cfg := connectablePrest("x")
 	err := app.EnsureAdapter(cfg)
-	require.Error(t, err)
+	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	require.NotZero(t, dials["x"])
 	require.Nil(t, cfg.Adapter)
 }
 
@@ -120,13 +110,8 @@ func TestNew(t *testing.T) {
 		{
 			name: "connect error when adapter is nil",
 			setup: func(t *testing.T) *config.Prest {
-				return &config.Prest{
-					PGHost:     "invalid-host",
-					PGPort:     1,
-					PGUser:     "x",
-					PGDatabase: "x",
-					PGSSLMode:  "disable",
-				}
+				stubConnectFailure(t, "x")
+				return connectablePrest("x")
 			},
 			wantErr: true,
 		},
@@ -134,7 +119,6 @@ func TestNew(t *testing.T) {
 	for _, tt := range tests {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 			cfg := tt.setup(t)
 			adapterBefore := cfg.Adapter
 

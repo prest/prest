@@ -19,8 +19,8 @@ var (
 )
 
 var (
-	ErrPathNotSet = errors.New("Migrations path not set. \nPlease set it using --path flag or in your prest config file")
-	ErrURLNotSet  = errors.New("Database URL not set. \nPlease set it using --url flag or configure it on your prest config file")
+	ErrPathNotSet = errors.New("migrations path not set. \nPlease set it using --path flag or in your prest config file")
+	ErrURLNotSet  = errors.New("database URL not set. \nPlease set it using --url flag or configure it on your prest config file")
 )
 
 func init() {

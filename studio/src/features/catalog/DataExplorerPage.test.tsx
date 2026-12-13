@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
 vi.mock('@tanstack/react-router', () => ({
 	getRouteApi: () => ({ useSearch: () => h.search, useNavigate: () => vi.fn() }),
 }))
-vi.mock('@/app/providers', () => ({ usePrestClient: () => ({}) }))
+vi.mock('@/app/contexts', () => ({ usePrestClient: () => ({}) }))
 vi.mock('@/lib/api/prest', async (orig) => ({
 	...(await orig<typeof import('@/lib/api/prest')>()),
 	listTables: h.listTables,

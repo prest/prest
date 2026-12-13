@@ -3,7 +3,8 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { TokenStore } from '@/lib/auth/token'
-import { AuthProvider, createQueryClient, useAuth } from './providers'
+import { createQueryClient, useAuth } from './contexts'
+import { AuthProvider } from './providers'
 
 /** Consumes a query but NOT useAuth (like DataExplorerPage). */
 function Query({ fn }: { fn: () => Promise<string> }) {

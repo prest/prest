@@ -13,7 +13,7 @@ vi.mock('@tanstack/react-router', () => ({
 		<a href={to}>{children}</a>
 	),
 }))
-vi.mock('@/app/providers', () => ({
+vi.mock('@/app/contexts', () => ({
 	usePrestClient: () => ({}),
 	useAuth: () => ({ hasToken: false }),
 }))

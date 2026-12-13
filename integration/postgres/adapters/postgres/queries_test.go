@@ -1,3 +1,5 @@
+//lint:file-ignore SA1019 GetScript and ParseScript are deprecated but still public, so they stay tested.
+
 package postgres_test
 
 import (

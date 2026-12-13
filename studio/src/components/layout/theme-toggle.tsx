@@ -1,6 +1,6 @@
 import { Monitor, Moon, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useTheme, type Theme } from '@/app/providers'
+import { useTheme, type Theme } from '@/app/contexts'
 
 const ORDER: Theme[] = ['light', 'dark', 'system']
 const ICON = { light: Sun, dark: Moon, system: Monitor } as const
