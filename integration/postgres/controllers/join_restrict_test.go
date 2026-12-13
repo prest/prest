@@ -87,11 +87,11 @@ func TestJoinUnrestricted_ReturnsJoinedTableColumns(t *testing.T) {
 
 // TestJoinRestricted_DoesNotLeakUnreadableJoinedTable guards the other half of
 // the fix: pulling a table into the query with _join must not hand out columns
-// the ACL never granted read access to. employee_secret is write-only in
-// testdata/prest.toml, so ssn must never appear. The ON clause names only
-// readable columns: naming one of employee_secret's is refused outright, see
-// TestJoinRestricted_OnClauseOracleRejected.
-func TestJoinRestricted_DoesNotLeakUnreadableJoinedTable(t *testing.T) {
+// the ACL never granted read access to. test_jsonb_bug is readable in
+// testdata/prest.toml except for data, so data must never appear. A table
+// without read permission cannot be joined at all, see
+// TestJoinRestricted_UnreadableTableRejected.
+func TestJoinRestricted_DoesNotLeakUnreadableJoinedColumn(t *testing.T) {
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -103,22 +103,22 @@ func TestJoinRestricted_DoesNotLeakUnreadableJoinedTable(t *testing.T) {
 		denyKeys    []string
 	}{
 		{
-			// department joined to the unreadable employee_secret: the
-			// department columns come back, none of employee_secret's do.
-			"a joined table without read permission contributes no column",
-			secretJoin + "&_order=d_id",
+			// department joined to test_jsonb_bug: every permitted column
+			// of both comes back, the hidden one does not.
+			"a joined table contributes no unreadable column",
+			hiddenColumnJoin + "&_order=d_id",
 			http.StatusOK,
-			[]string{"d_id", "dept", "emp_id"},
-			[]string{"ssn"},
+			[]string{"d_id", "dept", "emp_id", "id", "name"},
+			[]string{"data"},
 		},
 		{
 			// Asking for the unreadable column explicitly must not promote it:
-			// dept survives, employee_secret.ssn is dropped.
+			// dept survives, test_jsonb_bug.data is dropped.
 			"_select of an unreadable joined column is dropped, the permitted one survives",
-			secretJoin + "&_select=dept,employee_secret.ssn&_order=d_id",
+			hiddenColumnJoin + "&_select=dept,test_jsonb_bug.data&_order=d_id",
 			http.StatusOK,
 			[]string{"dept"},
-			[]string{"ssn"},
+			[]string{"data"},
 		},
 	}
 
@@ -180,22 +180,19 @@ func TestJoinRestricted_SelectQualifiedColumns(t *testing.T) {
 
 // TestJoinRestricted_RepeatedJoin covers a request that repeats _join: every
 // clause has to reach both the FROM clause and the permitted-column list, so
-// the readable joined tables contribute their columns while the unreadable one
-// still contributes none.
+// every joined table contributes its columns.
 func TestJoinRestricted_RepeatedJoin(t *testing.T) {
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
-	// department joined to employee and employee_badge (both readable) and to
-	// employee_secret (write-only). Expected: the columns of the first three,
-	// none of employee_secret's. badge only appears if the *second* clause
-	// reached both the FROM clause and the permitted-column list.
+	// department joined to employee and employee_badge (both readable).
+	// Expected: the columns of all three. badge only appears if the *second*
+	// clause reached both the FROM clause and the permitted-column list.
 	var rows []joinRow
 	helpers.DoAuthRequestJSON(
 		t, base+"/prest-test/public/department"+
 			"?_join=inner:employee:department.emp_id:$eq:employee.id"+
 			"&_join=inner:employee_badge:department.emp_id:$eq:employee_badge.emp_id"+
-			"&_join=inner:employee_secret:department.emp_id:$eq:department.emp_id"+
 			"&_order=d_id",
 		nil, http.MethodGet, token, http.StatusOK, "JoinRestrictedRepeated", &rows)
 
@@ -323,7 +320,7 @@ func TestJoinRestricted_SelectCannotWidenPermittedColumns(t *testing.T) {
 		t.Run("dropped alongside a permitted column: "+attempt, func(t *testing.T) {
 			var rows []joinRow
 			helpers.DoAuthRequestJSON(
-				t, base+"/prest-test/public/department"+secretJoin+
+				t, base+"/prest-test/public/department"+employeeJoin+
 					"&_select=dept,"+attempt+"&_order=d_id",
 				nil, http.MethodGet, token, http.StatusOK, "JoinSelectWiden", &rows)
 
@@ -650,11 +647,17 @@ func sortedKeys(set map[string]bool) []string {
 // filters, _or, _groupby/HAVING, _order and _count named columns without the
 // field ACL. These run against testdata/prest.toml (restrict = true).
 
-// secretJoin joins department to employee_secret, which is joinable but never
-// readable in testdata/prest.toml. Its ON clause names readable columns only,
-// so a 403 in the tests below comes from the column under test, not the join.
+// secretJoin joins department to employee_secret, which is never readable in
+// testdata/prest.toml. Its ON clause names readable columns only. The join is
+// refused on its own, after the columns, with another message: the tests below
+// match the message, so they still pin the column under test.
 const secretJoin = "/prest-test/public/department" +
 	"?_join=inner:employee_secret:department.emp_id:$eq:department.emp_id"
+
+// hiddenColumnJoin joins department to test_jsonb_bug, which is readable in
+// testdata/prest.toml except for its data column.
+const hiddenColumnJoin = "/prest-test/public/department" +
+	"?_join=inner:test_jsonb_bug:department.d_id:$eq:test_jsonb_bug.id"
 
 // doAuthBody sends an authenticated GET, asserts its status and returns the
 // body, for checks on what the response must not contain.
@@ -696,10 +699,10 @@ func TestJoinRestricted_CountDropsUnreadableSelect(t *testing.T) {
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
 	var rows []joinRow
-	helpers.DoAuthRequestJSON(t, base+secretJoin+"&_select=dept,employee_secret.ssn&_count=*&_groupby=dept",
+	helpers.DoAuthRequestJSON(t, base+hiddenColumnJoin+"&_select=dept,test_jsonb_bug.data&_count=*&_groupby=dept",
 		nil, http.MethodGet, token, http.StatusOK, "CountDropsUnreadableSelect", &rows)
 	keys := keysOf(t, rows)
-	require.False(t, keys["ssn"], "unreadable column leaked: %v", rows)
+	require.False(t, keys["data"], "unreadable column leaked: %v", rows)
 	require.Equal(t, []string{"count", "dept"}, sortedKeys(keys))
 }
 
@@ -848,4 +851,133 @@ func TestJoinRestricted_ReservedJoinStillRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, http.StatusOK, resp.StatusCode, "body: %s", body)
 	require.NotContains(t, string(body), "e10adc3949ba59abbe56e057f20f883e")
+}
+
+// GHSA-4w7f-9j4w-86gp: a join to a table without read permission counted its
+// rows, and several spellings reached the SQL builders without the ACL check
+// seeing the column. These run against testdata/prest.toml (restrict = true).
+
+// TestJoinRestricted_UnreadableTableRejected is the advisory's row-count
+// oracle: an ON clause that is always true multiplies the readable rows by the
+// hidden table's. Expected: 403 naming the table, however the join is written.
+func TestJoinRestricted_UnreadableTableRejected(t *testing.T) {
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+
+	const department = "/prest-test/public/department"
+	var testCases = []struct {
+		description string
+		query       string
+	}{
+		{"counting the product of both tables",
+			"?_count=*&_join=inner:employee_secret:department.d_id:$eq:department.d_id"},
+		{"returning one row per hidden row instead of counting them",
+			"?_join=inner:employee_secret:department.d_id:$eq:department.d_id"},
+		{"an outer join",
+			"?_count=*&_join=left:employee_secret:department.d_id:$eq:department.d_id"},
+		{"a schema-qualified join target",
+			"?_count=*&_join=inner:public.employee_secret:department.d_id:$eq:department.d_id"},
+		{"a second clause behind a permitted one",
+			"?_count=*&_join=inner:employee:department.emp_id:$eq:employee.id" +
+				"&_join=inner:employee_secret:department.d_id:$eq:employee.id"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			body := doAuthBody(t, base+department+tc.query, token, http.StatusForbidden)
+			require.Contains(t, body, `table \"employee_secret\" is not readable`)
+		})
+	}
+
+	// The same always-true join to a readable table is allowed: its rows can be
+	// counted directly anyway. Expected: 200 and a count.
+	t.Run("a readable table can still be joined and counted", func(t *testing.T) {
+		var rows []joinRow
+		helpers.DoAuthRequestJSON(t, base+department+
+			"?_count=*&_join=inner:employee:department.d_id:$eq:department.d_id",
+			nil, http.MethodGet, token, http.StatusOK, "JoinReadableCount", &rows)
+		require.True(t, keysOf(t, rows)["count"])
+	})
+}
+
+// TestRestricted_HiddenColumnSpellingsRejected sends every spelling that
+// reached the database without its column being checked. test_jsonb_bug hides
+// data, test_list_only_id hides name, test5 allows every column of its own.
+// Expected: 403 naming the hidden column, as for its plain spelling.
+func TestRestricted_HiddenColumnSpellingsRejected(t *testing.T) {
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+
+	const test5Join = "/prest-test/public/test5?_join=inner:test_jsonb_bug:test5.id:$eq:test_jsonb_bug.id"
+	var testCases = []struct {
+		description string
+		path        string
+		column      string
+	}{
+		{"control: a jsonb filter with its exact suffix",
+			"/prest-test/public/test_jsonb_bug?data->>description:jsonb=$like.t%25", "data"},
+		{"a jsonb filter with an extra suffix",
+			"/prest-test/public/test_jsonb_bug?_count=*&data->>description:jsonb:1=$like.t%25", "data"},
+		{"a jsonb filter with an extra suffix inside _or",
+			"/prest-test/public/test_jsonb_bug?_count=*&_or=data->>description:jsonb:x=$like.t%25", "data"},
+		{"a tsquery filter that names its text search config",
+			"/prest-test/public/test_list_only_id?_count=*&name$english:tsquery=test01", "name"},
+		{"an _or group that starts with the separator",
+			"/prest-test/public/test_list_only_id?_count=*&_or=OR%20name=$like.t%25", "name"},
+		{"a _groupby function over a signed column",
+			"/prest-test/public/test_list_only_id?_count=*&_groupby=abs(-name)", "name"},
+		{"a bare name that resolves to the joined table",
+			test5Join + "&data->>description:jsonb=$like.t%25", "data"},
+		{"an aggregate that quotes a permitted column after the hidden one",
+			"/prest-test/public/test_list_only_id?_select=max:name:x:%22id%22", "name"},
+		{"an aggregate over a bare name that resolves to the joined table",
+			test5Join + "&_select=max:data", "data"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			body := doAuthBody(t, base+tc.path, token, http.StatusForbidden)
+			require.Contains(t, body, `column \"`+tc.column+`\" is not readable on this table`)
+			require.NotContains(t, body, "test01")
+		})
+	}
+}
+
+// TestRestricted_PermittedSpellingsStillWork: the same spellings over readable
+// columns keep working on the restricted server. Expected: 200.
+func TestRestricted_PermittedSpellingsStillWork(t *testing.T) {
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+
+	for description, path := range map[string]string{
+		"a tsquery filter with a config":              "/prest-test/public/test_jsonb_bug?name$simple:tsquery=goku",
+		"an _or group that starts with the separator": "/prest-test/public/department?_or=OR%20dept=$eq.Maths",
+		"a _groupby function over a column":           "/prest-test/public/department?_count=*&_groupby=lower(dept)",
+		"an aggregate":                                "/prest-test/public/department?_select=dept,max:d_id&_groupby=dept",
+		"a qualified filter on a fully readable table in a join": "/prest-test/public/test5" +
+			"?_join=inner:test_jsonb_bug:test5.id:$eq:test_jsonb_bug.id&test5.name=$like.%25",
+	} {
+		t.Run(description, func(t *testing.T) {
+			doAuthBody(t, base+path, token, http.StatusOK)
+		})
+	}
+}
+
+// TestFilter_UnparseableKey: the ACL cannot check a key that is not a column
+// name, so it is refused where the ACL restricts columns. Expected: 403 on the
+// restricted server, and the builder's own 400 where nothing is restricted.
+func TestFilter_UnparseableKey(t *testing.T) {
+	const path = "/prest-test/public/test_list_only_id?na-me=$eq.x"
+
+	// restrict = true: refused before any SQL is built.
+	authBase := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, authBase, "test@postgres.rest", "123456")
+	helpers.DoAuthRequest(
+		t, authBase+path,
+		nil, http.MethodGet, token, http.StatusForbidden, "UnparseableKeyRestricted",
+		"is not readable on this table")
+
+	// restrict = false: the query builder rejects the key as before.
+	testutils.DoRequest(
+		t, helpers.ServerURL(t)+path,
+		nil, http.MethodGet, http.StatusBadRequest, "UnparseableKeyUnrestricted",
+		"invalid identifier")
 }

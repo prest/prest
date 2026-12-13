@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/prest/prest/v2/adapters"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,10 +22,15 @@ func TestExtract(t *testing.T) {
 		{"plain filter", "ssn=$eq.1", []string{"ssn"}},
 		{"qualified filter", "employee_secret.ssn=$like.1%25", []string{"employee_secret.ssn"}},
 		{"jsonb filter", "meta->>k:jsonb=$eq.v", []string{"meta"}},
+		{"jsonb filter with an extra suffix", "meta->>k:jsonb:1=$like.1%25", []string{"meta"}},
+		{"jsonb _or group with an extra suffix", "_or=t.meta->>k:jsonb:x=$eq.v", []string{"t.meta"}},
 		{"tsquery filter", "doc:tsquery=x", []string{"doc"}},
+		{"tsquery filter with a config", "doc$english:tsquery=x", []string{"doc"}},
+		{"tsquery filter with a config and an extra suffix", "doc$english:tsquery:1=x", []string{"doc"}},
 		{"vecdist filter", "emb:vecdist=l2:lt:[1]:0.5", []string{"emb"}},
 		{"or groups", "_or=a=$eq.1 OR b.c=$eq.'x OR y'", []string{"a", "b.c"}},
 		{"or legacy separator", "_or=a=$eq.1||b=$eq.2", []string{"a", "b"}},
+		{"or group with a leading separator", "_or=OR ssn=$eq.1", []string{"ssn"}},
 		{"count star", "_count=*", nil},
 		{"count columns", "_count=ssn,id", []string{"ssn", "id"}},
 		{"groupby columns", "_groupby=dept,ssn", []string{"dept", "ssn"}},
@@ -35,6 +41,14 @@ func TestExtract(t *testing.T) {
 		// groupByParts splits on "," before it sees a function, so a
 		// multi-argument call never reaches SQL and names no column.
 		{"groupby multi-arg function dropped", "_groupby=date_trunc('day', created_at)", nil},
+		{"groupby function with a signed column", "_groupby=abs(-salary)", []string{"salary"}},
+		{"groupby function with an expression", "_groupby=abs(id-salary)", []string{"id", "salary"}},
+		{"groupby function with spaces around the dot", "_groupby=lower(t . ssn)", []string{"t.ssn"}},
+		{"groupby function over numbers", "_groupby=round(1.5)", nil},
+		{"groupby function over a column that reads as a number", "_groupby=lower(nan)", []string{"nan"}},
+		// What the parser cannot read is returned as written, so it is refused.
+		{"groupby function over a name starting with a digit", "_groupby=lower(2fa_secret)", []string{"lower(2fa_secret)"}},
+		{"groupby function with an unbalanced quote", "_groupby=abs('-ssn)", []string{"abs('-ssn)"}},
 		{"groupby extract", "_groupby=extract(year FROM ts)", []string{"ts"}},
 		{"order", "_order=-ssn,dept", []string{"ssn", "dept"}},
 		{"reserved params ignored", "_page=1&_select=x&_distinct=true", nil},
@@ -47,7 +61,9 @@ func TestExtract(t *testing.T) {
 		{"join operand that is not table.column", "_join=inner:t:b:$eq:t.c&_join=inner:t:s.a.b:$eq:t.c", nil},
 		{"join operand that is not an identifier", `_join=inner:t:a.b":$eq:t.c`, nil},
 		{"join target that is not an identifier", "_join=inner:0bad:a.b:$eq:t.c", nil},
-		{"invalid identifier skipped", "bad-col=$eq.1", nil},
+		{"unparseable filter key kept as written", "bad-col=$eq.1", []string{"bad-col"}},
+		{"unparseable _or key kept as written", "_or=a b=$eq.1", []string{"a b"}},
+		{"invalid identifier outside filters skipped", "_order=bad-col&_count=bad-col&_groupby=bad-col", nil},
 		{"duplicates removed", "a=$eq.1&_order=a", []string{"a"}},
 	}
 	for _, tc := range cases {
@@ -67,5 +83,50 @@ func TestSplitTopLevelOrGroup(t *testing.T) {
 	require.Equal(t, []string{"a=$eq.1", "b=$eq.'x OR y'"}, SplitTopLevelOrGroup("a=$eq.1 OR b=$eq.'x OR y'"))
 	require.Equal(t, []string{`a=$eq."p||q"`, "b=$eq.2"}, SplitTopLevelOrGroup(`a=$eq."p||q"||b=$eq.2`))
 	require.Equal(t, []string{"a=$eq.'it''s'"}, SplitTopLevelOrGroup("a=$eq.'it''s'"))
+	require.Equal(t, []string{"a=$eq.1"}, SplitTopLevelOrGroup("OR a=$eq.1"))
 	require.Empty(t, SplitTopLevelOrGroup("  "))
+}
+
+// TestJoinTargets names every table a _join brings in. A target with more than
+// two parts keeps its whole name, which no ACL rule allows.
+func TestJoinTargets(t *testing.T) {
+	t.Parallel()
+
+	q := url.Values{"_join": {
+		"inner:u:t.a:$eq:u.b",
+		"left:s.v:t.a:$eq:v.b",
+		"inner:a.b.c:t.a:$eq:t.a",
+		"inner:bad-name:t.a:$eq:t.a",
+		"inner:short",
+		"",
+	}}
+	require.Equal(t, []adapters.JoinTarget{
+		{Table: "u"}, {Schema: "s", Table: "v"}, {Table: "a.b.c"},
+	}, JoinTargets(q))
+	require.Empty(t, JoinTargets(url.Values{}))
+}
+
+// TestAggregateColumn reads the column out of every aggregate form _select
+// accepts, and nothing out of a plain field.
+func TestAggregateColumn(t *testing.T) {
+	t.Parallel()
+
+	for field, want := range map[string]string{
+		"ssn":                      "",
+		"t.ssn":                    "",
+		"t.*":                      "",
+		"*":                        "",
+		"max:ssn":                  "ssn",
+		"MaX:t.ssn:alias":          "t.ssn",
+		`max:ssn:x:"name"`:         "ssn",
+		"sum:*":                    "",
+		`SUM(*)`:                   "",
+		`MAX("ssn")`:               "ssn",
+		`MAX("t"."ssn") AS "name"`: "t.ssn",
+		"MAX(`t`.`ssn`) AS `max`":  "t.ssn",
+		"max:":                     "max:",
+		`MAX("ssn"`:                `MAX("ssn"`,
+	} {
+		require.Equal(t, want, AggregateColumn(field), field)
+	}
 }

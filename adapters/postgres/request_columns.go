@@ -19,11 +19,10 @@ func (adapter *postgres) RequestColumns(r *http.Request) (adapters.RequestColumn
 	if col, _, ok := strings.Cut(q.Get("_korder"), ":"); ok && ident.IsValid(col) {
 		cols = append(cols, col)
 	}
+	targets := reqcols.JoinTargets(q)
 	var joins []string
-	for _, clause := range q["_join"] {
-		if target, ok := joinTargetByClause(clause, ""); ok {
-			joins = append(joins, target.table)
-		}
+	for _, target := range targets {
+		joins = append(joins, target.Table)
 	}
-	return adapters.RequestColumns{Columns: cols, JoinTables: joins}, nil
+	return adapters.RequestColumns{Columns: cols, JoinTables: joins, JoinTargets: targets}, nil
 }

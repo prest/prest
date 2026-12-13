@@ -89,8 +89,7 @@ permissions = ["read"]
 fields = ["id", "name", "age", "salary"]
 
 # Restricted join fixtures (issue #364): department and employee are readable,
-# employee_secret is joinable but never readable, so a join against it must not
-# leak a single column.
+# employee_secret is never readable, so a join against it is refused.
 [[access.tables]]
 name = "department"
 permissions = ["read"]
@@ -110,6 +109,12 @@ fields = ["emp_id", "ssn"]
 name = "employee_badge"
 permissions = ["read"]
 fields = ["emp_id", "badge"]
+
+# Readable, but its jsonb column data is not (GHSA-4w7f-9j4w-86gp).
+[[access.tables]]
+name = "test_jsonb_bug"
+permissions = ["read"]
+fields = ["id", "name"]
 
 # Write-field allowlist fixtures (GHSA-h25q-9rmj-646h): fields limits writes and
 # what write responses echo; a write-only grant echoes no column at all.

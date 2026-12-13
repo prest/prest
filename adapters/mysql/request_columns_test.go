@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/internal/reqcols"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,6 +24,7 @@ func TestRequestColumns(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"name", "id", "items.id", "tags.id"}, got.Columns)
 	require.Equal(t, []string{"tags"}, got.JoinTables)
+	require.Equal(t, []adapters.JoinTarget{{Table: "tags"}}, got.JoinTargets)
 }
 
 // TestRequestColumns_MatchesBuilders guards against drift between the lister
@@ -33,7 +36,9 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 	for _, query := range []string{
 		"name=$eq.1&items.qty=$gt.1",
 		"meta->>k:jsonb=$eq.v",
+		"meta->>k:jsonb:1=$eq.v",
 		"_or=a=$eq.1 OR b.c=$eq.2",
+		"_or=OR a=$eq.1",
 		"_count=name,id",
 		"_groupby=name,qty",
 		"_groupby=name->>having:sum:qty:$gt:1",
@@ -64,5 +69,20 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 					"column %q listed but not in builder SQL %q", col, sql)
 			}
 		})
+	}
+}
+
+// TestSplitTopLevelOrGroup_MatchesReqcols: a group this builder sees and the
+// ACL check does not is a bypass, so both splitters must agree.
+func TestSplitTopLevelOrGroup_MatchesReqcols(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range []string{
+		"a=$eq.1", "OR a=$eq.1", "or a=$eq.1", "|| a=$eq.1", "||OR a=$eq.1", "|| OR a=$eq.1",
+		"OR OR a=$eq.1", "a=$eq.1 OR b=$eq.2", "a=$eq.1 OR", "a=$eq.1||b=$eq.2", "a=$eq.1\tOR\tb=$eq.2",
+		"a=$eq.'x OR y' OR b=$eq.2", `a=$eq."p||q"||b=$eq.2`, "a=$eq.'it''s' OR b=$eq.1",
+		"a=$eq.'open OR b=$eq.1", "ORa=$eq.1", "", "OR", "OR ",
+	} {
+		require.ElementsMatch(t, splitTopLevelOrGroup(v), reqcols.SplitTopLevelOrGroup(v), "%q", v)
 	}
 }

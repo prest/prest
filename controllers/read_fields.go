@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/internal/reqcols"
 )
 
 // columnNotReadableMsg is the 403 a read request gets when it filters, joins,
@@ -14,20 +16,42 @@ import (
 // (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893).
 const columnNotReadableMsg = "column %q is not readable on this table"
 
-// unreadableColumn returns the first column the request references outside
-// _select that the field ACL does not let userName read, or "". Readability is
-// decided by the adapter's own FieldsPermissions, asked about one column at a
-// time, so the ACL rules (bare names belong to the queried table, t.col to the
-// joined table t, reserved tables, restrict=false, user overrides) stay in one
-// place. A builder that does not list request columns gets no check.
-func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table, userName string) (string, error) {
+// tableNotReadableMsg is the 403 a read request gets when it joins a table the
+// caller cannot read (GHSA-4w7f-9j4w-86gp).
+const tableNotReadableMsg = "table %q is not readable"
+
+// requestColumns returns what the request references outside _select, or
+// nothing when the builder does not list it.
+func (h *CRUDHandler) requestColumns(r *http.Request) (adapters.RequestColumns, error) {
 	lister, ok := h.builder.(adapters.RequestColumnsLister)
 	if !ok {
-		return "", nil
+		return adapters.RequestColumns{}, nil
 	}
-	refs, err := lister.RequestColumns(r)
+	return lister.RequestColumns(r)
+}
+
+// unreadableColumn returns the first column the request references outside
+// _select, or aggregates in selected (the permitted select list), that the
+// field ACL does not let userName read, or "". Readability is decided by the
+// adapter's own FieldsPermissions, asked about one column at a time, so the ACL
+// rules (bare names belong to the queried table, t.col to the joined table t,
+// reserved tables, restrict=false, user overrides) stay in one place. A builder
+// that does not list request columns gets only the aggregate check.
+func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table, userName string, selected []string) (string, error) {
+	refs, err := h.requestColumns(r)
 	if err != nil {
 		return "", err
+	}
+	// The adapter matches an aggregate by its quoted text or the table's "*",
+	// neither of which proves the column it reads is permitted.
+	cols := slices.Clone(refs.Columns)
+	for _, field := range selected {
+		if col := reqcols.AggregateColumn(field); col != "" {
+			cols = append(cols, col)
+		}
+	}
+	if len(cols) == 0 {
+		return "", nil
 	}
 	readable := func(col string) (bool, error) {
 		fields, err := h.perms.FieldsPermissions(columnRequest(r, col), database, schema, table, "read", userName)
@@ -35,16 +59,23 @@ func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table,
 	}
 	// A queried table granting "*" lets a bare name through, but SQL resolves
 	// an unqualified name to whichever joined table has the column, so it must
-	// then be readable on every joined table as well.
-	wildcard := false
-	if len(refs.JoinTables) > 0 {
-		all, err := h.perms.FieldsPermissions(columnRequest(r, ""), database, schema, table, "read", userName)
-		if err != nil {
-			return "", err
-		}
-		wildcard = slices.Contains(all, "*")
+	// then be readable on every joined table as well. A restricted join spells
+	// that grant "<table>.*".
+	all, err := h.perms.FieldsPermissions(columnRequest(r, ""), database, schema, table, "read", userName)
+	if err != nil {
+		return "", err
 	}
-	for _, col := range refs.Columns {
+	everything := slices.Contains(all, "*")
+	wildcard := everything || slices.Contains(all, table+".*")
+	for _, col := range cols {
+		// What is not an identifier cannot be checked by name. With nothing to
+		// hide it goes on to the builder, which rejects it.
+		if !ident.IsValid(col) {
+			if everything {
+				continue
+			}
+			return col, nil
+		}
 		if ok, err := readable(col); err != nil || !ok {
 			return col, err
 		}
@@ -55,6 +86,38 @@ func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table,
 			if ok, err := readable(joined + "." + col); err != nil || !ok {
 				return col, err
 			}
+		}
+	}
+	return "", nil
+}
+
+// unreadableJoin returns the first _join target userName could not read with a
+// plain GET, or "". Such a join cannot return a column, but the rows it
+// multiplies still count the hidden table's (GHSA-4w7f-9j4w-86gp).
+func (h *CRUDHandler) unreadableJoin(r *http.Request, database, schema, userName string) (string, error) {
+	refs, err := h.requestColumns(r)
+	if err != nil {
+		return "", err
+	}
+	targets := refs.JoinTargets
+	if len(targets) == 0 {
+		for _, table := range refs.JoinTables {
+			targets = append(targets, adapters.JoinTarget{Table: table})
+		}
+	}
+	for _, target := range targets {
+		if target.Schema == "" {
+			target.Schema = schema
+		}
+		if !h.perms.TablePermissions(database, target.Schema, target.Table, "read", userName) {
+			return target.Table, nil
+		}
+		fields, err := h.perms.FieldsPermissions(permissionRequest(r), database, target.Schema, target.Table, "read", userName)
+		if err != nil {
+			return "", err
+		}
+		if len(fields) == 0 {
+			return target.Table, nil
 		}
 	}
 	return "", nil

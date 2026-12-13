@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/internal/reqcols"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,6 +29,7 @@ func TestRequestColumns(t *testing.T) {
 		"t.emp_id", "employee_secret.emp_id", "t.id", "badge.emp_id",
 	}, got.Columns)
 	require.Equal(t, []string{"employee_secret", "badge"}, got.JoinTables)
+	require.Equal(t, []adapters.JoinTarget{{Table: "employee_secret"}, {Schema: "other", Table: "badge"}}, got.JoinTargets)
 
 	empty, err := a.RequestColumns(httptest.NewRequest(http.MethodGet, "/db/public/t", nil))
 	require.NoError(t, err)
@@ -44,7 +47,10 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 	for _, query := range []string{
 		"ssn=$eq.1&employee_secret.ssn=$like.1%25",
 		"meta->>k:jsonb=$eq.v",
+		"meta->>k:jsonb:1=$eq.v",
+		"doc$english:tsquery=v",
 		"_or=a=$eq.1 OR b.c=$eq.2",
+		"_or=OR a=$eq.1",
 		"_count=ssn,id",
 		"_groupby=dept,ssn",
 		"_groupby=dept->>having:sum:salary:$gt:1",
@@ -71,7 +77,8 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 
 			for _, col := range refs.Columns {
 				quoted, _ := ident.Quote(col)
-				require.True(t, strings.Contains(sql, quoted) || strings.Contains(sql, "("+col+")"),
+				require.True(t, strings.Contains(sql, quoted) || strings.Contains(sql, "("+col+")") ||
+					strings.Contains(sql, col+" @@ to_tsquery("),
 					"column %q listed but not in builder SQL %q", col, sql)
 			}
 		})
@@ -106,5 +113,20 @@ func TestCountByRequest_AcceptsPermittedForms(t *testing.T) {
 			require.NoError(t, err, "cols %v", cols)
 			require.NotContains(t, count, "ssn")
 		})
+	}
+}
+
+// TestSplitTopLevelOrGroup_MatchesReqcols: a group this builder sees and the
+// ACL check does not is a bypass, so both splitters must agree.
+func TestSplitTopLevelOrGroup_MatchesReqcols(t *testing.T) {
+	t.Parallel()
+
+	for _, v := range []string{
+		"a=$eq.1", "OR a=$eq.1", "or a=$eq.1", "|| a=$eq.1", "||OR a=$eq.1", "|| OR a=$eq.1",
+		"OR OR a=$eq.1", "a=$eq.1 OR b=$eq.2", "a=$eq.1 OR", "a=$eq.1||b=$eq.2", "a=$eq.1\tOR\tb=$eq.2",
+		"a=$eq.'x OR y' OR b=$eq.2", `a=$eq."p||q"||b=$eq.2`, "a=$eq.'it''s' OR b=$eq.1",
+		"a=$eq.'open OR b=$eq.1", "ORa=$eq.1", "", "OR", "OR ",
+	} {
+		require.ElementsMatch(t, splitTopLevelOrGroup(v), reqcols.SplitTopLevelOrGroup(v), "%q", v)
 	}
 }

@@ -99,16 +99,25 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Filters, _or, _join ON operands, _count, _groupby/HAVING and _order must
-	// only name columns the caller can read, or they leak values
-	// (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893).
-	unreadable, err := h.unreadableColumn(r, database, schema, table, userName)
+	// Filters, _or, _join ON operands, _count, _groupby/HAVING, _order and
+	// _select aggregates must only name columns the caller can read, or they
+	// leak values (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893, GHSA-4w7f-9j4w-86gp).
+	unreadable, err := h.unreadableColumn(r, database, schema, table, userName, cols)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if unreadable != "" {
 		jsonError(w, fmt.Sprintf(columnNotReadableMsg, unreadable), http.StatusForbidden)
+		return
+	}
+	unreadable, err = h.unreadableJoin(r, database, schema, userName)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if unreadable != "" {
+		jsonError(w, fmt.Sprintf(tableNotReadableMsg, unreadable), http.StatusForbidden)
 		return
 	}
 
