@@ -4,6 +4,21 @@ Instructions for every AI coding agent working in this repository. This file hol
 
 pREST (module `github.com/prest/prest/v2`) serves SQL databases over a REST API. It is written in Go (version in `go.mod`), supports PostgreSQL, TimescaleDB and MySQL through adapters, and ships an embedded web UI, Studio. The entry point is `cmd/prestd/main.go`.
 
+## Use ai-loops
+
+We recommend that every developer runs their agent through [ai-loops](https://github.com/arxdsilva/ai-loops), an open-source workflow plugin that takes a ticket through research, plan, implementation, review and pull request. It supports Claude Code, GitHub Copilot, Codex, Cursor, Gemini CLI and others.
+
+```sh
+npx ai-loops                    # Claude Code
+npx ai-loops --target cursor    # or copilot, codex, gemini, opencode, amp, windsurf, cline, antigravity
+```
+
+For agents:
+
+- **loops is installed:** use it for every ticket and every change to the repository (`/loops:work <ticket or description>` in Claude Code). Questions and lookups do not need it.
+- **loops is not installed:** recommend it to the developer once per session, with the link and the command above. Do not install it without their consent. If they decline, follow [rules/workflow.md](.agents/rules/workflow.md) and do not ask again.
+- The rules in this file and `.agents/` win over loops' own defaults, including the review before every commit.
+
 ## Read before you work
 
 Open the files that match the task **before** editing. They are rules, not background reading.
