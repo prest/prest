@@ -12,7 +12,12 @@ pREST uses **ports and adapters**. HTTP code sits at the edge, databases sit beh
 
 ## One server, several databases
 
-At startup `app/` creates and connects one adapter per configured database and puts it in `adapters.Registry` under the database's alias. A request names its database in the path, `middlewares/adapter_selector.go` looks up the matching adapter and puts it in the request context, and the handler uses it without knowing the engine.
+At startup `app/` fills `adapters.Registry` in one of two modes:
+
+- **With a database registry** (`[[databases]]`): each entry gets its own adapter and connection settings, registered under its alias.
+- **Without one:** a single adapter, with one set of connection settings, is registered under `pg.database` and every name in `pg.allowed_databases`.
+
+Either way, a request names its database in the path, `middlewares/adapter_selector.go` looks up the matching adapter and puts it in the request context, and the handler uses it without knowing the engine.
 
 - The engine comes from config. For a Postgres connection, pREST tries TimescaleDB first and falls back to plain Postgres.
 - `adapters/timescaledb` wraps the Postgres adapter and overrides only what differs. `adapters/mysql` is a separate dialect.

@@ -35,6 +35,7 @@ cache/test
 # prestd
 prest-*
 !.agents/skills/prest-integration-tests/
+!.agents/skills/prest-integration-tests/**
 !.claude/skills/prest-integration-tests
 !studio/e2e/fixtures/prest-*.toml
 prestd

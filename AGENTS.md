@@ -67,7 +67,7 @@ Integration targets need Docker.
 | Package | Role |
 |---|---|
 | `cmd/` | Cobra CLI and startup |
-| `app/` | Composition root: creates, connects and registers one adapter per configured database |
+| `app/` | Composition root: creates, connects and registers the adapters |
 | `controllers/` | HTTP handlers; depend on ports through `controllers.Deps` |
 | `middlewares/` | Auth, ACL, cache, exposure, adapter selection and other cross-cutting HTTP concerns |
 | `router/` | Route registration and middleware stacks |
@@ -83,5 +83,6 @@ Integration targets need Docker.
 
 - Each topic has one home. Link to it instead of repeating it.
 - Edit files under `.agents/`. `.claude/CLAUDE.md` only imports this file, and `.claude/skills/` only links to `.agents/skills/`, because Claude Code does not read `.agents/`.
+- The links in `.claude/skills/` are symlinks, so Claude Code needs a checkout with `core.symlinks=true` (on Windows this may be off). Without it, open the `SKILL.md` files from the table above directly.
 - List every new rule or skill in the table above, and link every new skill from `.claude/skills/`.
 - Keep this file short. Codex stops reading project instructions at 32 KiB by default.

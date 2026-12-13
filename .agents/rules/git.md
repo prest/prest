@@ -6,11 +6,13 @@ Agents may commit, but only after a human has reviewed the change.
 
 Before any `git add` or `git commit`:
 
-1. Run `git status`, `git diff` (staged and unstaged) and `git log -10 --oneline`. No other exploration is needed.
+1. Run `git status`, `git diff` (unstaged), `git diff --cached` (staged) and `git log -10 --oneline`. No other exploration is needed.
 2. Show the paths to stage, a short summary of each change, the commit message, and whether you will push and what a push triggers.
 3. **Stop and wait** for a new message that approves it. "Commit and push" said before the review is not approval, and neither is approval of an earlier commit.
 
-After approval, stage exactly the listed paths and commit with the message you showed. If anything changed since the review, including files rewritten by a hook, show it again.
+After approval, stage exactly the listed paths and commit only those paths, with the message you showed. If anything changed since the review, show it again first.
+
+After the commit, compare `git show HEAD` with what was approved. A hook can rewrite or stage files during a commit that succeeds. If they differ, show the difference and wait for a new approval before you push or do anything else.
 
 If the human would rather commit themselves, give them the ready-to-run commands.
 
@@ -49,9 +51,12 @@ Subject line here.
 
 Optional body when several changes need context.
 EOF
-)"
+)" -- <listed paths>
+git show HEAD    # must match what was approved
 git status
 ```
+
+The paths after `--` keep files that someone else had already staged out of the commit.
 
 ## Pull requests
 

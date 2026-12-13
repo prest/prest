@@ -31,7 +31,8 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 | `PREST_CONFIG_JSON` / `PREST_CONFIG_JSON_B64` that is not a JSON object, is over 1 MiB, or puts a value where a table belongs (or the reverse) | `Load` fails |
 | Infra keys in that JSON (`http`, `https`, `engine`, `pg`, `mysql`, `databases`, `queries.location`) | Warn and ignore |
 | Invalid `access.tables`, `access.users`, `pluginmiddlewarelist`, `cache.endpoints` | Warn and use empty slices |
-| Queries or cache path unavailable | Warn, try the default path, disable the feature if both fail |
+| Cache path, or queries path with `queries.storage = "filesystem"`, unavailable | Warn, try the default path, disable the feature if both fail |
+| Queries path unavailable with `queries.storage = "database"` and import on startup | `Load` warns and keeps the path, with no fallback. The import in `app.New` then fails startup if the path is unreadable or not a directory; a missing path imports nothing |
 | Auth enabled without `jwt.key`, or `jwt.default` enabled without verification material | Warn and disable the feature (`jwt.default` is `false` by default) |
 | `auth.token_ttl` unparsable or under 1s | `Load` returns `ErrInvalidAuthTokenTTL`; falling back to 6h could issue tokens that outlive what was configured |
 | `http.allowed_hosts` entry with a port | Warn and match the host without it; dropping it could empty the list, which turns the Host check off |
