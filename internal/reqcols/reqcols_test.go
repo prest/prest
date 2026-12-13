@@ -37,7 +37,16 @@ func TestExtract(t *testing.T) {
 		{"groupby multi-arg function dropped", "_groupby=date_trunc('day', created_at)", nil},
 		{"groupby extract", "_groupby=extract(year FROM ts)", []string{"ts"}},
 		{"order", "_order=-ssn,dept", []string{"ssn", "dept"}},
-		{"reserved params ignored", "_page=1&_select=x&_join=inner:t:a.b:$eq:t.c&_distinct=true", nil},
+		{"reserved params ignored", "_page=1&_select=x&_distinct=true", nil},
+		{"join operands", "_join=inner:t:a.b:$like:t.c", []string{"a.b", "t.c"}},
+		{"every repeated join", "_join=inner:t:a.b:$eq:t.c&_join=left:s.u:u.d:$gt:a.e", []string{"a.b", "t.c", "u.d", "a.e"}},
+		{"join operand shared with a filter", "a.b=$eq.1&_join=inner:t:a.b:$eq:t.c", []string{"a.b", "t.c"}},
+		// joinClauseSQL rejects the whole request for these with its own 400, so
+		// the clause names no column, not even through its valid operand.
+		{"join with the wrong number of arguments", "_join=inner:t:a.b&_join=inner:t:a.b:$eq:t.c:x&_join=", nil},
+		{"join operand that is not table.column", "_join=inner:t:b:$eq:t.c&_join=inner:t:s.a.b:$eq:t.c", nil},
+		{"join operand that is not an identifier", `_join=inner:t:a.b":$eq:t.c`, nil},
+		{"join target that is not an identifier", "_join=inner:0bad:a.b:$eq:t.c", nil},
 		{"invalid identifier skipped", "bad-col=$eq.1", nil},
 		{"duplicates removed", "a=$eq.1&_order=a", []string{"a"}},
 	}

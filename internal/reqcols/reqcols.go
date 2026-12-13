@@ -1,8 +1,8 @@
 // Package reqcols lists the column names a read request references outside
-// _select, so they can be checked against the field ACL (GHSA-48r9-g6f9-x3gm).
-// It reads the same positions as the SQL builders (WhereByRequest, _or,
-// CountByRequest, groupByParts, OrderByRequest); drift tests in each adapter
-// keep the two aligned.
+// _select, so they can be checked against the field ACL (GHSA-48r9-g6f9-x3gm,
+// GHSA-r67c-j9x6-j893). It reads the same positions as the SQL builders
+// (WhereByRequest, _or, JoinByRequest, CountByRequest, groupByParts,
+// OrderByRequest); drift tests in each adapter keep the two aligned.
 package reqcols
 
 import (
@@ -14,12 +14,13 @@ import (
 	"github.com/prest/prest/v2/internal/ident"
 )
 
-// Extract returns every column named by WHERE keys, _or, _count, _groupby
-// (group columns, HAVING aggregate field, allowlisted function arguments) and
-// _order, as written: bare ("ssn") or qualified ("employee_secret.ssn").
-// Duplicates are removed. An entry the builders would reject as an invalid
-// identifier is skipped: the builder still rejects the request with its own
-// 400, so Extract never changes which requests fail or how.
+// Extract returns every column named by WHERE keys, _or, _join (both ON
+// operands), _count, _groupby (group columns, HAVING aggregate field,
+// allowlisted function arguments) and _order, as written: bare ("ssn") or
+// qualified ("employee_secret.ssn"). Duplicates are removed. An entry the
+// builders would reject as an invalid identifier is skipped: the builder still
+// rejects the request with its own 400, so Extract never changes which requests
+// fail or how.
 func Extract(q url.Values) []string {
 	var cols []string
 	seen := map[string]bool{}
@@ -44,6 +45,11 @@ func Extract(q url.Values) []string {
 			}
 		}
 	}
+	for _, clause := range q["_join"] {
+		for _, col := range joinColumns(clause) {
+			add(col)
+		}
+	}
 	for _, field := range strings.Split(q.Get("_count"), ",") {
 		if strings.TrimSpace(field) != "*" {
 			add(field)
@@ -66,6 +72,25 @@ func whereColumn(key string) string {
 		base, _, _ = strings.Cut(base, "->>")
 	}
 	return base
+}
+
+// joinColumns returns the two ON operands of a "type:table:t.col:op:u.col"
+// _join clause. The comparison decides which rows come back, so an operand
+// reveals its column just like a filter does. A clause whose shape or
+// identifiers joinClauseSQL rejects names no column: it fails the whole request
+// before any SQL runs.
+func joinColumns(clause string) []string {
+	args := strings.Split(clause, ":")
+	if len(args) != 5 || !ident.IsValid(args[1]) {
+		return nil
+	}
+	operands := []string{args[2], args[4]}
+	for _, operand := range operands {
+		if !ident.IsValid(operand) || strings.Count(operand, ".") != 1 {
+			return nil
+		}
+	}
+	return operands
 }
 
 // groupByColumns mirrors groupByParts: the group columns, the HAVING

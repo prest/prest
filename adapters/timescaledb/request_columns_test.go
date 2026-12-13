@@ -25,6 +25,7 @@ func TestRequestColumns_TimeBucket(t *testing.T) {
 		{"?_time_bucket=1h", []string{"time"}},
 		{"?_time_bucket=1h,bad-col", nil},
 		{"?dept=$eq.x", []string{"dept"}},
+		{"?_join=inner:u:t.a:$like:u.b", []string{"t.a", "u.b"}},
 	}
 	for _, tc := range cases {
 		got, err := lister.RequestColumns(httptest.NewRequest(http.MethodGet, "/db/public/t"+tc.query, nil))

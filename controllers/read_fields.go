@@ -9,8 +9,9 @@ import (
 	"github.com/prest/prest/v2/adapters"
 )
 
-// columnNotReadableMsg is the 403 a read request gets when it filters, groups,
-// orders or counts by a column the caller cannot read (GHSA-48r9-g6f9-x3gm).
+// columnNotReadableMsg is the 403 a read request gets when it filters, joins,
+// groups, orders or counts by a column the caller cannot read
+// (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893).
 const columnNotReadableMsg = "column %q is not readable on this table"
 
 // unreadableColumn returns the first column the request references outside

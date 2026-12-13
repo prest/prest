@@ -99,8 +99,9 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Filters, _or, _count, _groupby/HAVING and _order must only name columns
-	// the caller can read, or they leak values (GHSA-48r9-g6f9-x3gm).
+	// Filters, _or, _join ON operands, _count, _groupby/HAVING and _order must
+	// only name columns the caller can read, or they leak values
+	// (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893).
 	unreadable, err := h.unreadableColumn(r, database, schema, table, userName)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)

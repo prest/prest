@@ -88,7 +88,9 @@ func TestJoinUnrestricted_ReturnsJoinedTableColumns(t *testing.T) {
 // TestJoinRestricted_DoesNotLeakUnreadableJoinedTable guards the other half of
 // the fix: pulling a table into the query with _join must not hand out columns
 // the ACL never granted read access to. employee_secret is write-only in
-// testdata/prest.toml, so ssn must never appear.
+// testdata/prest.toml, so ssn must never appear. The ON clause names only
+// readable columns: naming one of employee_secret's is refused outright, see
+// TestJoinRestricted_OnClauseOracleRejected.
 func TestJoinRestricted_DoesNotLeakUnreadableJoinedTable(t *testing.T) {
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
@@ -104,9 +106,7 @@ func TestJoinRestricted_DoesNotLeakUnreadableJoinedTable(t *testing.T) {
 			// department joined to the unreadable employee_secret: the
 			// department columns come back, none of employee_secret's do.
 			"a joined table without read permission contributes no column",
-			"/prest-test/public/department" +
-				"?_join=inner:employee_secret:department.emp_id:$eq:employee_secret.emp_id" +
-				"&_order=d_id",
+			secretJoin + "&_order=d_id",
 			http.StatusOK,
 			[]string{"d_id", "dept", "emp_id"},
 			[]string{"ssn"},
@@ -115,9 +115,7 @@ func TestJoinRestricted_DoesNotLeakUnreadableJoinedTable(t *testing.T) {
 			// Asking for the unreadable column explicitly must not promote it:
 			// dept survives, employee_secret.ssn is dropped.
 			"_select of an unreadable joined column is dropped, the permitted one survives",
-			"/prest-test/public/department" +
-				"?_join=inner:employee_secret:department.emp_id:$eq:employee_secret.emp_id" +
-				"&_select=dept,employee_secret.ssn&_order=d_id",
+			secretJoin + "&_select=dept,employee_secret.ssn&_order=d_id",
 			http.StatusOK,
 			[]string{"dept"},
 			[]string{"ssn"},
@@ -182,7 +180,7 @@ func TestJoinRestricted_SelectQualifiedColumns(t *testing.T) {
 
 // TestJoinRestricted_RepeatedJoin covers a request that repeats _join: every
 // clause has to reach both the FROM clause and the permitted-column list, so
-// the readable joined table contributes its columns while the unreadable one
+// the readable joined tables contribute their columns while the unreadable one
 // still contributes none.
 func TestJoinRestricted_RepeatedJoin(t *testing.T) {
 	base := helpers.AuthServerURL(t)
@@ -197,7 +195,7 @@ func TestJoinRestricted_RepeatedJoin(t *testing.T) {
 		t, base+"/prest-test/public/department"+
 			"?_join=inner:employee:department.emp_id:$eq:employee.id"+
 			"&_join=inner:employee_badge:department.emp_id:$eq:employee_badge.emp_id"+
-			"&_join=inner:employee_secret:department.emp_id:$eq:employee_secret.emp_id"+
+			"&_join=inner:employee_secret:department.emp_id:$eq:department.emp_id"+
 			"&_order=d_id",
 		nil, http.MethodGet, token, http.StatusOK, "JoinRestrictedRepeated", &rows)
 
@@ -276,7 +274,7 @@ func TestJoinRestricted_SelectCannotWidenPermittedColumns(t *testing.T) {
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
 	const employeeJoin = "?_join=inner:employee:department.emp_id:$eq:employee.id"
-	const secretJoin = "?_join=inner:employee_secret:department.emp_id:$eq:employee_secret.emp_id"
+	const secretJoin = "?_join=inner:employee_secret:department.emp_id:$eq:department.emp_id"
 
 	var testCases = []struct {
 		description string
@@ -600,9 +598,10 @@ func sortedKeys(set map[string]bool) []string {
 // field ACL. These run against testdata/prest.toml (restrict = true).
 
 // secretJoin joins department to employee_secret, which is joinable but never
-// readable in testdata/prest.toml.
+// readable in testdata/prest.toml. Its ON clause names readable columns only,
+// so a 403 in the tests below comes from the column under test, not the join.
 const secretJoin = "/prest-test/public/department" +
-	"?_join=inner:employee_secret:department.emp_id:$eq:employee_secret.emp_id"
+	"?_join=inner:employee_secret:department.emp_id:$eq:department.emp_id"
 
 // doAuthBody sends an authenticated GET, asserts its status and returns the
 // body, for checks on what the response must not contain.
@@ -697,6 +696,56 @@ func TestJoinRestricted_ReferenceOraclesRejected(t *testing.T) {
 			require.NotContains(t, body, "ssn-top-secret")
 		})
 	}
+}
+
+// TestJoinRestricted_OnClauseOracleRejected is GHSA-r67c-j9x6-j893: the ON
+// clause compared an unreadable column with one the caller controls, and
+// whether rows came back spelled the hidden value out. Expected: 403 naming the
+// column, whichever side, clause or operator it is used with.
+func TestJoinRestricted_OnClauseOracleRejected(t *testing.T) {
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+
+	const department = "/prest-test/public/department"
+	var testCases = []struct {
+		description string
+		query       string
+		column      string
+	}{
+		{"pattern match on a table without read permission",
+			"?_join=inner:employee_secret:employee_secret.ssn:$like:department.dept", "employee_secret.ssn"},
+		{"the unreadable column as the right operand",
+			"?_join=inner:employee_secret:department.dept:$lt:employee_secret.ssn", "employee_secret.ssn"},
+		{"range comparison on an unreadable column",
+			"?_join=inner:employee_secret:employee_secret.ssn:$gt:department.dept", "employee_secret.ssn"},
+		{"plain equality, which still confirms a guess",
+			"?_join=inner:employee_secret:department.emp_id:$eq:employee_secret.emp_id", "employee_secret.emp_id"},
+		{"an outer join, which shows the match in its NULLs",
+			"?_join=left:employee_secret:employee_secret.ssn:$like:department.dept", "employee_secret.ssn"},
+		{"a schema-qualified join target",
+			"?_join=inner:public.employee_secret:employee_secret.ssn:$like:department.dept", "employee_secret.ssn"},
+		{"a second clause behind a permitted one",
+			"?_join=inner:employee:department.emp_id:$eq:employee.id" +
+				"&_join=inner:employee_secret:employee_secret.ssn:$like:employee.name", "employee_secret.ssn"},
+		{"a column the ACL leaves out of a readable joined table",
+			"?_join=inner:test_list_only_id:test_list_only_id.name:$like:department.dept", "test_list_only_id.name"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			body := doAuthBody(t, base+department+tc.query, token, http.StatusForbidden)
+			require.Contains(t, body, `column \"`+tc.column+`\" is not readable on this table`)
+		})
+	}
+
+	// The hidden column can also belong to the queried table itself.
+	// Expected: 403, as for a filter on the same column.
+	t.Run("a column the ACL leaves out of the queried table", func(t *testing.T) {
+		body := doAuthBody(t, base+"/prest-test/public/test_list_only_id"+
+			"?_join=inner:department:test_list_only_id.name:$like:department.dept",
+			token, http.StatusForbidden)
+		require.Contains(t, body, `column \"test_list_only_id.name\" is not readable on this table`)
+	})
 }
 
 // TestJoinRestricted_ReadableReferencesStillWork: filtering and ordering by

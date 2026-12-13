@@ -11,7 +11,7 @@ import (
 )
 
 // TestRequestColumns adds the Postgres-only _korder column and the _join
-// targets to the shared extraction.
+// targets to the shared extraction, which includes both ON operands.
 func TestRequestColumns(t *testing.T) {
 	t.Parallel()
 
@@ -22,7 +22,10 @@ func TestRequestColumns(t *testing.T) {
 		"&_join=left:other.badge:t.id:$eq:badge.emp_id", nil)
 	got, err := a.RequestColumns(r)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"dept", "id", "embedding"}, got.Columns)
+	require.ElementsMatch(t, []string{
+		"dept", "id", "embedding",
+		"t.emp_id", "employee_secret.emp_id", "t.id", "badge.emp_id",
+	}, got.Columns)
 	require.Equal(t, []string{"employee_secret", "badge"}, got.JoinTables)
 
 	empty, err := a.RequestColumns(httptest.NewRequest(http.MethodGet, "/db/public/t", nil))
@@ -48,6 +51,7 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 		"_groupby=lower(ssn)",
 		"_order=-ssn,dept",
 		"_korder=embedding:l2:[1,2]",
+		"_join=inner:s.u:t.a:$like:u.b&_join=left:v:v.c:$gt:t.d",
 	} {
 		t.Run(query, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/db/public/t?"+strings.ReplaceAll(query, " ", "%20"), nil)
@@ -61,7 +65,9 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 			require.NoError(t, err)
 			order, err := a.OrderByRequest(r)
 			require.NoError(t, err)
-			sql := strings.Join([]string{where, count, a.GroupByClause(r), order}, " ")
+			joins, err := a.JoinByRequest(r)
+			require.NoError(t, err)
+			sql := strings.Join(append(joins, where, count, a.GroupByClause(r), order), " ")
 
 			for _, col := range refs.Columns {
 				quoted, _ := ident.Quote(col)

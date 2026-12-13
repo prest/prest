@@ -9,7 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRequestColumns lists the shared positions and the _join targets;
+// TestRequestColumns lists the shared positions, _join ON operands included,
+// and the _join targets;
 // MySQL has no _korder, so it adds nothing for it.
 func TestRequestColumns(t *testing.T) {
 	t.Parallel()
@@ -19,7 +20,7 @@ func TestRequestColumns(t *testing.T) {
 		"&_join=inner:tags:items.id:$eq:tags.id", nil)
 	got, err := a.RequestColumns(r)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"name", "id"}, got.Columns)
+	require.ElementsMatch(t, []string{"name", "id", "items.id", "tags.id"}, got.Columns)
 	require.Equal(t, []string{"tags"}, got.JoinTables)
 }
 
@@ -38,6 +39,7 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 		"_groupby=name->>having:sum:qty:$gt:1",
 		"_groupby=lower(name)",
 		"_order=-qty,name",
+		"_join=inner:shop.tags:items.id:$like:tags.a&_join=left:v:v.c:$gt:items.d",
 	} {
 		t.Run(query, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/shop/shop/items?"+strings.ReplaceAll(query, " ", "%20"), nil)
@@ -51,7 +53,9 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 			require.NoError(t, err)
 			order, err := a.OrderByRequest(r)
 			require.NoError(t, err)
-			sql := strings.Join([]string{where, count, a.GroupByClause(r), order}, " ")
+			joins, err := a.JoinByRequest(r)
+			require.NoError(t, err)
+			sql := strings.Join(append(joins, where, count, a.GroupByClause(r), order), " ")
 
 			for _, col := range refs.Columns {
 				quoted, err := quoteIdent(col)
