@@ -1932,7 +1932,7 @@ func (adapter *postgres) FieldsPermissions(r *http.Request, database, schema, ta
 	}
 
 	restrict := adapter.cfg.AccessConf.Restrict
-	if !restrict || op == "delete" {
+	if !restrict {
 		if len(cols) > 0 {
 			fields = cols
 			return

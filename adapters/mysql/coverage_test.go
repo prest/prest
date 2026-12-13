@@ -468,6 +468,26 @@ func TestFieldsPermissions_JoinSchemaQualifiedSelect(t *testing.T) {
 	}
 }
 
+// The configured list limits "delete" too, so the controller can check the
+// columns a DELETE filters by (GHSA-85q4-xhmq-ghr6).
+func TestFieldsPermissions_DeleteUsesConfiguredFields(t *testing.T) {
+	cfg := testCfg()
+	cfg.AccessConf.Restrict = true
+	cfg.AccessConf.Tables = []config.TablesConf{
+		{Name: "items", Permissions: []string{"delete"}, Fields: []string{"id"}},
+	}
+	a := New(cfg).(*Adapter)
+
+	fields, err := a.FieldsPermissions(req("/t"), "shop", "shop", "items", "delete", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"id"}, fields)
+
+	cfg.AccessConf.Restrict = false
+	fields, err = a.FieldsPermissions(req("/t"), "shop", "shop", "items", "delete", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"*"}, fields)
+}
+
 func TestPermissionsJoinsAndConnect(t *testing.T) {
 	cfg := testCfg()
 	cfg.AccessConf.Restrict = true

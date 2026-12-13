@@ -1578,6 +1578,30 @@ func TestFieldsPermissions_RestrictBranches(t *testing.T) {
 	require.Error(t, err)
 }
 
+// The configured list limits "delete" too, so the controller can check the
+// columns a DELETE filters by (GHSA-85q4-xhmq-ghr6).
+func TestFieldsPermissions_DeleteUsesConfiguredFields(t *testing.T) {
+	t.Parallel()
+
+	adapter := testAdapter(permissionTestConf())
+	req, err := http.NewRequest(http.MethodDelete, "/public/test", nil)
+	require.NoError(t, err)
+
+	fields, err := adapter.FieldsPermissions(req, "", "public", "test_write_and_delete_access", "delete", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"name", "surname"}, fields)
+
+	// A rule that does not grant delete says nothing about its columns.
+	fields, err = adapter.FieldsPermissions(req, "", "public", "test_fields_access", "delete", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"*"}, fields)
+
+	adapter.cfg.AccessConf.Restrict = false
+	fields, err = adapter.FieldsPermissions(req, "", "public", "test_write_and_delete_access", "delete", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"*"}, fields)
+}
+
 func TestFieldsByPermission(t *testing.T) {
 	t.Parallel()
 
@@ -4215,10 +4239,7 @@ func TestFieldsPermissions_JoinCollisionReachesBothRestrictModes(t *testing.T) {
 			true,
 		},
 		{
-			// delete returns early too, and that early return is also below the
-			// resolution. No HTTP route reaches this today; pinned so the
-			// behaviour is deliberate rather than incidental.
-			"delete: the early return does not skip the collision check either",
+			"delete: the collision check applies as well",
 			true, "delete",
 			"/public/department?_join=inner:department:department.emp_id:$eq:department.d_id",
 			true,

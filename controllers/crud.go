@@ -103,21 +103,7 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 	// _select aggregates must only name columns the caller can read, or they
 	// leak values (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893, GHSA-4w7f-9j4w-86gp).
 	unreadable, err := h.unreadableColumn(r, database, schema, table, userName, cols)
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if unreadable != "" {
-		jsonError(w, fmt.Sprintf(columnNotReadableMsg, unreadable), http.StatusForbidden)
-		return
-	}
-	unreadable, err = h.unreadableJoin(r, database, schema, userName)
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if unreadable != "" {
-		jsonError(w, fmt.Sprintf(tableNotReadableMsg, unreadable), http.StatusForbidden)
+	if h.rejectUnreadable(w, r, database, schema, userName, unreadable, err) {
 		return
 	}
 
@@ -371,6 +357,10 @@ func (h *CRUDHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.rejectUnreadableFilter(w, r, database, schema, table, "delete") {
+		return
+	}
+
 	where, values, err := h.builder.WhereByRequest(r, 1)
 	if err != nil {
 		err = fmt.Errorf("could not perform WhereByRequest: %v", err)
@@ -438,6 +428,9 @@ func (h *CRUDHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.rejectUnwritableFields(w, r, database, schema, table, false) {
+		return
+	}
+	if h.rejectUnreadableFilter(w, r, database, schema, table, "write") {
 		return
 	}
 

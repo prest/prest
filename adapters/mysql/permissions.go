@@ -41,7 +41,7 @@ func (a *Adapter) FieldsPermissions(r *http.Request, database, schema, table, op
 		}
 	}
 	restrict := a.cfg != nil && a.cfg.AccessConf.Restrict
-	if !restrict || op == "delete" {
+	if !restrict {
 		if len(cols) > 0 {
 			return cols, nil
 		}

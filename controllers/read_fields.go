@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -11,12 +12,12 @@ import (
 	"github.com/prest/prest/v2/internal/reqcols"
 )
 
-// columnNotReadableMsg is the 403 a read request gets when it filters, joins,
+// columnNotReadableMsg is the 403 a request gets when it filters, joins,
 // groups, orders or counts by a column the caller cannot read
-// (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893).
+// (GHSA-48r9-g6f9-x3gm, GHSA-r67c-j9x6-j893, GHSA-85q4-xhmq-ghr6).
 const columnNotReadableMsg = "column %q is not readable on this table"
 
-// tableNotReadableMsg is the 403 a read request gets when it joins a table the
+// tableNotReadableMsg is the 403 a request gets when it joins a table the
 // caller cannot read (GHSA-4w7f-9j4w-86gp).
 const tableNotReadableMsg = "table %q is not readable"
 
@@ -118,6 +119,74 @@ func (h *CRUDHandler) unreadableJoin(r *http.Request, database, schema, userName
 		}
 		if len(fields) == 0 {
 			return target.Table, nil
+		}
+	}
+	return "", nil
+}
+
+// rejectUnreadable writes 403 and returns true when column, the result of a
+// column check, names one the caller cannot read, or when the request joins an
+// unreadable table. err is that check's error and answers 400.
+func (h *CRUDHandler) rejectUnreadable(w http.ResponseWriter, r *http.Request, database, schema, userName, column string, err error) bool {
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	if column != "" {
+		jsonError(w, fmt.Sprintf(columnNotReadableMsg, column), http.StatusForbidden)
+		return true
+	}
+	table, err := h.unreadableJoin(r, database, schema, userName)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	if table != "" {
+		jsonError(w, fmt.Sprintf(tableNotReadableMsg, table), http.StatusForbidden)
+		return true
+	}
+	return false
+}
+
+// rejectUnreadableFilter is the Update and Delete counterpart of Select's
+// reference check: it writes an error and returns true when the query string
+// names a column or table the caller cannot read. The number of affected rows
+// would otherwise tell whether a hidden value matched, and the write would pick
+// its rows by it (GHSA-85q4-xhmq-ghr6). op is the caller's permission on the
+// table, "write" or "delete".
+func (h *CRUDHandler) rejectUnreadableFilter(w http.ResponseWriter, r *http.Request, database, schema, table, op string) bool {
+	userName := currentUserName(r)
+	column, err := h.unreadableFilterColumn(r, database, schema, table, op, userName)
+	return h.rejectUnreadable(w, r, database, schema, userName, column, err)
+}
+
+// unreadableFilterColumn returns the first column the write request references
+// that userName cannot read, or "". A caller who can read no column of the table
+// still has to name the rows to write, so the fields configured for op decide
+// instead. As in rejectUnwritableFields, no fields configured or "*" leaves the
+// write unrestricted.
+func (h *CRUDHandler) unreadableFilterColumn(r *http.Request, database, schema, table, op, userName string) (string, error) {
+	refs, err := h.requestColumns(r)
+	if err != nil || len(refs.Columns) == 0 {
+		return "", err
+	}
+	readable, all, err := h.readableColumns(r, database, schema, table)
+	if err != nil {
+		return "", err
+	}
+	if all || len(readable) > 0 {
+		return h.unreadableColumn(r, database, schema, table, userName, nil)
+	}
+	allowed, err := h.perms.FieldsPermissions(permissionRequest(r), database, schema, table, op, userName)
+	if err != nil {
+		return "", err
+	}
+	if len(allowed) == 0 || containsString(allowed, "*") {
+		return "", nil
+	}
+	for _, col := range refs.Columns {
+		if !containsString(allowed, col) {
+			return col, nil
 		}
 	}
 	return "", nil

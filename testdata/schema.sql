@@ -90,6 +90,9 @@ CREATE TABLE returning_errors(id serial PRIMARY KEY, code text UNIQUE, qty int C
 CREATE TABLE write_fields_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
 INSERT INTO write_fields_restricted(name) VALUES ('alice');
 CREATE TABLE write_only_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
+-- delete_fields_restricted: delete only, filters limited to id, name
+-- (GHSA-85q4-xhmq-ghr6).
+CREATE TABLE delete_fields_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
 
 -- pg.request_settings fixtures (integration/postgres/controllers/request_settings_test.go).
 -- The trigger stamps every written row with the method and the /auth user of

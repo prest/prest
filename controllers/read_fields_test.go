@@ -409,3 +409,197 @@ func TestCRUDHandler_Select_UnreadableAggregateIs403(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Contains(t, rec.Body.String(), `column \"ssn\" is not readable on this table`)
 }
+
+// writeACL is the field ACL of one caller on the employee table: the columns
+// each operation's rule lists, and whether the caller may read the table.
+type writeACL struct {
+	canRead             bool
+	read, write, delete []string
+}
+
+// perms answers like an adapter: with _select=c it returns c when the list
+// permits it, without _select the list itself. employee_badge is readable in
+// full, employee_secret is not readable at all.
+func (acl writeACL) perms(ctrl *gomock.Controller) *mockgen.MockPermissionsChecker {
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", gomock.Any(), "read", "").
+		DoAndReturn(func(_, _, table, _, _ string) bool {
+			return table == "employee_badge" || table == "employee" && acl.canRead
+		}).AnyTimes()
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", gomock.Any(), gomock.Any(), "").
+		DoAndReturn(func(r *http.Request, _, _, table, op, _ string) ([]string, error) {
+			allowed := map[string][]string{"read": acl.read, "write": acl.write, "delete": acl.delete}[op]
+			if table == "employee_badge" {
+				allowed = []string{"*"}
+			}
+			col := r.URL.Query().Get("_select")
+			if col == "" {
+				return allowed, nil
+			}
+			if containsString(allowed, "*") || containsString(allowed, col) {
+				return []string{col}, nil
+			}
+			return nil, nil
+		}).AnyTimes()
+	return perms
+}
+
+// writeFilterResponses runs the request through Update (PUT and PATCH) and
+// Delete. With runs unset the mocks expect no builder or executor call, so a
+// refused request that still builds or runs SQL fails the test.
+func writeFilterResponses(t *testing.T, acl writeACL, refs adapters.RequestColumns, runs bool, check func(t *testing.T, rec *httptest.ResponseRecorder)) {
+	t.Helper()
+
+	vars := map[string]string{"database": "prest-test", "schema": "public", "table": "employee"}
+	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			if runs {
+				scanner := mockgen.NewMockScanner(ctrl)
+				scanner.EXPECT().Err().Return(nil)
+				scanner.EXPECT().Bytes().Return([]byte(`{"rows_affected":1}`))
+				builder.EXPECT().WhereByRequest(gomock.Any(), gomock.Any()).Return("x=$1", []interface{}{1}, nil)
+				builder.EXPECT().ReturningByRequest(gomock.Any()).Return("", nil)
+				if method == http.MethodDelete {
+					sqlBuilder.EXPECT().DeleteSQL(gomock.Any(), gomock.Any(), gomock.Any()).Return("DELETE FROM employee")
+					executor.EXPECT().DeleteCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
+				} else {
+					builder.EXPECT().SetByRequest(gomock.Any(), 1).Return("name=$1", []interface{}{"x"}, nil)
+					sqlBuilder.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("UPDATE employee SET name=$1")
+					executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
+				}
+			}
+
+			h := NewCRUDHandler(Deps{
+				Perms: acl.perms(ctrl), Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: refs},
+				SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+			})
+			req := crudRequestBody(method, "/prest-test/public/employee?x=1", `{"name":"x"}`, vars)
+			rec := httptest.NewRecorder()
+			if method == http.MethodDelete {
+				h.Delete(rec, req)
+			} else {
+				h.Update(rec, req)
+			}
+			check(t, rec)
+		})
+	}
+}
+
+// A write whose filter or join names something the caller cannot read answers
+// 403 before any SQL is built: rows_affected would otherwise tell whether the
+// hidden value matched (GHSA-85q4-xhmq-ghr6).
+func TestCRUDHandler_Write_UnreadableReferenceIs403(t *testing.T) {
+	t.Parallel()
+
+	idName := []string{"id", "name"}
+	secretJoin := []adapters.JoinTarget{{Table: "employee_secret"}}
+	testCases := []struct {
+		description string
+		acl         writeACL
+		refs        adapters.RequestColumns
+		want        string
+	}{
+		{
+			"filter outside the read allowlist",
+			writeACL{canRead: true, read: idName, write: idName, delete: idName},
+			adapters.RequestColumns{Columns: []string{"id", "role"}}, `column \"role\" is not readable`,
+		},
+		{
+			"filter writable but not readable",
+			writeACL{canRead: true, read: idName, write: []string{"*"}, delete: []string{"*"}},
+			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+		},
+		{
+			"filter key that is not an identifier",
+			writeACL{canRead: true, read: idName, write: idName, delete: idName},
+			adapters.RequestColumns{Columns: []string{"role "}}, `column \"role \" is not readable`,
+		},
+		{
+			"column of a joined table",
+			writeACL{canRead: true, read: idName, write: idName, delete: idName},
+			adapters.RequestColumns{Columns: []string{"employee_secret.ssn"}, JoinTables: []string{"employee_secret"}, JoinTargets: secretJoin},
+			`column \"employee_secret.ssn\" is not readable`,
+		},
+		{
+			"join to an unreadable table, caller reads the queried one",
+			writeACL{canRead: true, read: idName, write: idName, delete: idName},
+			adapters.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `table \"employee_secret\" is not readable`,
+		},
+		{
+			"join to an unreadable table without read permission",
+			writeACL{},
+			adapters.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `table \"employee_secret\" is not readable`,
+		},
+		{
+			"no read permission: filter outside the operation's allowlist",
+			writeACL{write: idName, delete: idName},
+			adapters.RequestColumns{Columns: []string{"id", "role"}}, `column \"role\" is not readable`,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			writeFilterResponses(t, tc.acl, tc.refs, false, func(t *testing.T, rec *httptest.ResponseRecorder) {
+				require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), tc.want)
+			})
+		})
+	}
+}
+
+// Writes filtered by what the caller may read, and writes no field list
+// restricts, still run.
+func TestCRUDHandler_Write_PermittedReferenceRuns(t *testing.T) {
+	t.Parallel()
+
+	idName := []string{"id", "name"}
+	role := adapters.RequestColumns{Columns: []string{"role"}}
+	testCases := []struct {
+		description string
+		acl         writeACL
+		refs        adapters.RequestColumns
+	}{
+		{"readable column", writeACL{canRead: true, read: idName, write: idName, delete: idName}, adapters.RequestColumns{Columns: []string{"id", "name"}}},
+		{"every column readable", writeACL{canRead: true, read: []string{"*"}, write: []string{"*"}, delete: []string{"*"}}, role},
+		{"join to a readable table", writeACL{canRead: true, read: []string{"*"}, write: []string{"*"}, delete: []string{"*"}},
+			adapters.RequestColumns{Columns: []string{"id"}, JoinTables: []string{"employee_badge"}, JoinTargets: []adapters.JoinTarget{{Table: "employee_badge"}}}},
+		{"no read permission, allowlisted column", writeACL{write: idName, delete: idName}, adapters.RequestColumns{Columns: []string{"name"}}},
+		{"no read permission, wildcard allowlist", writeACL{write: []string{"*"}, delete: []string{"*"}}, role},
+		{"no read permission, no fields configured", writeACL{}, role},
+		{"read permission, no fields configured", writeACL{canRead: true}, role},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			writeFilterResponses(t, tc.acl, tc.refs, true, func(t *testing.T, rec *httptest.ResponseRecorder) {
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			})
+		})
+	}
+}
+
+// A permission lookup that fails refuses the write instead of letting an
+// unchecked filter through.
+func TestRejectUnreadableFilter_PermissionError(t *testing.T) {
+	t.Parallel()
+
+	for _, canRead := range []bool{true, false} {
+		ctrl := gomock.NewController(t)
+		perms := mockgen.NewMockPermissionsChecker(ctrl)
+		perms.EXPECT().TablePermissions(gomock.Any(), gomock.Any(), gomock.Any(), "read", "").Return(canRead)
+		perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "").
+			Return(nil, errors.New("lookup failed"))
+		h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"role"}})
+		rec := httptest.NewRecorder()
+
+		require.True(t, h.rejectUnreadableFilter(rec, departmentRequest("?role=1"), "db", "public", "department", "delete"))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "lookup failed")
+	}
+}
