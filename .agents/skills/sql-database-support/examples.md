@@ -2,7 +2,9 @@
 
 ## TimescaleDB (wire-compatible variant)
 
-TimescaleDB is a **Postgres-wire variant**: no new adapter for v1.
+TimescaleDB is a **Postgres-wire variant**. `adapters/timescaledb` embeds the
+Postgres adapter and overrides only what differs, such as schema filtering and
+`time_bucket`; `app/app.go` detects the extension at startup.
 
 ### Layout used
 
@@ -35,22 +37,22 @@ Auth / multicluster / queries stacks remain on Postgres compose.
 4. Timescale-specific hypertable E2E under `integration/timescaledb/`
 5. Dedicated workflow + Makefile target (parallel with Postgres)
 
-## New dialect stub (files that would appear)
+## MySQL (new dialect)
 
-Not implemented in-tree yet. For a future engine (e.g. MySQL), expect roughly:
+MySQL has its own driver, quoting, catalog and SQL, so it is a full adapter:
 
 ```text
-adapters/<engine>/          # Adapter + connector/pinger; unit tests (sqlmock or driver mocks)
-adapters/*.go               # only if ports need new methods
-app/app.go                  # select engine instead of hardcoded postgres.New
-config/config.go            # engine DSN/keys if not mapped to existing PG_* fields
-integration/<engine>/
+adapters/mysql/             # Adapter, connector/pinger, SQL, catalog; sqlmock unit tests
+app/app.go                  # engine selection
+config/                     # engine and MySQL keys
+integration/mysql/
   DIFFERENCES.md
   docker-compose.yml
-  db-init.sh / seed
-  ... engine-specific E2E ...
-Makefile                    # test-integration-<engine>
-.github/workflows/test-integration-<engine>.yml
+  db-init.sh
+  controllers/              # MySQL-specific HTTP tests
+Makefile                    # test-integration-mysql
+.github/workflows/test-integration-mysql.yml
 ```
 
-Do not open a PR that only adds compose without ports, adapter, and `app` wiring.
+A further dialect follows the same layout. Do not open a PR that only adds
+compose without the adapter and `app` wiring.
