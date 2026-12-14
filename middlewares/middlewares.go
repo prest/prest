@@ -107,13 +107,24 @@ func AuthMiddleware(settings AuthSettings) negroni.Handler {
 			}
 
 			ctx := r.Context()
-			ctx = context.WithValue(ctx, pctx.UserInfoKey, claims.UserInfo)
+			ctx = context.WithValue(ctx, pctx.UserInfoKey, claimsUser(claims))
 			ctx = context.WithValue(ctx, pctx.JWTClaimsKey, rawClaims)
 			r = r.WithContext(ctx)
 		}
 
 		next(rw, r)
 	})
+}
+
+// claimsUser returns the user the ACLs and the cache key see for a verified
+// token. Identity providers other than /auth send only sub, so it stands in
+// for an empty username.
+func claimsUser(c auth.Claims) auth.User {
+	user := c.UserInfo
+	if user.Username == "" {
+		user.Username = string(c.Subject)
+	}
+	return user
 }
 
 // Validate claims
@@ -258,7 +269,11 @@ func JwtMiddleware(key string, JWKSet, algo string, whitelist []string) (negroni
 			http.Error(w, fmt.Sprintf(jsonErrFormat, err.Error()), http.StatusUnauthorized)
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), pctx.JWTClaimsKey, rawClaims)))
+
+		ctx := r.Context()
+		ctx = context.WithValue(ctx, pctx.UserInfoKey, claimsUser(out))
+		ctx = context.WithValue(ctx, pctx.JWTClaimsKey, rawClaims)
+		next(w, r.WithContext(ctx))
 	}), nil
 }
 

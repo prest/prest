@@ -36,6 +36,10 @@ func NewQueryStack(cfg *config.Prest, perms adapters.ScriptPermissionsChecker) *
 	if qc.Restrict {
 		handlers = append(handlers, ScriptAccessControl(perms))
 	}
+	// A cache hit skips the rest of the stack, so it goes after auth and ACL.
+	if cfg.Cache.Enabled {
+		handlers = append(handlers, CacheMiddleware(&cfg.Cache, cfg.JWTWhiteList))
+	}
 	return &QueryStack{handlers: withRequestSettings(handlers, cfg)}
 }
 
@@ -115,6 +119,8 @@ func RegisterAdminGuard(admins []string) negroni.Handler {
 	for _, a := range admins {
 		allowed[strings.TrimSpace(a)] = struct{}{}
 	}
+	// A blank entry would admit every token that carries no username.
+	delete(allowed, "")
 	return negroni.HandlerFunc(func(rw http.ResponseWriter, rq *http.Request, next http.HandlerFunc) {
 		ctx := rq.Context()
 		userInfo := ctx.Value(pctx.UserInfoKey)

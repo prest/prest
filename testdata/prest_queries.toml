@@ -25,7 +25,10 @@ migrate_on_startup = true
 import_on_startup = true
 import_policy = "update"
 register_enabled = true
-register_admins = ["test@postgres.rest"]
+# The empty entry is on purpose: TestRegistry_EmptyAdminEntryGrantsNothing
+# (integration/postgres/controllers/identity_cache_test.go) proves it grants
+# nothing to a token that carries no username.
+register_admins = ["test@postgres.rest", ""]
 restrict = true
 
 [[queries.scripts]]

@@ -1163,3 +1163,121 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+// serveForContext runs a GET with token through h and returns the request the
+// next handler got, or nil when h answered itself.
+func serveForContext(h negroni.Handler, token string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/prest-test/public/test", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	var got *http.Request
+	h.ServeHTTP(httptest.NewRecorder(), req, func(_ http.ResponseWriter, r *http.Request) { got = r })
+	return got
+}
+
+// Both middlewares attach the same user: UserInfo.username, else sub.
+func TestAuthMiddlewares_AttachVerifiedUser(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		claims map[string]any
+		want   string
+	}{
+		{"username only", map[string]any{"UserInfo": map[string]any{"id": 7, "username": "alice"}}, "alice"},
+		{"sub only", map[string]any{"UserInfo": map[string]any{"id": 7}, "sub": "bob"}, "bob"},
+		{"username wins over sub", map[string]any{"UserInfo": map[string]any{"id": 7, "username": "alice"}, "sub": "bob"}, "alice"},
+		{"neither", map[string]any{"UserInfo": map[string]any{"id": 7}}, ""},
+		{"numeric sub", map[string]any{"UserInfo": map[string]any{"id": 7}, "sub": uint64(12345678901234567890)}, "12345678901234567890"},
+	}
+	for name, h := range map[string]negroni.Handler{
+		"AuthMiddleware": AuthMiddleware(AuthSettings{Enabled: true, JWTKey: testJWTHS256Key}),
+		"JwtMiddleware":  mustJWTMiddleware(t, testJWTHS256Key, "", "HS256", nil),
+	} {
+		for _, tt := range tests {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				r := serveForContext(h, signTestJWTWithClaims(t, testJWTHS256Key, tt.claims))
+				require.NotNil(t, r, "the token must be accepted")
+				require.NotEmpty(t, r.Context().Value(pctx.JWTClaimsKey))
+				require.Equal(t, auth.User{ID: 7, Username: tt.want}, r.Context().Value(pctx.UserInfoKey))
+			})
+		}
+	}
+}
+
+// Tokens from an external identity provider carry sub and no UserInfo.
+func TestJwtMiddleware_JWKSSubjectIsUsername(t *testing.T) {
+	t.Parallel()
+
+	raw, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	key, err := jwk.Import(raw.Public())
+	require.NoError(t, err)
+	jwks := jwk.NewSet()
+	require.NoError(t, jwks.AddKey(key))
+	jwksJSON, err := json.Marshal(jwks)
+	require.NoError(t, err)
+
+	sig, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: jose.RS256, Key: raw},
+		(&jose.SignerOptions{}).WithType("JWT"),
+	)
+	require.NoError(t, err)
+	token, err := jwt.Signed(sig).Claims(map[string]any{
+		"sub": "idp|alice",
+		"exp": time.Now().Add(time.Minute).Unix(),
+	}).Serialize()
+	require.NoError(t, err)
+
+	r := serveForContext(mustJWTMiddleware(t, "", string(jwksJSON), "RS256", nil), token)
+	require.NotNil(t, r, "the token must be accepted")
+	require.Equal(t, auth.User{Username: "idp|alice"}, r.Context().Value(pctx.UserInfoKey))
+}
+
+// The table and script ACLs see the user of a token JwtMiddleware verified.
+func TestJwtMiddleware_PerUserRules(t *testing.T) {
+	t.Parallel()
+
+	jwtHandler := mustJWTMiddleware(t, testJWTHS256Key, "", "HS256", nil)
+	for name, claims := range map[string]map[string]any{
+		"username": {"UserInfo": map[string]any{"username": "alice"}},
+		"sub":      {"UserInfo": map[string]any{}, "sub": "alice"},
+	} {
+		token := signTestJWTWithClaims(t, testJWTHS256Key, claims)
+
+		t.Run("table rule by "+name, func(t *testing.T) {
+			t.Parallel()
+
+			perms := mockgen.NewMockPermissionsChecker(gomock.NewController(t))
+			perms.EXPECT().TablePermissions("prest-test", "public", "test", "read", "alice").Return(false)
+
+			rec := getWithToken(negroni.New(jwtHandler, AccessControl(perms)), "/prest-test/public/test", token)
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+		})
+
+		t.Run("script rule by "+name, func(t *testing.T) {
+			t.Parallel()
+
+			perms := &capturingScriptPerms{allow: false}
+			rec := getWithToken(negroni.New(jwtHandler, ScriptAccessControl(perms)), "/_QUERIES/fulltable/get_all", token)
+			require.Equal(t, "alice", perms.userName)
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+		})
+	}
+}
+
+func TestJwtMiddleware_CacheKeyPerUser(t *testing.T) {
+	t.Parallel()
+
+	h := mustJWTMiddleware(t, testJWTHS256Key, "", "HS256", nil)
+	keyFor := func(sub string) string {
+		r := serveForContext(h, signTestJWTWithClaims(t, testJWTHS256Key,
+			map[string]any{"UserInfo": map[string]any{}, "sub": sub}))
+		require.NotNil(t, r, "the token must be accepted")
+		return CacheKey(r)
+	}
+
+	require.NotEqual(t, keyFor("alice"), keyFor("bob"))
+	require.Equal(t, keyFor("alice"), keyFor("alice"))
+}

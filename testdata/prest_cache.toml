@@ -13,9 +13,19 @@ port = 3004
 
 [cache]
 enabled = true
+# Entries stay inside the container: the default "./" is the mounted
+# repository, where cache files would show up as untracked and survive from
+# one run to the next.
+storagepath = "/tmp/prest-cache"
 
     [[cache.endpoints]]
     endpoint = "/prest-test/public/test6"
+    time = 5
+
+    # Script route, used by identity_cache_test.go (script ACL runs before
+    # the cache, so a cached entry must never outlive a denial).
+    [[cache.endpoints]]
+    endpoint = "/_QUERIES/timezone/session"
     time = 5
 
 [access]
@@ -36,3 +46,21 @@ name = "test@postgres.rest"
 name = "test6"
 permissions = ["read"]
 fields = ["id", "name", "celphone"]
+
+# Script ACL for the cache tests (identity_cache_test.go). Everybody may read
+# the timezone/session probe, except cache-scope-user-b, whose rule replaces
+# the global verdict with "no permissions".
+[queries]
+restrict = true
+
+[[queries.scripts]]
+location = "timezone"
+name = "session"
+permissions = ["read"]
+
+[[queries.users]]
+name = "cache-scope-user-b@postgres.rest"
+  [[queries.users.scripts]]
+  location = "timezone"
+  name = "session"
+  permissions = []

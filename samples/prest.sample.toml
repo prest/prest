@@ -225,6 +225,9 @@ token_ttl = "6h"
 [jwt]
 # Enables a default JWT middleware on all routes. Requires one of key,
 # jwks or wellknownurl below to be set; otherwise it is auto-disabled.
+# Names in [[access.users]] and [[queries.users]] match the token's
+# UserInfo.username, or its sub claim when that is empty. sub is unique only
+# per issuer, so trust a single issuer.
 default = false
 # HMAC secret used to sign/verify HS256 tokens (also used by [auth] above).
 # Must be at least 32 bytes for HS256 (48 for HS384, 64 for HS512) — go-jose/v4

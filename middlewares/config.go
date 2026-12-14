@@ -69,9 +69,7 @@ func New(cfg *config.Prest) *negroni.Negroni {
 			stack = append(stack, jwtMiddleware)
 		}
 	}
-	if cfg.Cache.Enabled {
-		stack = append(stack, CacheMiddleware(&cfg.Cache, cfg.JWTWhiteList))
-	}
+	// No CacheMiddleware here: each route stack mounts it after auth and ACL.
 	if cfg.ExposeConf.Enabled {
 		stack = append(stack, ExposureMiddleware(cfg.ExposeConf))
 	}

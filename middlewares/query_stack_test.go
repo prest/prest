@@ -368,3 +368,76 @@ func TestAdminUsernameFromContext(t *testing.T) {
 		require.Equal(t, "admin", AdminUsernameFromContext(ctx))
 	})
 }
+
+func TestNewQueryStack_CacheAfterACL(t *testing.T) {
+	t.Parallel()
+
+	const path = "/_QUERIES/fulltable/get_all"
+
+	t.Run("second authenticated GET is a hit", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := cachedAuthConfig(t, path)
+		calls := 0
+		route := cachingRoute(cfg, &calls, NewQueryStack(cfg, stubScriptPerms{allow: true}).Handlers())
+		token := signTestJWT(t, testJWTHS256Key, validClaims())
+
+		rec := getWithToken(route, path, token)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Empty(t, rec.Header().Get("Cache-Server"))
+
+		rec = getWithToken(route, path, token)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, calls)
+		require.Equal(t, "prestd", rec.Header().Get("Cache-Server"))
+	})
+
+	// Both stacks share one cache, and tokens without a username share one
+	// key, so the denied request would hit if the cache ran before the ACL.
+	t.Run("denied user is refused with the entry cached", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := cachedAuthConfig(t, path)
+		calls := 0
+		allowed := cachingRoute(cfg, &calls, NewQueryStack(cfg, stubScriptPerms{allow: true}).Handlers())
+		denied := cachingRoute(cfg, &calls, NewQueryStack(cfg, stubScriptPerms{allow: false}).Handlers())
+		token := signTestJWTWithClaims(t, testJWTHS256Key, map[string]any{"UserInfo": map[string]any{}})
+
+		require.Equal(t, http.StatusOK, getWithToken(allowed, path, token).Code)
+		require.Equal(t, "prestd", getWithToken(allowed, path, token).Header().Get("Cache-Server"))
+
+		rec := getWithToken(denied, path, token)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.Empty(t, rec.Header().Get("Cache-Server"))
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("request settings stay last", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := cachedAuthConfig(t, path)
+		cfg.PGRequestSettings = true
+		handlers := NewQueryStack(cfg, stubScriptPerms{allow: true}).Handlers()
+		require.Len(t, handlers, 4)
+
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		_, ok := serveRequestSettings(t, req, handlers[len(handlers)-1])
+		require.True(t, ok)
+	})
+}
+
+// A blank register_admins entry must not match a token without a username.
+func TestRegisterAdminGuard_EmptyUsername(t *testing.T) {
+	t.Parallel()
+
+	handler := RegisterAdminGuard([]string{"", "  ", "admin"})
+
+	req := httptest.NewRequest(http.MethodPost, "/_QUERIES/registry", nil)
+	rec, called := serveMiddleware(handler, req.WithContext(withUser(req.Context(), auth.User{})))
+	require.False(t, called)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec, called = serveMiddleware(handler, req.WithContext(withUser(req.Context(), auth.User{Username: "admin"})))
+	require.True(t, called)
+	require.Equal(t, http.StatusOK, rec.Code)
+}

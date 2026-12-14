@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/prest/prest/v2/integration/testutils"
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +37,32 @@ func LoginToken(t *testing.T, baseURL, username, password string) string {
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
 	require.NotEmpty(t, out.Token)
 	return out.Token
+}
+
+// TokenKey is the HS256 secret every auth-enabled service in the stack
+// (and the in-process jwt.default tests) is configured with.
+const TokenKey = "integration-test-secret-key-32b!!"
+
+// SignToken signs claims as an HS256 JWT with TokenKey and adds nbf (one
+// minute ago) and exp (one hour ahead) unless the map already sets them.
+// It takes a raw map, not auth.Claims, so a test can send a token with no
+// UserInfo, a numeric or object "sub", or any other shape a client may forge.
+func SignToken(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	all := map[string]any{
+		"nbf": jwt.NewNumericDate(time.Now().Add(-time.Minute)),
+		"exp": jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}
+	for k, v := range claims {
+		all[k] = v
+	}
+	sig, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: jose.HS256, Key: []byte(TokenKey)},
+		(&jose.SignerOptions{}).WithType("JWT"))
+	require.NoError(t, err)
+	token, err := jwt.Signed(sig).Claims(all).Serialize()
+	require.NoError(t, err)
+	return token
 }
 
 // DoAuthRequest sends an HTTP request with an optional Bearer token.
