@@ -43,7 +43,7 @@ func validateSchema(r *http.Request, database, schema string) error {
 
 // checkSchemaScope prefers the database-aware scoper and falls back to the
 // one-argument SchemaScoper.
-func checkSchemaScope(a adapters.Adapter, database, schema string) error {
+func checkSchemaScope(a adapters.DatabaseRegistry, database, schema string) error {
 	if scoper, ok := a.(adapters.DatabaseSchemaScoper); ok {
 		if !scoper.AllowsDatabaseSchema(database, schema) {
 			return errSchemaNotInDatabase

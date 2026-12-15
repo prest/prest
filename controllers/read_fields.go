@@ -94,34 +94,68 @@ func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table,
 
 // unreadableJoin returns the first _join target userName could not read with a
 // plain GET, or "". Such a join cannot return a column, but the rows it
-// multiplies still count the hidden table's (GHSA-4w7f-9j4w-86gp).
+// multiplies still count the hidden table's (GHSA-4w7f-9j4w-86gp). A target
+// qualified with a schema the database does not serve is never readable,
+// whatever the permissions say.
 func (h *CRUDHandler) unreadableJoin(r *http.Request, database, schema, userName string) (string, error) {
 	refs, err := h.requestColumns(r)
 	if err != nil {
 		return "", err
 	}
-	targets := refs.JoinTargets
-	if len(targets) == 0 {
-		for _, table := range refs.JoinTables {
-			targets = append(targets, adapters.JoinTarget{Table: table})
-		}
-	}
-	for _, target := range targets {
-		if target.Schema == "" {
-			target.Schema = schema
-		}
-		if !h.perms.TablePermissions(database, target.Schema, target.Table, "read", userName) {
+	for _, target := range joinTargets(refs) {
+		if h.joinOutOfScope(database, target) {
 			return target.Table, nil
 		}
-		fields, err := h.perms.FieldsPermissions(permissionRequest(r), database, target.Schema, target.Table, "read", userName)
+		ok, err := h.joinReadable(r, database, schema, userName, target)
 		if err != nil {
 			return "", err
 		}
-		if len(fields) == 0 {
+		if !ok {
 			return target.Table, nil
 		}
 	}
 	return "", nil
+}
+
+// joinTargets returns the tables the request joins, falling back to the bare
+// table names when the adapter reported no schema-qualified targets.
+func joinTargets(refs adapters.RequestColumns) []adapters.JoinTarget {
+	if len(refs.JoinTargets) > 0 {
+		return refs.JoinTargets
+	}
+	targets := make([]adapters.JoinTarget, 0, len(refs.JoinTables))
+	for _, table := range refs.JoinTables {
+		targets = append(targets, adapters.JoinTarget{Table: table})
+	}
+	return targets
+}
+
+// joinOutOfScope reports whether a qualified target leaves the routed database.
+// On engines whose schemas are databases it must stay in the routed one,
+// whatever the table rules say. h.db is used because the request may carry no
+// adapter.
+func (h *CRUDHandler) joinOutOfScope(database string, target adapters.JoinTarget) bool {
+	qualifier := target.Schema
+	if i := strings.LastIndex(target.Table, "."); i >= 0 {
+		qualifier = target.Table[:i]
+	}
+	return qualifier != "" && checkSchemaScope(h.db, database, qualifier) != nil
+}
+
+// joinReadable reports whether userName can read target with a plain GET: the
+// table is readable and at least one of its fields is.
+func (h *CRUDHandler) joinReadable(r *http.Request, database, schema, userName string, target adapters.JoinTarget) (bool, error) {
+	if target.Schema == "" {
+		target.Schema = schema
+	}
+	if !h.perms.TablePermissions(database, target.Schema, target.Table, "read", userName) {
+		return false, nil
+	}
+	fields, err := h.perms.FieldsPermissions(permissionRequest(r), database, target.Schema, target.Table, "read", userName)
+	if err != nil {
+		return false, err
+	}
+	return len(fields) > 0, nil
 }
 
 // rejectUnreadable writes 403 and returns true when column, the result of a

@@ -603,3 +603,103 @@ func TestRejectUnreadableFilter_PermissionError(t *testing.T) {
 		require.Contains(t, rec.Body.String(), "lookup failed")
 	}
 }
+
+// scopedJoinHandler is a handler whose database serves only its own schema, as
+// a MySQL alias does, with strict permission mocks.
+func scopedJoinHandler(ctrl *gomock.Controller, perms adapters.PermissionsChecker, refs adapters.RequestColumns) *CRUDHandler {
+	a := newScopedAdapter(ctrl, false)
+	a.onlyDB = true
+	builder := listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: refs}
+	return NewCRUDHandler(Deps{DB: a, Perms: perms, Builder: builder})
+}
+
+// With a scoper, a join target must stay in the routed database: a foreign
+// qualifier is refused before any permission lookup, wherever it sits in the
+// list and however it is spelled.
+func TestUnreadableJoin_RefusesForeignTarget(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		targets []adapters.JoinTarget
+		want    string
+	}{
+		{"other schema", []adapters.JoinTarget{{Schema: "other", Table: "tags"}}, "tags"},
+		{"three-part name", []adapters.JoinTarget{{Table: "shop.other.tags"}}, "shop.other.tags"},
+		{"dotted table naming another database", []adapters.JoinTarget{{Table: "other.tags"}}, "other.tags"},
+		{"case variant of the routed database", []adapters.JoinTarget{{Schema: "SHOP", Table: "items"}}, "items"},
+		{"foreign target after an allowed one", []adapters.JoinTarget{{Table: "items"}, {Schema: "other", Table: "tags"}}, "tags"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			perms := mockgen.NewMockPermissionsChecker(ctrl)
+			// The allowed first target is the only one looked up.
+			perms.EXPECT().TablePermissions("shop", "shop", "items", "read", "ana").Return(true).MaxTimes(1)
+			perms.EXPECT().FieldsPermissions(gomock.Any(), "shop", "shop", "items", "read", "ana").Return([]string{"id"}, nil).MaxTimes(1)
+			h := scopedJoinHandler(ctrl, perms, adapters.RequestColumns{JoinTargets: tc.targets})
+			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "shop", "shop", "ana")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// With a scoper, an unqualified target and one qualified with the routed
+// database still reach the permission lookup, which decides.
+func TestUnreadableJoin_ScopedTargetReachesACL(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		target adapters.JoinTarget
+		table  string
+	}{
+		{"unqualified", adapters.JoinTarget{Table: "items"}, "items"},
+		{"qualified with the routed database", adapters.JoinTarget{Schema: "shop", Table: "items"}, "items"},
+		{"dotted table in the routed database", adapters.JoinTarget{Table: "shop.items"}, "shop.items"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			perms := mockgen.NewMockPermissionsChecker(ctrl)
+			perms.EXPECT().TablePermissions("shop", "shop", tc.table, "read", "ana").Return(false)
+			h := scopedJoinHandler(ctrl, perms, adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{tc.target}})
+			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "shop", "shop", "ana")
+			require.NoError(t, err)
+			require.Equal(t, tc.table, got, "refused by the permission check, not the scope check")
+		})
+	}
+}
+
+// Without a scoper, schema-qualified and three-part targets reach the
+// permission lookup as before.
+func TestUnreadableJoin_NoScoperLeavesTargetsToACL(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		target adapters.JoinTarget
+		schema string
+		table  string
+	}{
+		{"readable in a named schema", adapters.JoinTarget{Schema: "other", Table: "tags"}, "other", "tags"},
+		{"three-part name", adapters.JoinTarget{Table: "a.b.c"}, "public", "a.b.c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			perms := mockgen.NewMockPermissionsChecker(ctrl)
+			perms.EXPECT().TablePermissions("db", tc.schema, tc.table, "read", "ana").Return(true)
+			perms.EXPECT().FieldsPermissions(gomock.Any(), "db", tc.schema, tc.table, "read", "ana").Return([]string{"id"}, nil)
+			h := NewCRUDHandler(Deps{DB: mockDatabaseRegistry(ctrl), Perms: perms,
+				Builder: listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{tc.target}}}})
+			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "db", "public", "ana")
+			require.NoError(t, err)
+			require.Empty(t, got)
+		})
+	}
+}

@@ -8,7 +8,9 @@ import (
 
 	"github.com/golang/mock/gomock"
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/adapters/access"
 	"github.com/prest/prest/v2/adapters/mockgen"
+	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/stretchr/testify/require"
 )
@@ -274,4 +276,115 @@ func TestMCPHandler_ListTables_SchemaScope(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/_mcp", nil)
 	_, err := h.listTables(req, mcpListTablesArgs{Database: "shop", Schema: "other"})
 	require.ErrorIs(t, err, errSchemaNotInDatabase)
+}
+
+// joinScopedAdapter is a scoped adapter that also lists the columns and join
+// targets of a request and answers permissions through perms. Every other port
+// method is a strict mock: building or running SQL fails the test.
+type joinScopedAdapter struct {
+	scopedAdapter
+	refs  adapters.RequestColumns
+	perms adapters.PermissionsChecker
+}
+
+func (a joinScopedAdapter) RequestColumns(*http.Request) (adapters.RequestColumns, error) {
+	return a.refs, nil
+}
+
+func (a joinScopedAdapter) TablePermissions(database, schema, table, op, user string) bool {
+	return a.perms.TablePermissions(database, schema, table, op, user)
+}
+
+func (a joinScopedAdapter) FieldsPermissions(r *http.Request, database, schema, table, op, user string) ([]string, error) {
+	return a.perms.FieldsPermissions(r, database, schema, table, op, user)
+}
+
+var _ adapters.RequestColumnsLister = joinScopedAdapter{}
+
+// aclPolicy answers permissions from the real ACL rules. With restrict, one
+// rule per table and none names a schema, so it matches whichever schema the
+// lookup uses.
+type aclPolicy struct{ cfg *config.Prest }
+
+func (p aclPolicy) TablePermissions(database, schema, table, op, user string) bool {
+	return access.TableAllowed(p.cfg, database, schema, table, op, user)
+}
+
+func (p aclPolicy) FieldsPermissions(_ *http.Request, database, schema, table, op, user string) ([]string, error) {
+	return access.FieldsFor(p.cfg, database, schema, table, op, user), nil
+}
+
+func restrictedPolicy() aclPolicy {
+	cfg := &config.Prest{}
+	cfg.AccessConf.Restrict = true
+	cfg.AccessConf.Tables = []config.TablesConf{
+		{Name: "items", Permissions: []string{"read", "write", "delete"}, Fields: []string{"*"}},
+		{Name: "tags", Permissions: []string{"read"}, Fields: []string{"*"}},
+	}
+	return aclPolicy{cfg: cfg}
+}
+
+// joinScopeRequest runs h against a request on shop.items in the given wiring:
+// the adapter attached to the request context, or only given through Deps.
+func joinScopeRequest(t *testing.T, wiring, method, query, body string, target adapters.JoinTarget, policy adapters.PermissionsChecker) *httptest.ResponseRecorder {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	base := newScopedAdapter(ctrl, false)
+	base.onlyDB = true
+	a := joinScopedAdapter{
+		scopedAdapter: base,
+		refs:          adapters.RequestColumns{Columns: []string{"name"}, JoinTargets: []adapters.JoinTarget{target}},
+		perms:         policy,
+	}
+	req := crudRequestBody(method, "/shop/shop/items"+query, body, map[string]string{"database": "shop", "schema": "shop", "table": "items"})
+	var h *CRUDHandler
+	switch wiring {
+	case "context":
+		req = withAdapter(req, a)
+		h = NewCRUDHandler(Deps{})
+	default:
+		h = NewCRUDHandler(Deps{DB: a, Perms: a, Builder: a, SQL: mockgen.NewMockSQLBuilder(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl)})
+	}
+	rec := httptest.NewRecorder()
+	switch method {
+	case http.MethodGet:
+		h.Select(rec, req)
+	case http.MethodPut, http.MethodPatch:
+		h.Update(rec, req)
+	default:
+		h.Delete(rec, req)
+	}
+	return rec
+}
+
+// A read or write whose join target is in a schema the adapter does not serve
+// is refused with 403 before any SQL is built or run, in both wirings and with
+// and without restrict, even when the table rules allow the table name.
+func TestCRUDHandler_JoinTargetOutsideRoutedDatabaseIs403(t *testing.T) {
+	t.Parallel()
+
+	foreign := adapters.JoinTarget{Schema: "other", Table: "tags"}
+	open := aclPolicy{cfg: &config.Prest{}}
+	for _, wiring := range []string{"context", "deps"} {
+		for _, pol := range []struct {
+			name   string
+			policy adapters.PermissionsChecker
+		}{{"unrestricted", open}, {"restrict", restrictedPolicy()}} {
+			for _, tc := range []struct{ method, query, body string }{
+				{http.MethodGet, "?_join=inner:other.tags:tags.id:$eq:items.id", ""},
+				{http.MethodPut, "?name=$eq.nope&_join=inner:other.tags:tags.id:$eq:items.id", `{"name":"x"}`},
+				{http.MethodPatch, "?name=$eq.nope&_join=inner:other.tags:tags.id:$eq:items.id", `{"name":"x"}`},
+				{http.MethodDelete, "?name=$eq.nope&_join=inner:other.tags:tags.id:$eq:items.id", ""},
+			} {
+				t.Run(wiring+"/"+pol.name+"/"+tc.method, func(t *testing.T) {
+					t.Parallel()
+
+					rec := joinScopeRequest(t, wiring, tc.method, tc.query, tc.body, foreign, pol.policy)
+					require.Equal(t, http.StatusForbidden, rec.Code)
+					require.Contains(t, rec.Body.String(), `table \"tags\" is not readable`)
+				})
+			}
+		}
+	}
 }
