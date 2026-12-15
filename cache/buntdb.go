@@ -1,7 +1,8 @@
 package cache
 
 import (
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,23 @@ import (
 	"github.com/tidwall/buntdb"
 )
 
+// maxFileNameBytes is the longest file name (one path segment) the common
+// file systems accept: ext4, APFS, NTFS and others cap it at 255 bytes.
+const maxFileNameBytes = 255
+
+// buntFileName returns the cache file name for a slugified key: the slug
+// plus suffix when that fits in maxFileNameBytes, otherwise the hex SHA-256
+// of the slug plus suffix. Keys that fit keep their existing file names; a
+// digest that matches another key's file only shares the file, because
+// entries inside it are stored and looked up by the full key.
+func buntFileName(slug, suffix string) string {
+	if len(slug)+len(suffix) <= maxFileNameBytes {
+		return slug + suffix
+	}
+	sum := sha256.Sum256([]byte(slug))
+	return hex.EncodeToString(sum[:]) + suffix
+}
+
 // BuntConnect connects to database BuntDB - used for caching
 func (c *Config) BuntConnect(key string) (db *buntdb.DB, err error) {
 	if key != "" {
@@ -19,7 +37,7 @@ func (c *Config) BuntConnect(key string) (db *buntdb.DB, err error) {
 		// it is saved in a file on the file system
 		key = slugify.Slugify(key)
 	}
-	db, err = buntdb.Open(filepath.Join(c.StoragePath, fmt.Sprint(key, c.SufixFile)))
+	db, err = buntdb.Open(filepath.Join(c.StoragePath, buntFileName(key, c.SufixFile)))
 	if err != nil {
 		// in case of an error to open buntdb the prestd cache is forced to false
 		c.Enabled = false
