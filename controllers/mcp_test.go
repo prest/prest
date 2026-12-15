@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
@@ -17,6 +16,7 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/helpers"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func expectShowColumns(t *testing.T, ctrl *gomock.Controller, executor *mockgen.MockQueryExecutor, body string) {

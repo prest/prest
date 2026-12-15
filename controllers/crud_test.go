@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/gorilla/mux"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/access"
@@ -19,6 +18,7 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/middlewares"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func withTestTimeout(ctx context.Context) context.Context {

@@ -9,9 +9,9 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
+	"go.uber.org/mock/gomock"
 
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/cache"

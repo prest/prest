@@ -5,11 +5,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
+	"go.uber.org/mock/gomock"
 )
 
 func serveCatalogStack(t *testing.T, stack *CatalogStack, req *http.Request) (*httptest.ResponseRecorder, bool) {

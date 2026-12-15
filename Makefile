@@ -130,9 +130,12 @@ dc-up:
 dc-down:
 	$(DOCKER_COMPOSE) down --volumes --remove-orphans --rmi local
 
+# Generator and gomock library both track the latest go.uber.org/mock release,
+# so the regenerated mocks always match the library the tests import.
 .PHONY: mockgen
 mockgen:
-	go install github.com/golang/mock/mockgen@v1.6.0
+	go install go.uber.org/mock/mockgen@latest
+	go get go.uber.org/mock@latest
 	mockgen -destination=adapters/mockgen/scanner.go -package=mockgen github.com/prest/prest/v2/adapters Scanner
 	mockgen -destination=adapters/mockgen/adapter.go -package=mockgen github.com/prest/prest/v2/adapters Adapter
 	mockgen -destination=adapters/mockgen/request_query_builder.go -package=mockgen github.com/prest/prest/v2/adapters RequestQueryBuilder

@@ -17,12 +17,12 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"github.com/golang/mock/gomock"
 	"github.com/gorilla/mux"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
 	"github.com/vmihailenco/msgpack/v5"
+	"go.uber.org/mock/gomock"
 )
 
 // testJWTHS256Key meets go-jose/v4's RFC 7518 minimum (32 bytes) for HS256.
