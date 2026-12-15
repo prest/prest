@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleHypertablePermissions(t *testing.T) {
+	t.Parallel()
 	// Query a hypertable in TimescaleDB.
 	// Expected: Hypertables inherit table permissions from the database ACL system.
 	// Since sensor_data is a hypertable in the public schema, queries use standard
@@ -26,6 +27,7 @@ func TestTimescaleHypertablePermissions(t *testing.T) {
 }
 
 func TestTimescaleContinuousAggregatePermissions(t *testing.T) {
+	t.Parallel()
 	// Query a continuous aggregate (materialized view) in TimescaleDB.
 	// Expected: Continuous aggregates are materialized views and inherit view permissions.
 	// sensor_data_hourly is a materialized view created by TimescaleDB.

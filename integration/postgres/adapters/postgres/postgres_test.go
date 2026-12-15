@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
@@ -28,8 +29,6 @@ func TestMain(m *testing.M) {
 	helpers.EnsureTestConfigEnv()
 	os.Exit(m.Run())
 }
-
-var testCfg *config.Prest
 
 func cloneAccessConf(ac config.AccessConf) config.AccessConf {
 	cloned := ac
@@ -57,7 +56,7 @@ func cloneTablesConfs(tables []config.TablesConf) []config.TablesConf {
 	return cloned
 }
 
-func setupTestDB(t *testing.T) {
+func setupTestDB(t *testing.T) *config.Prest {
 	t.Helper()
 	base := helpers.LoadTestConfig(t)
 	cfg := *base
@@ -67,22 +66,40 @@ func setupTestDB(t *testing.T) {
 	if err := postgres.Connect(pg); err != nil {
 		t.Fatalf("connect test database: %v", err)
 	}
+	t.Cleanup(func() { postgres.Close(pg) })
 	cfg.Adapter = pg
-	testCfg = &cfg
+	return &cfg
+}
+
+// seedOwnRow inserts a row into test that only the calling test knows about
+// and removes it again when the test ends. Tests that delete or update rows
+// use it so they never touch seed rows that other packages read.
+func seedOwnRow(t *testing.T, cfg *config.Prest, prefix string) string {
+	t.Helper()
+	name := helpers.UniqueName(t, prefix)
+	sc := cfg.Adapter.Insert(`INSERT INTO "prest-test"."public"."test"("name") VALUES($1)`, name)
+	if err := sc.Err(); err != nil {
+		t.Fatalf("expected the own row %q to be inserted, but got: %v", name, err)
+	}
+	t.Cleanup(func() {
+		cfg.Adapter.Delete(`DELETE FROM "prest-test"."public"."test" WHERE "name" LIKE $1`, name+"%")
+	})
+	return name
 }
 
 func testAdapter(t *testing.T) adapters.Adapter {
 	t.Helper()
-	setupTestDB(t)
-	return testCfg.Adapter
+	return setupTestDB(t).Adapter
 }
 
 func TestLoadHasDBSetted(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	helpers.VerifyTestDatabases(t, cfg)
 }
 
 func TestConnect(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		cfg  *config.Prest
@@ -113,7 +130,8 @@ func TestConnect(t *testing.T) {
 }
 
 func TestParseInsertRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	m := make(map[string]interface{})
 	m["name"] = "prest"
 	mc := make(map[string]interface{})
@@ -164,7 +182,8 @@ func TestParseInsertRequest(t *testing.T) {
 }
 
 func TestSetByRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	m := make(map[string]interface{})
 	m["name"] = "prest"
 	mc := make(map[string]interface{})
@@ -226,7 +245,8 @@ func TestSetByRequest(t *testing.T) {
 }
 
 func TestWhereByRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description    string
 		url            string
@@ -308,7 +328,8 @@ func TestWhereByRequest(t *testing.T) {
 }
 
 func TestInvalidWhereByRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		url         string
@@ -341,7 +362,8 @@ func TestInvalidWhereByRequest(t *testing.T) {
 }
 
 func TestReturningByRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		url         string
@@ -373,7 +395,8 @@ func TestReturningByRequest(t *testing.T) {
 }
 
 func TestGroupByClause(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		url         string
@@ -420,7 +443,8 @@ func TestGroupByClause(t *testing.T) {
 }
 
 func TestEmptyTable(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	sc := testCfg.Adapter.Query("SELECT * FROM test_empty_table")
 	if sc.Err() != nil {
 		t.Fatal(sc.Err())
@@ -431,7 +455,8 @@ func TestEmptyTable(t *testing.T) {
 }
 
 func TestQuery(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var sc adapters.Scanner
 
 	var testCases = []struct {
@@ -465,7 +490,8 @@ func TestQuery(t *testing.T) {
 }
 
 func TestQueryCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var sc adapters.Scanner
 
 	for _, db := range helpers.Databases() {
@@ -502,7 +528,8 @@ func TestQueryCtx(t *testing.T) {
 }
 
 func TestInvalidQuery(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -526,7 +553,8 @@ func TestInvalidQuery(t *testing.T) {
 }
 
 func TestPaginateIfPossible(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCase = []struct {
 		description string
 		url         string
@@ -557,7 +585,8 @@ func TestPaginateIfPossible(t *testing.T) {
 }
 
 func TestInvalidPaginateIfPossible(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		url         string
@@ -585,7 +614,8 @@ func TestInvalidPaginateIfPossible(t *testing.T) {
 }
 
 func TestInsert(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -609,7 +639,8 @@ func TestInsert(t *testing.T) {
 }
 
 func TestInsertCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -637,7 +668,8 @@ func TestInsertCtx(t *testing.T) {
 }
 
 func TestInsertInvalid(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -662,7 +694,8 @@ func TestInsertInvalid(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -685,8 +718,11 @@ func TestDelete(t *testing.T) {
 		}
 	}
 
+	// Delete a row this test inserted itself.
+	// Expected: no error and a response body; seed rows stay untouched.
 	t.Log("Delete data from table")
-	sc := testCfg.Adapter.Delete(`DELETE FROM "prest-test"."public"."test" WHERE "name"=$1`, "test")
+	own := seedOwnRow(t, testCfg, "adapter_delete")
+	sc := testCfg.Adapter.Delete(`DELETE FROM "prest-test"."public"."test" WHERE "name"=$1`, own)
 	if sc.Err() != nil {
 		t.Errorf("expected no error, but got: %s", sc.Err())
 	}
@@ -697,7 +733,8 @@ func TestDelete(t *testing.T) {
 }
 
 func TestDeleteCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	ctx := context.Background()
 
 	var testCases = []struct {
@@ -722,8 +759,11 @@ func TestDeleteCtx(t *testing.T) {
 		}
 	}
 
+	// Delete a row this test inserted itself.
+	// Expected: no error and a response body; seed rows stay untouched.
 	t.Log("Delete data from table")
-	sc := testCfg.Adapter.DeleteCtx(ctx, `DELETE FROM "prest-test"."public"."test" WHERE "name"=$1`, "test")
+	own := seedOwnRow(t, testCfg, "adapter_delete_ctx")
+	sc := testCfg.Adapter.DeleteCtx(ctx, `DELETE FROM "prest-test"."public"."test" WHERE "name"=$1`, own)
 	if sc.Err() != nil {
 		t.Errorf("expected no error, but got: %s", sc.Err())
 	}
@@ -734,7 +774,8 @@ func TestDeleteCtx(t *testing.T) {
 }
 
 func TestUpdate(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -745,8 +786,11 @@ func TestUpdate(t *testing.T) {
 		{"Update data into an invalid table", `UPDATE "prest-test"."public"."0test3" SET name=$1`, []interface{}{"prest tester"}},
 	}
 
+	// Rename a row this test inserted itself.
+	// Expected: no error and a response body; seed rows stay untouched.
 	t.Log("Update data into a table")
-	sc := testCfg.Adapter.Update(`UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, "prest tester", "prest")
+	own := seedOwnRow(t, testCfg, "adapter_update")
+	sc := testCfg.Adapter.Update(`UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, own+"_tester", own)
 	if sc.Err() != nil {
 		t.Errorf("expected no errors, but got: %s", sc.Err())
 	}
@@ -769,7 +813,8 @@ func TestUpdate(t *testing.T) {
 }
 
 func TestUpdateCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	ctx := context.Background()
 
 	var testCases = []struct {
@@ -782,8 +827,11 @@ func TestUpdateCtx(t *testing.T) {
 		{"Update data into an invalid table", `UPDATE "prest-test"."public"."0test3" SET name=$1`, []interface{}{"prest tester"}},
 	}
 
+	// Rename a row this test inserted itself.
+	// Expected: no error and a response body; seed rows stay untouched.
 	t.Log("Update data into a table")
-	sc := testCfg.Adapter.UpdateCtx(ctx, `UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, "prest tester", "prest")
+	own := seedOwnRow(t, testCfg, "adapter_update_ctx")
+	sc := testCfg.Adapter.UpdateCtx(ctx, `UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, own+"_tester", own)
 	if sc.Err() != nil {
 		t.Errorf("expected no errors, but got: %s", sc.Err())
 	}
@@ -806,6 +854,7 @@ func TestUpdateCtx(t *testing.T) {
 }
 
 func TestChkInvaidIdentifier(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	var testCases = []struct {
 		in  string
@@ -837,7 +886,8 @@ func TestChkInvaidIdentifier(t *testing.T) {
 }
 
 func TestJoinByRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description     string
 		url             string
@@ -931,7 +981,8 @@ func TestJoinByRequest(t *testing.T) {
 }
 
 func TestCountFields(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		url         string
@@ -1027,7 +1078,8 @@ func TestCountFields(t *testing.T) {
 }
 
 func TestDatabaseClause(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description   string
 		url           string
@@ -1053,7 +1105,8 @@ func TestDatabaseClause(t *testing.T) {
 }
 
 func TestSchemaClause(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description   string
 		url           string
@@ -1078,6 +1131,7 @@ func TestSchemaClause(t *testing.T) {
 }
 
 func TestGetQueryOperator(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	var testCases = []struct {
 		in  string
@@ -1124,7 +1178,8 @@ func TestGetQueryOperator(t *testing.T) {
 }
 
 func TestOrderByRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	t.Log("Query ORDER BY")
 	var expectedSQL = []string{"ORDER BY", `"name"`, `"number" DESC`}
 
@@ -1193,7 +1248,8 @@ func TestOrderByRequest(t *testing.T) {
 }
 
 func TestTablePermissions(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		table       string
@@ -1517,6 +1573,7 @@ func TestTablePermissions(t *testing.T) {
 }
 
 func TestSupportHyphenInTable(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	_, err := http.NewRequest("GET", "/prest-test/public/test-table-support-hyphen", nil)
 	if err != nil {
@@ -1525,7 +1582,8 @@ func TestSupportHyphenInTable(t *testing.T) {
 }
 
 func TestRestrictFalse(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	restrict := testCfg.AccessConf.Restrict
 	defer func() { testCfg.AccessConf.Restrict = restrict }()
 	testCfg.AccessConf.Restrict = false
@@ -1553,7 +1611,8 @@ func TestRestrictFalse(t *testing.T) {
 }
 
 func TestSelectFields(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		fields      []string
@@ -1606,6 +1665,7 @@ func TestSelectFields(t *testing.T) {
 }
 
 func TestColumnsByRequest(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	var testCases = []struct {
 		description string
@@ -1635,7 +1695,8 @@ func TestColumnsByRequest(t *testing.T) {
 }
 
 func TestDistinctClause(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCase = []struct {
 		description string
 		url         string
@@ -1666,6 +1727,7 @@ func TestDistinctClause(t *testing.T) {
 }
 
 func TestNormalizeGroupFunction(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	var testCases = []struct {
 		description string
@@ -1699,7 +1761,8 @@ func TestNormalizeGroupFunction(t *testing.T) {
 }
 
 func TestCacheQuery(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	sc := testCfg.Adapter.Query(`SELECT * FROM "TestCase"`)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
@@ -1711,7 +1774,8 @@ func TestCacheQuery(t *testing.T) {
 }
 
 func TestCacheQueryCount(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	sc := testCfg.Adapter.QueryCount(`SELECT COUNT(*) FROM "TestCase"`)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
@@ -1723,7 +1787,8 @@ func TestCacheQueryCount(t *testing.T) {
 }
 
 func TestCacheQueryCountCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	for _, db := range helpers.Databases() {
 		ctx := context.WithValue(context.Background(), pctx.DBNameKey, db)
 
@@ -1739,37 +1804,68 @@ func TestCacheQueryCountCtx(t *testing.T) {
 	}
 }
 
+// cacheRowName is the one row name the TestCacheInsert -> Update -> Delete
+// sequence shares. It is created on first use, so any of the three can run alone.
+var (
+	cacheRowOnce sync.Once
+	cacheRow     string
+)
+
+func cacheRowName(t *testing.T) string {
+	t.Helper()
+	cacheRowOnce.Do(func() { cacheRow = helpers.UniqueName(t, "adapter_cache") })
+	return cacheRow
+}
+
+// Running the same INSERT twice exercises the statement cache.
+// Expected: both executions succeed.
+// serial: order-dependent sequence TestCacheInsert -> Update -> Delete on its own rows
 func TestCacheInsert(t *testing.T) {
-	setupTestDB(t)
-	sc := testCfg.Adapter.Insert("INSERT INTO test(name) VALUES('testcache')")
+	testCfg := setupTestDB(t)
+	name := cacheRowName(t)
+	insert := fmt.Sprintf("INSERT INTO test(name) VALUES('%s')", name)
+	sc := testCfg.Adapter.Insert(insert)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
 	}
-	sc = testCfg.Adapter.Insert("INSERT INTO test(name) VALUES('testcache')")
+	sc = testCfg.Adapter.Insert(insert)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
 	}
 }
 
+// Running the same UPDATE twice exercises the statement cache.
+// Expected: both executions succeed.
+// serial: order-dependent sequence TestCacheInsert -> Update -> Delete on its own rows
 func TestCacheUpdate(t *testing.T) {
-	setupTestDB(t)
-	sc := testCfg.Adapter.Update("UPDATE test SET name='test cache' WHERE name='testcache'")
+	testCfg := setupTestDB(t)
+	name := cacheRowName(t)
+	update := fmt.Sprintf("UPDATE test SET name='%s_updated' WHERE name='%s'", name, name)
+	sc := testCfg.Adapter.Update(update)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
 	}
-	sc = testCfg.Adapter.Update("UPDATE test SET name='test cache' WHERE name='testcache'")
+	sc = testCfg.Adapter.Update(update)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
 	}
 }
 
+// Running the same DELETE twice exercises the statement cache.
+// Expected: both executions succeed, and no row of the sequence is left behind.
+// serial: order-dependent sequence TestCacheInsert -> Update -> Delete on its own rows
 func TestCacheDelete(t *testing.T) {
-	setupTestDB(t)
-	sc := testCfg.Adapter.Delete("DELETE FROM test WHERE name='test cache'")
+	testCfg := setupTestDB(t)
+	name := cacheRowName(t)
+	t.Cleanup(func() {
+		testCfg.Adapter.Delete(`DELETE FROM test WHERE name LIKE $1`, name+"%")
+	})
+	del := fmt.Sprintf("DELETE FROM test WHERE name='%s_updated'", name)
+	sc := testCfg.Adapter.Delete(del)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
 	}
-	sc = testCfg.Adapter.Delete("DELETE FROM test WHERE name='test cache'")
+	sc = testCfg.Adapter.Delete(del)
 	if err := sc.Err(); err != nil {
 		t.Errorf("expected no errors, but got %v", err)
 	}
@@ -1797,7 +1893,8 @@ func BenchmarkPrepare(b *testing.B) {
 }
 
 func TestDisableCache(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	cfg := *testCfg
 	cfg.PGCache = false
 	pg := postgres.New(&cfg)
@@ -1817,7 +1914,8 @@ func TestDisableCache(t *testing.T) {
 }
 
 func TestParseBatchInsertRequest(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	m := make(map[string]interface{})
 	m["name"] = "prest"
 	m["pumpkin"] = "prest"
@@ -1867,7 +1965,8 @@ func TestParseBatchInsertRequest(t *testing.T) {
 }
 
 func TestBatchInsertValues(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		sql         string
@@ -1902,6 +2001,7 @@ func TestBatchInsertValues(t *testing.T) {
 }
 
 func TestBatchInsertValuesCtx(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	var testCases = []struct {
 		description string
@@ -1926,7 +2026,7 @@ func TestBatchInsertValuesCtx(t *testing.T) {
 	for _, db := range helpers.Databases() {
 		ctx := context.WithValue(context.Background(), pctx.DBNameKey, db)
 
-		setupTestDB(t)
+		testCfg := setupTestDB(t)
 
 		for _, tc := range testCases {
 			t.Logf("(DB: %s) %s", db, tc.description)
@@ -1943,6 +2043,7 @@ func TestBatchInsertValuesCtx(t *testing.T) {
 }
 
 func TestPostgres_BatchInsertCopyCtx(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 
 	type args struct {
@@ -1991,7 +2092,7 @@ func TestPostgres_BatchInsertCopyCtx(t *testing.T) {
 	for _, db := range helpers.Databases() {
 		ctx := context.WithValue(context.Background(), pctx.DBNameKey, db)
 
-		setupTestDB(t)
+		testCfg := setupTestDB(t)
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				gotSc := testCfg.Adapter.BatchInsertCopyCtx(ctx, db, tt.args.schema, tt.args.table, tt.args.keys, tt.args.values...)
@@ -2004,7 +2105,8 @@ func TestPostgres_BatchInsertCopyCtx(t *testing.T) {
 }
 
 func TestPostgres_BatchInsertCopy(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	type args struct {
 		dbname string
 		schema string
@@ -2062,7 +2164,8 @@ func TestPostgres_BatchInsertCopy(t *testing.T) {
 }
 
 func TestPostgres_FieldsPermissions(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	type args struct {
 		url         string
 		table       string
@@ -2595,6 +2698,7 @@ func TestPostgres_FieldsPermissions(t *testing.T) {
 }
 
 func Test_Postgres_GeneratesFuncs(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 
 	// TEST FOR THESE FUNCTIONS:
@@ -2782,6 +2886,7 @@ ORDER BY
 }
 
 func Test_ShowTable(t *testing.T) {
+	t.Parallel()
 	pg := testAdapter(t)
 	sc := pg.(adapters.QueryExecutor).ShowTable("testschema", "testtable")
 
@@ -2793,6 +2898,7 @@ func Test_ShowTable(t *testing.T) {
 }
 
 func Test_ShowTableCtx(t *testing.T) {
+	t.Parallel()
 	pg := testAdapter(t)
 	for _, db := range helpers.Databases() {
 		ctx := context.WithValue(context.Background(), pctx.DBNameKey, db)
@@ -2817,9 +2923,9 @@ func newScannerMock(t *testing.T) (sc adapters.Scanner) {
 }
 
 func TestFieldsByPermission(t *testing.T) {
-	setupTestDB(t)
-	baseCfg := *testCfg
 	t.Parallel()
+	testCfg := setupTestDB(t)
+	baseCfg := *testCfg
 
 	tests := []struct {
 		name       string

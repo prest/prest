@@ -24,6 +24,7 @@ func initPluginRoutes(cfg *config.Prest) *mux.Router {
 }
 
 func TestPlugins(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	cfg.PluginPath = helpers.PluginLibDir()
 	server := httptest.NewServer(initPluginRoutes(cfg))
@@ -54,6 +55,7 @@ func TestPlugins(t *testing.T) {
 // cleans "/_PLUGIN/%2E%2E/Hello" to "/Hello" and redirects, so the handler may
 // never see file=".."; either way the request must not succeed.
 func TestPluginsDotDotFileNeverServed(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	cfg.PluginPath = helpers.PluginLibDir()
 	server := httptest.NewServer(initPluginRoutes(cfg))
@@ -71,6 +73,7 @@ func TestPluginsDotDotFileNeverServed(t *testing.T) {
 // hello.so inside pluginpath that is a symlink to a library outside it passes
 // the name and lexical checks, so only the resolved-path check can stop it.
 func TestPluginsSymlinkEscapeRejected(t *testing.T) {
+	t.Parallel()
 	outside := filepath.Join(t.TempDir(), "evil.so")
 	require.NoError(t, os.WriteFile(outside, nil, 0o600))
 	pluginDir := t.TempDir()

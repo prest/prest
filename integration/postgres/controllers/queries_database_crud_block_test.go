@@ -14,6 +14,7 @@ import (
 // refuses the reserved table by name. Bodies below are harmless on purpose: if
 // the guard regresses, the planted script does nothing.
 func TestQueriesDatabase_CRUDCannotPlantStoredSQL(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -68,6 +69,7 @@ func TestQueriesDatabase_CRUDCannotPlantStoredSQL(t *testing.T) {
 // GHSA-2x9q-r7j9-g85f: joining an ordinary table to prest_users would leak
 // credentials without ever naming the reserved table in the URL path.
 func TestQueriesDatabase_JoinCannotReachSystemTables(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -84,6 +86,7 @@ func TestQueriesDatabase_JoinCannotReachSystemTables(t *testing.T) {
 // GHSA-2x9q-r7j9-g85f: select_table and describe_table go through
 // TablePermissions, which must refuse the reserved tables.
 func TestQueriesDatabase_MCPCannotTouchSystemTables(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 

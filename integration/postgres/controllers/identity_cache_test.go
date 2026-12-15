@@ -74,6 +74,7 @@ func (r idResponse) hasColumn(t *testing.T, col string) bool {
 // valid token that carries no username fills the cache entry, and a request
 // with no token must still be refused instead of served from that entry.
 func TestIdentityCache_AnonymousRefusedAfterPriming(t *testing.T) {
+	t.Parallel()
 	base := helpers.CacheServerURL(t)
 	noUser := helpers.SignToken(t, map[string]any{})
 
@@ -111,6 +112,7 @@ func TestIdentityCache_AnonymousRefusedAfterPriming(t *testing.T) {
 // an allowed user's repeat call is cached, and a user the script ACL denies
 // still gets a refusal although an entry exists for the same URL.
 func TestIdentityCache_ScriptCachedAfterACL(t *testing.T) {
+	t.Parallel()
 	base := helpers.CacheServerURL(t)
 	allowed := helpers.SignToken(t, map[string]any{"UserInfo": map[string]any{"username": idCacheTestUser}})
 	denied := helpers.SignToken(t, map[string]any{"UserInfo": map[string]any{"username": idCacheUserB}})
@@ -148,6 +150,7 @@ func TestIdentityCache_ScriptCachedAfterACL(t *testing.T) {
 // AuthMiddleware. test@postgres.rest has an extra column (celphone) on test6
 // that every other user lacks, so the column shows which identity was applied.
 func TestIdentityCache_SubjectClaim(t *testing.T) {
+	t.Parallel()
 	base := helpers.CacheServerURL(t)
 	cases := []struct {
 		description  string
@@ -201,6 +204,7 @@ func TestIdentityCache_SubjectClaim(t *testing.T) {
 // "" among register_admins. A token that carries no username must not match
 // that entry, while the real admin still can.
 func TestRegistry_EmptyAdminEntryGrantsNothing(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 
 	t.Run("token without a username is refused", func(t *testing.T) {

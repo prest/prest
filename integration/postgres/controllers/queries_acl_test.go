@@ -9,6 +9,7 @@ import (
 )
 
 func TestQueriesACL(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	path := "/_QUERIES/fulltable/get_all?field1=gopher"
 	writePath := "/_QUERIES/fulltable/write_all?field1=gopherzin&field2=pereira"

@@ -13,7 +13,8 @@ import (
 )
 
 func TestValidGetScript(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		method      string
@@ -38,7 +39,8 @@ func TestValidGetScript(t *testing.T) {
 }
 
 func TestInvalidGetScript(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		method      string
@@ -60,7 +62,8 @@ func TestInvalidGetScript(t *testing.T) {
 }
 
 func TestParseScriptInvalid(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 	templateData["field1"] = "abc"
 
@@ -77,7 +80,8 @@ func TestParseScriptInvalid(t *testing.T) {
 }
 
 func TestParseScriptSyntaxInvalid(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 	templateData["field1"] = 1
 	scriptPath := filepath.Join(testCfg.QueriesPath, "fulltable", "%s")
@@ -91,7 +95,8 @@ func TestParseScriptSyntaxInvalid(t *testing.T) {
 }
 
 func TestParseScript(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 	templateData["field1"] = []string{"abc", "test"}
 
@@ -109,6 +114,7 @@ func TestParseScript(t *testing.T) {
 }
 
 func TestWriteSQL(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	var testValidCases = []struct {
 		description string
@@ -133,6 +139,7 @@ func TestWriteSQL(t *testing.T) {
 }
 
 func TestWriteSQLCtx(t *testing.T) {
+	t.Parallel()
 	setupTestDB(t)
 	ctx := context.Background()
 
@@ -159,7 +166,8 @@ func TestWriteSQLCtx(t *testing.T) {
 }
 
 func TestExecuteScripts(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		method      string
@@ -195,7 +203,8 @@ func TestExecuteScripts(t *testing.T) {
 }
 
 func TestExecuteScriptsCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	ctx := context.Background()
 
 	var testCases = []struct {
@@ -233,7 +242,8 @@ func TestExecuteScriptsCtx(t *testing.T) {
 }
 
 func TestParseFuncLimitOffset(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 
 	scriptPath := filepath.Join(testCfg.QueriesPath, "fulltable", "%s")

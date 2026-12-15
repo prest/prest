@@ -15,6 +15,7 @@ import (
 // (granted on both).
 
 func TestMySQLRegistryAliasServesOwnDatabase(t *testing.T) {
+	t.Parallel()
 	// Each alias reads tables in its own database.
 	base := helpers.RegistryServerURL(t)
 	testutils.DoRequest(t, base+"/store/shop/items", nil, http.MethodGet, http.StatusOK, "store reads shop", "ada")
@@ -22,6 +23,7 @@ func TestMySQLRegistryAliasServesOwnDatabase(t *testing.T) {
 }
 
 func TestMySQLRegistryAliasCannotReachOtherDatabase(t *testing.T) {
+	t.Parallel()
 	// The MySQL user can read shop, but the archive alias is pinned to other:
 	// CRUD, table listing, and /show on shop through archive are all 404.
 	base := helpers.RegistryServerURL(t)
@@ -31,6 +33,7 @@ func TestMySQLRegistryAliasCannotReachOtherDatabase(t *testing.T) {
 }
 
 func TestMySQLRegistryDatabasesListsAliases(t *testing.T) {
+	t.Parallel()
 	// In registry mode /databases lists the configured aliases with their
 	// physical database name, not every database the MySQL user can see.
 	base := helpers.RegistryServerURL(t)
@@ -39,6 +42,7 @@ func TestMySQLRegistryDatabasesListsAliases(t *testing.T) {
 }
 
 func TestMySQLRegistryUnreachableAliasIs503(t *testing.T) {
+	t.Parallel()
 	// The "down" alias points at a closed port: it answers 503 without leaking
 	// the driver error (host or port).
 	base := helpers.RegistryServerURL(t)
@@ -53,6 +57,7 @@ func TestMySQLRegistryUnreachableAliasIs503(t *testing.T) {
 }
 
 func TestMySQLRegistryAllWritesPinned(t *testing.T) {
+	t.Parallel()
 	// Every write through archive against shop is 404; shop's seeded row is
 	// still there afterwards.
 	base := helpers.RegistryServerURL(t)
@@ -66,6 +71,7 @@ func TestMySQLRegistryAllWritesPinned(t *testing.T) {
 }
 
 func TestMySQLRegistryMCPSchemaPinned(t *testing.T) {
+	t.Parallel()
 	// MCP pins each alias to its physical database, like REST.
 	base := helpers.RegistryServerURL(t)
 	cross := map[string]any{"database": "archive", "schema": "shop", "table": "items"}
@@ -75,6 +81,7 @@ func TestMySQLRegistryMCPSchemaPinned(t *testing.T) {
 }
 
 func TestMySQLRegistryTablesListServedOnly(t *testing.T) {
+	t.Parallel()
 	// /tables uses the default adapter and lists only its physical database,
 	// never the granted-but-unserved hidden database.
 	base := helpers.RegistryServerURL(t)

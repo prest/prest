@@ -52,6 +52,7 @@ func authBody(t *testing.T, url, token string) (int, string) {
 // keyword survives (issue #1030), and a multi-word injection payload fails the
 // request instead of composing SQL.
 func TestQueriesDatabase_ParameterScreenApplies(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -75,6 +76,7 @@ func TestQueriesDatabase_ParameterScreenApplies(t *testing.T) {
 // unscreened value in database mode too — the migration path pREST documents for
 // free-form input has to work wherever templates are stored.
 func TestQueriesDatabase_BindingHelpersWork(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -101,6 +103,7 @@ func TestQueriesDatabase_BindingHelpersWork(t *testing.T) {
 // like a reasonable way to reach a parameter. It must not yield the unscreened
 // value.
 func TestQueriesDatabase_RawMapsUnreachable(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 

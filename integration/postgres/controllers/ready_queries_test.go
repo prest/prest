@@ -9,6 +9,7 @@ import (
 )
 
 func TestQueriesServerReady(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 
 	// Probe readiness on the queries-enabled prestd.

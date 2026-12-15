@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleCompressionSetup(t *testing.T) {
+	t.Parallel()
 	// Verify that we can set up compression on a hypertable.
 	// In a real scenario, this would be done via /_QUERIES custom SQL.
 	// This test just verifies the hypertable is queryable after setup.
@@ -25,6 +26,7 @@ func TestTimescaleCompressionSetup(t *testing.T) {
 }
 
 func TestTimescaleRetentionPolicy(t *testing.T) {
+	t.Parallel()
 	// Verify hypertable remains queryable with retention policies configured.
 	// Retention policies are managed via database SQL, not REST.
 	// This test verifies the table is queryable.

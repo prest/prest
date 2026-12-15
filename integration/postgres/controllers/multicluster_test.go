@@ -10,6 +10,7 @@ import (
 )
 
 func TestMultiClusterSelect(t *testing.T) {
+	t.Parallel()
 	base := helpers.MultiClusterServerURL(t)
 
 	var testCases = []struct {

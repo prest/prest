@@ -9,6 +9,7 @@ import (
 )
 
 func TestMCPMultiClusterDiscovery(t *testing.T) {
+	t.Parallel()
 	base := helpers.MultiClusterServerURL(t)
 
 	// Discover MCP tools on the multicluster prestd.

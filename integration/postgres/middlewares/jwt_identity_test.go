@@ -101,6 +101,7 @@ func userClaims(name string) map[string]any {
 // TestJWTDefault_PerUserRules: under jwt.default each user's own table rule
 // applies, whether the token names them by UserInfo.username or by "sub".
 // DELETE uses a filter that matches no row, so nothing is deleted either way.
+// serial: t.Setenv via newJWTDefaultServer
 func TestJWTDefault_PerUserRules(t *testing.T) {
 	srv := newJWTDefaultServer(t)
 
@@ -160,6 +161,7 @@ func TestJWTDefault_PerUserRules(t *testing.T) {
 // TestJWTDefault_CachePerUser: the response cache is scoped by identity under
 // jwt.default. A more privileged user's cached response (with celphone) must
 // not reach another user or an anonymous caller on the same URL.
+// serial: t.Setenv via newJWTDefaultServer
 func TestJWTDefault_CachePerUser(t *testing.T) {
 	srv := newJWTDefaultServer(t)
 	url := srv.URL + jwtIDTable + "?_page=1&_page_size=77"

@@ -18,6 +18,7 @@ func mcpCall(id int, tool string, args map[string]any) map[string]any {
 }
 
 func TestMySQLMCPToolsList(t *testing.T) {
+	t.Parallel()
 	// tools/list advertises the generic and per-table select tools for shop.items.
 	base := helpers.ServerURL(t)
 	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -25,6 +26,7 @@ func TestMySQLMCPToolsList(t *testing.T) {
 }
 
 func TestMySQLMCPSelectTable(t *testing.T) {
+	t.Parallel()
 	// select_table quotes with backticks and binds filters as ?, so a filtered,
 	// ordered, limited read returns the seeded row instead of a syntax error.
 	base := helpers.ServerURL(t)
@@ -36,6 +38,7 @@ func TestMySQLMCPSelectTable(t *testing.T) {
 }
 
 func TestMySQLMCPDescribeTable(t *testing.T) {
+	t.Parallel()
 	// describe_table reads the MySQL catalog and lists the JSON column.
 	base := helpers.ServerURL(t)
 	args := map[string]any{"database": "shop", "schema": "shop", "table": "items"}
@@ -43,6 +46,7 @@ func TestMySQLMCPDescribeTable(t *testing.T) {
 }
 
 func TestMySQLMCPBinaryAsHex(t *testing.T) {
+	t.Parallel()
 	// select_table renders VARBINARY as "\x"+hex like REST. The row JSON is
 	// embedded as text in the JSON-RPC result, so only the hex digits are asserted.
 	base := helpers.ServerURL(t)

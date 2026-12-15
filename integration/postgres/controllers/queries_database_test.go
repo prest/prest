@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/prest/prest/v2/integration/helpers"
@@ -67,6 +68,7 @@ func registerQueryFull(t *testing.T, base, token, name string, verbs map[string]
 }
 
 func TestQueriesDatabaseExecution(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -112,6 +114,7 @@ func TestQueriesDatabaseExecution(t *testing.T) {
 // filesystem one: every request here carries a real JWT, so the blanking of
 // Authorization is exercised with an actual secret rather than a fixture string.
 func TestQueriesDatabase_HeaderHelpers(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -140,6 +143,7 @@ func TestQueriesDatabase_HeaderHelpers(t *testing.T) {
 // binds the UNSCREENED header value. Binding must not become a way around the
 // credential blanking, which is about secrecy rather than SQL composition.
 func TestQueriesDatabase_BoundHeaderValues(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -161,6 +165,7 @@ func TestQueriesDatabase_BoundHeaderValues(t *testing.T) {
 // as $1 and $2 in the order the template names them, not in query-string order.
 // Wrong pairing would silently answer with another record's rows.
 func TestQueriesDatabase_BoundPlaceholderOrdering(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -181,6 +186,7 @@ func TestQueriesDatabase_BoundPlaceholderOrdering(t *testing.T) {
 // purpose: inFormat interpolates, so a rejected element fails the request rather
 // than shrinking the list; sqlList binds, so the same payload is inert data.
 func TestQueriesDatabase_ListHelpers(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -215,6 +221,7 @@ func TestQueriesDatabase_ListHelpers(t *testing.T) {
 // be bound, so ident validates it against a strict charset and double-quotes it;
 // a rejected one must fail without echoing the caller's value back.
 func TestQueriesDatabase_IdentHelper(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -254,6 +261,7 @@ func TestQueriesDatabase_IdentHelper(t *testing.T) {
 // caller-supplied pagination and the one with literal arguments. The bad-pagination
 // case pins a sharp edge rather than a fix — the clause vanishes instead of erroring.
 func TestQueriesDatabase_LimitOffset(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -279,6 +287,7 @@ func TestQueriesDatabase_LimitOffset(t *testing.T) {
 // absent, and a rejected value still occupies the key, so the request must fail
 // rather than quietly answer with the default's rows.
 func TestQueriesDatabase_DefaultOrValue(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -304,6 +313,7 @@ func TestQueriesDatabase_DefaultOrValue(t *testing.T) {
 // the screen exists to remove. `%` is itself outside the allow-list, so the payload
 // is refused one level earlier — load-bearing and undocumented, hence pinned.
 func TestQueriesDatabase_UnEscape(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -332,6 +342,7 @@ func TestQueriesDatabase_UnEscape(t *testing.T) {
 // letters, digits and spaces alone compose SQL because there is no surrounding
 // quote to break out of. The keyword screen must refuse those payloads.
 func TestQueriesDatabase_UnquotedContextInjection(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -363,6 +374,7 @@ func TestQueriesDatabase_UnquotedContextInjection(t *testing.T) {
 // because the template failed to render, or a 200 whose body simply lacks the
 // value — but the unscreened input must never appear.
 func TestQueriesDatabase_RawMapsUnreachableFromImportedTemplates(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -395,18 +407,21 @@ func TestQueriesDatabase_RawMapsUnreachableFromImportedTemplates(t *testing.T) {
 // prest_queries, so this is the only test that proves the verb→column mapping is
 // right for anything other than GET.
 //
-// test7 is shared with the filesystem suite, so the row uses a marker no other
-// test touches and is deleted at the end. The values carry a keyword and spaces,
+// test7 is shared with the filesystem suite and with tests running in parallel,
+// so the row uses a unique marker no other test touches and is deleted at the end. The values carry a keyword and spaces,
 // which means they would be refused if the templates interpolated them.
 func TestQueriesDatabase_BoundWriteVerbs(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
 	const (
-		name    = "dbmode do write"
 		surname = "sobrenome do teste"
 		updated = "atualizado do teste"
 	)
+	// Keeps the spaces and the keyword "do" (the bound values would be refused
+	// if the templates interpolated them) and adds a unique suffix.
+	name := "dbmode do write " + helpers.UniqueName(t, "w")
 
 	// INSERT through bound parameters (write_sql column). rows_affected proves the
 	// statement ran with the real values rather than blanks.
@@ -450,6 +465,7 @@ func TestQueriesDatabase_BoundWriteVerbs(t *testing.T) {
 // creates one on this server. The on-disk fulltable copies stay ungranted because
 // queries_acl_test.go asserts that POST fulltable/write_all is refused.
 func TestQueriesDatabase_InterpolatedWriteVerbs(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -462,7 +478,8 @@ func TestQueriesDatabase_InterpolatedWriteVerbs(t *testing.T) {
 	defer deleteQuery(t, base, token, "wverbs")
 
 	// Single-token values pass the screen, so the row is written with real values.
-	const marker = "dbmode-interp-marker"
+	// Single token (it must pass the screen): hyphens only, plus a unique suffix.
+	marker := strings.ReplaceAll(helpers.UniqueName(t, "dbmode-interp"), "_", "-")
 	helpers.DoAuthRequest(t,
 		base+"/_QUERIES/itest/wverbs?field1="+marker+"&field2=sobrenome-um",
 		nil, http.MethodPost, token, http.StatusOK, "DBInterpInsert", `"rows_affected":1`)
@@ -499,6 +516,7 @@ func TestQueriesDatabase_InterpolatedWriteVerbs(t *testing.T) {
 // for the requested verb is empty. That must fail the request rather than execute
 // an empty statement or fall back to another verb's SQL.
 func TestQueriesDatabase_MissingVerbTemplate(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 
@@ -522,6 +540,7 @@ func TestQueriesDatabase_MissingVerbTemplate(t *testing.T) {
 // create_table.write.sql. All three must surface as a 400 carrying only the safe
 // summary — never template internals or driver detail.
 func TestQueriesDatabase_TemplateAndSQLErrors(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
 

@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleSystemSchemasHidden(t *testing.T) {
+	t.Parallel()
 	// List schemas without system schemas flag.
 	// Expected: _timescaledb_* system schemas should be hidden by default.
 	// Only public schema (and standard Postgres system schemas) should be returned.
@@ -25,6 +26,7 @@ func TestTimescaleSystemSchemasHidden(t *testing.T) {
 }
 
 func TestTimescaleSystemSchemasVisible(t *testing.T) {
+	t.Parallel()
 	// List schemas WITH system schemas flag.
 	// Expected: _timescaledb_* system schemas should be included.
 	// Verifies system schemas can be explicitly requested via _include_system_schemas=true.

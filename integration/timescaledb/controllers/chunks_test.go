@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleChunkMetadata(t *testing.T) {
+	t.Parallel()
 	// Query TimescaleDB's chunk metadata table to inspect chunks.
 	// This is done via custom SQL queries since chunk metadata is not exposed as regular tables.
 	// This test verifies that we can query the timescaledb_information schema.

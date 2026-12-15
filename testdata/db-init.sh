@@ -23,17 +23,21 @@ if [ -n "${PREST_PG_HOST_B:-}" ]; then
     psql -h "$PREST_PG_HOST_B" -p "${PREST_PG_PORT:-5432}" -U "$PREST_PG_USER" -d "$SECONDARY_CLUSTER_DB" -f ./testdata/schema.sql
 fi
 
-echo -e "\n\n.:: GOLANG: DOWNLOAD MODULES"
-go mod download
+# PRESTD_BIN is set by the integration compose stacks, whose prestd-build
+# service has already downloaded the modules and built the binary and plugins.
+if [ -z "${PRESTD_BIN:-}" ]; then
+    echo -e "\n\n.:: GOLANG: DOWNLOAD MODULES"
+    go mod download
 
-echo -e "\n\n.:: PRESTD: PLUGIN BUILD"
-PLUGIN_FLAGS=(-buildmode=plugin -trimpath -ldflags "-s -w")
-if [ -d ./vendor ]; then
-    PLUGIN_FLAGS=(-mod=vendor "${PLUGIN_FLAGS[@]}")
+    echo -e "\n\n.:: PRESTD: PLUGIN BUILD"
+    PLUGIN_FLAGS=(-buildmode=plugin -trimpath -ldflags "-s -w")
+    if [ -d ./vendor ]; then
+        PLUGIN_FLAGS=(-mod=vendor "${PLUGIN_FLAGS[@]}")
+    fi
+    go build "${PLUGIN_FLAGS[@]}" -o ./lib/hello.so ./lib/src/hello.go
+    mkdir -p ./lib/middlewares
+    go build "${PLUGIN_FLAGS[@]}" -o ./lib/middlewares/hello.so ./lib/src/middlewares/hello.go
 fi
-go build "${PLUGIN_FLAGS[@]}" -o ./lib/hello.so ./lib/src/hello.go
-mkdir -p ./lib/middlewares
-go build "${PLUGIN_FLAGS[@]}" -o ./lib/middlewares/hello.so ./lib/src/middlewares/hello.go
 
 mkdir -p ./testdata/queries
 chmod -R u+w ./testdata/queries
@@ -41,4 +45,8 @@ chmod -R u+w ./testdata/queries
 echo -e "\n\n.:: PRESTD: MIGRATE UP"
 DB_URL="postgres://${PREST_PG_USER}:${PREST_PG_PASS}@${PREST_PG_HOST}:${PREST_PG_PORT}/${PREST_PG_DATABASE}?sslmode=disable"
 export DATABASE_URL="$DB_URL"
-go run ./cmd/prestd/main.go migrate --url="$DB_URL" up --path ./testdata/migrations
+if [ -n "${PRESTD_BIN:-}" ]; then
+    "$PRESTD_BIN" migrate --url="$DB_URL" up --path ./testdata/migrations
+else
+    go run ./cmd/prestd/main.go migrate --url="$DB_URL" up --path ./testdata/migrations
+fi

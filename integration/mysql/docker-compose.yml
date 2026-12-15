@@ -10,11 +10,15 @@ x-prest-env: &prest-env
   GOTOOLCHAIN: auto
   GOPROXY: https://proxy.golang.org,direct
 
+# Every prestd service runs the binary prestd-build compiled once for the stack.
+# exec: SIGTERM reaches prestd directly, so teardown is fast.
 x-prestd-service: &prestd-service
   image: golang:1.27-bookworm
   working_dir: /workspace
   volumes:
     - ../..:/workspace
+    - prestd-bin:/prestd-bin:ro
+  command: ["bash", "-c", "exec /prestd-bin/prestd"]
 
 services:
   mysql:
@@ -22,14 +26,36 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: rootpw
       MYSQL_DATABASE: shop
+    # Throwaway database on tmpfs: no per-commit flush, no binlog, room for
+    # parallel test traffic.
+    command: ["--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--max-connections=500"]
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -prootpw"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
-      retries: 30
+      retries: 60
       start_period: 20s
+      start_interval: 1s
     tmpfs:
       - /var/lib/mysql
+
+  # One-shot: compiles prestd once, while MySQL boots. Containers that run Go
+  # share the module and build caches: external volumes locally (the Makefile
+  # creates them, so they survive `down -v`), host directories in CI.
+  prestd-build:
+    image: golang:1.27-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - prestd-bin:/prestd-bin
+    environment:
+      <<: *prest-env
+      GOFLAGS: -modcacherw
+      PRESTD_OUT: /prestd-bin
+    command: ["bash", "./integration/build-prestd.sh"]
+    restart: "no"
 
   db-init:
     image: ${MYSQL_IMAGE:-mysql:8.4}
@@ -51,6 +77,8 @@ services:
   prestd:
     <<: *prestd-service
     depends_on:
+      prestd-build:
+        condition: service_completed_successfully
       db-init:
         condition: service_completed_successfully
       mysql:
@@ -65,18 +93,19 @@ services:
       # pg.database=shop plus other on the same host: both served, schema pinned.
       PREST_DB_ALLOWED_DATABASES: other
       PREST_HTTP_PORT: "3000"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/_health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 40
-      start_period: 90s
+      retries: 60
+      start_period: 30s
+      start_interval: 1s
 
   prestd-auth:
     <<: *prestd-service
     depends_on:
+      prestd-build:
+        condition: service_completed_successfully
       db-init:
         condition: service_completed_successfully
       mysql:
@@ -91,18 +120,19 @@ services:
       PREST_AUTH_ENABLED: "true"
       PREST_JWT_KEY: integration-test-secret-key-32b!!
       PREST_HTTP_PORT: "3002"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3002/_health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 40
-      start_period: 90s
+      retries: 60
+      start_period: 30s
+      start_interval: 1s
 
   prestd-queries:
     <<: *prestd-service
     depends_on:
+      prestd-build:
+        condition: service_completed_successfully
       db-init:
         condition: service_completed_successfully
       mysql:
@@ -119,18 +149,19 @@ services:
       PREST_AUTH_SCHEMA: shop
       PREST_QUERIES_LOCATION: /workspace/testdata/queries
       PREST_HTTP_PORT: "3003"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3003/_health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 40
-      start_period: 90s
+      retries: 60
+      start_period: 30s
+      start_interval: 1s
 
   prestd-registry:
     <<: *prestd-service
     depends_on:
+      prestd-build:
+        condition: service_completed_successfully
       db-init:
         condition: service_completed_successfully
       mysql:
@@ -145,17 +176,21 @@ services:
       PREST_CACHE_ENABLED: "false"
       PREST_ACCESS_RESTRICT: "false"
       PREST_HTTP_PORT: "3004"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3004/_health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 40
-      start_period: 90s
+      retries: 60
+      start_period: 30s
+      start_interval: 1s
 
   tests:
-    <<: *prestd-service
+    image: golang:1.27-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
     depends_on:
       prestd:
         condition: service_healthy
@@ -172,5 +207,14 @@ services:
       PREST_AUTH_TEST_URL: http://prestd-auth:3002
       PREST_QUERIES_TEST_URL: http://prestd-queries:3003
       PREST_REGISTRY_TEST_URL: http://prestd-registry:3004
+      GOFLAGS: -modcacherw
+    # No -race in CI, by decision (integration/mysql/DIFFERENCES.md).
     command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && go test -count=1 -timeout 180s ./integration/mysql/..."
+      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && go test -count=1 -p 4 -parallel 8 -timeout 180s ./integration/mysql/..."
+
+volumes:
+  prestd-bin:
+  prest-it-gomodcache:
+    external: true
+  prest-it-gocache:
+    external: true

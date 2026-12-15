@@ -9,6 +9,7 @@ import (
 )
 
 func TestPluginsMiddleware(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// GET a CRUD route on the compose prestd service. Plugin middleware is

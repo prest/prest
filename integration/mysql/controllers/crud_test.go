@@ -11,6 +11,7 @@ import (
 )
 
 func TestMySQLSchemasAndTables(t *testing.T) {
+	t.Parallel()
 	// List user databases. shop and other are visible; server schemas stay hidden.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/databases", nil, http.MethodGet, http.StatusOK, "databases", "shop", "other")
@@ -19,6 +20,7 @@ func TestMySQLSchemasAndTables(t *testing.T) {
 }
 
 func TestMySQLFiltersAndPagination(t *testing.T) {
+	t.Parallel()
 	// Filter the seeded row with $eq, $in, $like, and $ilike, then paginate.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.ada", nil, http.MethodGet, http.StatusOK, "eq", `"name":"ada"`)
@@ -29,16 +31,20 @@ func TestMySQLFiltersAndPagination(t *testing.T) {
 }
 
 func TestMySQLInsertUpdateDelete(t *testing.T) {
+	t.Parallel()
 	// Insert a row, read it back, update with rows_affected, then delete.
 	base := helpers.ServerURL(t)
-	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": "bea", "qty": 4}, http.MethodPost, http.StatusCreated, "insert", "bea")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.bea", nil, http.MethodGet, http.StatusOK, "read inserted", "bea")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.bea", map[string]any{"qty": 9}, http.MethodPatch, http.StatusOK, "update", "rows_affected")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.bea&_returning=name&_returning=qty", map[string]any{"qty": 8}, http.MethodPatch, http.StatusOK, "returning", "bea")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.bea", nil, http.MethodDelete, http.StatusOK, "delete", "rows_affected")
+	// Unique name so parallel tests and other runs never share this row.
+	name := helpers.UniqueName(t, "bea")
+	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "qty": 4}, http.MethodPost, http.StatusCreated, "insert", name)
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, nil, http.MethodGet, http.StatusOK, "read inserted", name)
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, map[string]any{"qty": 9}, http.MethodPatch, http.StatusOK, "update", "rows_affected")
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name+"&_returning=name&_returning=qty", map[string]any{"qty": 8}, http.MethodPatch, http.StatusOK, "returning", name)
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, nil, http.MethodDelete, http.StatusOK, "delete", "rows_affected")
 }
 
 func TestMySQLUnscopedWritesRejected(t *testing.T) {
+	t.Parallel()
 	// GHSA-r867-ghgv-mrp9: DELETE/PATCH without a filter must return 400 on
 	// MySQL too, instead of touching every row in shop.items.
 	base := helpers.ServerURL(t)
@@ -49,33 +55,43 @@ func TestMySQLUnscopedWritesRejected(t *testing.T) {
 }
 
 func TestMySQLJSONObjectInsertAndPatch(t *testing.T) {
+	t.Parallel()
 	// JSON objects in the body bind as utf8mb4 strings, so the default
 	// interpolateParams mode writes them into a JSON column (no error 3144).
 	base := helpers.ServerURL(t)
-	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": "socks", "qty": 5, "meta": map[string]any{"kind": "apparel"}}, http.MethodPost, http.StatusCreated, "insert json", "apparel")
-	testutils.DoRequest(t, base+"/shop/shop/items?meta->>kind:jsonb=apparel", nil, http.MethodGet, http.StatusOK, "filter json", "socks")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.socks", map[string]any{"meta": map[string]any{"kind": "shoes"}}, http.MethodPatch, http.StatusOK, "patch json", "rows_affected")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.socks", nil, http.MethodGet, http.StatusOK, "read patched", "shoes")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq.socks", nil, http.MethodDelete, http.StatusOK, "cleanup", "rows_affected")
+	// Unique name so parallel tests and other runs never share this row.
+	name := helpers.UniqueName(t, "socks")
+	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "qty": 5, "meta": map[string]any{"kind": "apparel"}}, http.MethodPost, http.StatusCreated, "insert json", "apparel")
+	testutils.DoRequest(t, base+"/shop/shop/items?meta->>kind:jsonb=apparel", nil, http.MethodGet, http.StatusOK, "filter json", name)
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, map[string]any{"meta": map[string]any{"kind": "shoes"}}, http.MethodPatch, http.StatusOK, "patch json", "rows_affected")
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, nil, http.MethodGet, http.StatusOK, "read patched", "shoes")
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, nil, http.MethodDelete, http.StatusOK, "cleanup", "rows_affected")
 }
 
 func TestMySQLBatchInsertCopy(t *testing.T) {
+	t.Parallel()
 	// Batch insert with Prest-Batch-Method copy writes multiple rows, one with a JSON object.
 	base := helpers.ServerURL(t)
+	// Unique names so parallel tests and other runs never share these rows.
+	a, b := helpers.UniqueName(t, "copy_a"), helpers.UniqueName(t, "copy_b")
+	t.Cleanup(func() {
+		testutils.DoRequest(t, base+"/shop/shop/items?name=$in."+a+","+b, nil, http.MethodDelete, http.StatusOK, "cleanup")
+	})
 	testutils.DoRequestWithHeaders(
 		t,
 		base+"/batch/shop/shop/items",
-		[]map[string]any{{"name": "copy-a", "qty": 1}, {"name": "copy-b", "qty": 1, "meta": map[string]any{"kind": "batch"}}},
+		[]map[string]any{{"name": a, "qty": 1}, {"name": b, "qty": 1, "meta": map[string]any{"kind": "batch"}}},
 		http.MethodPost,
 		http.StatusCreated,
 		"batch copy",
 		map[string]string{"Prest-Batch-Method": "copy"},
-		"copy-a",
-		"copy-b",
+		a,
+		b,
 	)
 }
 
 func TestMySQLShowColumnsAndMissingTable(t *testing.T) {
+	t.Parallel()
 	// Show columns uses Postgres-shaped keys. An unknown table is 404.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/show/shop/shop/items", nil, http.MethodGet, http.StatusOK, "show", "column_name", "is_generated")
@@ -83,6 +99,7 @@ func TestMySQLShowColumnsAndMissingTable(t *testing.T) {
 }
 
 func TestMySQLHealthReportsAdapter(t *testing.T) {
+	t.Parallel()
 	// Probe liveness on the MySQL server.
 	// Expected to succeed with HTTP 200 and name the mysql adapter.
 	base := helpers.ServerURL(t)
@@ -90,6 +107,7 @@ func TestMySQLHealthReportsAdapter(t *testing.T) {
 }
 
 func TestMySQLRejectsUnsupportedOperators(t *testing.T) {
+	t.Parallel()
 	// $tsquery and FULL JOIN are rejected on MySQL.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/shop/shop/items?body=$tsquery.hello", nil, http.MethodGet, http.StatusBadRequest, "tsquery")
@@ -97,12 +115,14 @@ func TestMySQLRejectsUnsupportedOperators(t *testing.T) {
 }
 
 func TestMySQLCountKey(t *testing.T) {
+	t.Parallel()
 	// _count returns the key "count", the same as Postgres, not "COUNT(*)".
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/shop/shop/items?_count=*", nil, http.MethodGet, http.StatusOK, "count", `"count":`)
 }
 
 func TestMySQLNullAndBoolOperatorsWithoutDot(t *testing.T) {
+	t.Parallel()
 	// Value-less operators work with and without a trailing dot. The seeded
 	// NULL-name row has qty 3 and flag FALSE; ada has flag TRUE.
 	base := helpers.ServerURL(t)
@@ -123,6 +143,7 @@ func TestMySQLNullAndBoolOperatorsWithoutDot(t *testing.T) {
 }
 
 func TestMySQLBinaryAsHex(t *testing.T) {
+	t.Parallel()
 	// VARBINARY is returned like Postgres bytea: "\x" plus lowercase hex.
 	// The JSON body escapes the backslash, so the raw bytes read "\\xdeadbeef".
 	base := helpers.ServerURL(t)
@@ -135,6 +156,7 @@ func TestMySQLBinaryAsHex(t *testing.T) {
 }
 
 func TestMySQLDateTimeRoundTrip(t *testing.T) {
+	t.Parallel()
 	// DATETIME is rendered without a zone and DATE without a time part, and the
 	// DATETIME string is accepted back unchanged by a PATCH.
 	base := helpers.ServerURL(t)
@@ -149,6 +171,7 @@ func TestMySQLDateTimeRoundTrip(t *testing.T) {
 }
 
 func TestMySQLNoAccessSchemaIs404(t *testing.T) {
+	t.Parallel()
 	// An unknown schema makes MySQL answer 1142/1044/1049 ("denied to user
 	// 'prest'@'host'"). pREST returns 404 and must not echo the server text.
 	base := helpers.ServerURL(t)
@@ -162,32 +185,39 @@ func TestMySQLNoAccessSchemaIs404(t *testing.T) {
 }
 
 func TestMySQLAggregateDefaultAlias(t *testing.T) {
+	t.Parallel()
 	// An aggregate without an explicit alias gets the Postgres-style key "sum".
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/shop/shop/items?_select=name,sum:qty&_groupby=name", nil, http.MethodGet, http.StatusOK, "sum key", `"sum":`)
 }
 
 func TestMySQLBatchHeterogeneousKeys(t *testing.T) {
+	t.Parallel()
 	// Batch records with different keys keep every column; a key missing from a
 	// record takes the column DEFAULT (qty DEFAULT 0) instead of being dropped.
 	base := helpers.ServerURL(t)
+	// Unique names so parallel tests and other runs never share these rows.
+	h1, h2 := helpers.UniqueName(t, "h1"), helpers.UniqueName(t, "h2")
 	t.Cleanup(func() {
-		testutils.DoRequest(t, base+"/shop/shop/items?name=$in.h1,h2", nil, http.MethodDelete, http.StatusOK, "cleanup")
+		testutils.DoRequest(t, base+"/shop/shop/items?name=$in."+h1+","+h2, nil, http.MethodDelete, http.StatusOK, "cleanup")
 	})
 	testutils.DoRequest(t, base+"/batch/shop/shop/items",
-		[]map[string]any{{"name": "h1", "qty": 5}, {"name": "h2", "meta": map[string]any{"k": 1}}},
-		http.MethodPost, http.StatusCreated, "batch heterogeneous", "h1", "h2")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=h2", nil, http.MethodGet, http.StatusOK, "h2 default qty", `"qty":0`, `"k":1`)
-	testutils.DoRequest(t, base+"/shop/shop/items?name=h1", nil, http.MethodGet, http.StatusOK, "h1 qty", `"qty":5`)
+		[]map[string]any{{"name": h1, "qty": 5}, {"name": h2, "meta": map[string]any{"k": 1}}},
+		http.MethodPost, http.StatusCreated, "batch heterogeneous", h1, h2)
+	testutils.DoRequest(t, base+"/shop/shop/items?name="+h2, nil, http.MethodGet, http.StatusOK, "h2 default qty", `"qty":0`, `"k":1`)
+	testutils.DoRequest(t, base+"/shop/shop/items?name="+h1, nil, http.MethodGet, http.StatusOK, "h1 qty", `"qty":5`)
 }
 
 func TestMySQLLargeIntegers(t *testing.T) {
+	t.Parallel()
 	// 2^53+1 cannot be represented as float64; the body is decoded with
 	// UseNumber, so the value is stored and returned exactly.
 	base := helpers.ServerURL(t)
+	// Unique name so parallel tests and other runs never share this row.
+	name := helpers.UniqueName(t, "bigint")
 	t.Cleanup(func() {
-		testutils.DoRequest(t, base+"/shop/shop/items?name=bigint", nil, http.MethodDelete, http.StatusOK, "cleanup")
+		testutils.DoRequest(t, base+"/shop/shop/items?name="+name, nil, http.MethodDelete, http.StatusOK, "cleanup")
 	})
-	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": "bigint", "big": int64(9007199254740993)}, http.MethodPost, http.StatusCreated, "insert big", "9007199254740993")
-	testutils.DoRequest(t, base+"/shop/shop/items?name=bigint", nil, http.MethodGet, http.StatusOK, "read big", `"big":9007199254740993`)
+	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "big": int64(9007199254740993)}, http.MethodPost, http.StatusCreated, "insert big", "9007199254740993")
+	testutils.DoRequest(t, base+"/shop/shop/items?name="+name, nil, http.MethodGet, http.StatusOK, "read big", `"big":9007199254740993`)
 }

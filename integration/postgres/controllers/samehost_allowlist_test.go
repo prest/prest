@@ -1,11 +1,9 @@
 package controllers_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -17,6 +15,7 @@ import (
 type samehostRows = []map[string]any
 
 func TestSameHostAllowList_ReadsOwnDatabase(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// only_in_secondary exists solely in secondary-db, which shares a host with prest-test.
@@ -28,8 +27,9 @@ func TestSameHostAllowList_ReadsOwnDatabase(t *testing.T) {
 }
 
 func TestSameHostAllowList_WritesAreIsolated(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
-	name := fmt.Sprintf("iso-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "iso")
 	filter := "?name=" + url.QueryEscape("$eq."+name)
 
 	t.Cleanup(func() {
@@ -52,6 +52,7 @@ func TestSameHostAllowList_WritesAreIsolated(t *testing.T) {
 }
 
 func TestSameHostAllowList_TablesListedPerDatabase(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Table listing is scoped to the requested database.
@@ -78,6 +79,7 @@ func samehostTableNames(t *testing.T, u string) []string {
 }
 
 func TestSameHostAllowList_UnlistedDatabaseRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// The postgres database exists on the host but is not in pg.allowed_databases.
@@ -87,6 +89,7 @@ func TestSameHostAllowList_UnlistedDatabaseRejected(t *testing.T) {
 }
 
 func TestSameHostAllowList_DatabasesListing(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// /databases lists only the served databases, not every database on the host.
@@ -103,6 +106,7 @@ func TestSameHostAllowList_DatabasesListing(t *testing.T) {
 }
 
 func TestSameHostAllowList_MCP(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// MCP list_databases reports both served databases.

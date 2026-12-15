@@ -11,6 +11,7 @@ import (
 
 // With PGTimezone set, every connection the pool opens (3 held at once) starts with that session TimeZone.
 func TestTimezone_EveryPooledConnection(t *testing.T) {
+	t.Parallel()
 	base := helpers.LoadTestConfig(t)
 	cfg := *base
 	cfg.PGTimezone = "Asia/Tokyo"

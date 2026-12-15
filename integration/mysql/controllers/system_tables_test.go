@@ -14,6 +14,7 @@ import (
 // under the advisory default access.restrict=false. TableAllowed now denies
 // them by name in every configuration, so AccessControl answers 401.
 func TestMySQLSystemTables_DeniedThroughGenericRoutes(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	body := map[string]string{"name": "ghsa-2x9q"}
 	copyHeader := map[string]string{"Prest-Batch-Method": "copy"}
@@ -39,6 +40,7 @@ func TestMySQLSystemTables_DeniedThroughGenericRoutes(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
 			// Expected 401: rejected by AccessControl before any SQL runs.
 			testutils.DoRequestWithHeaders(
 				t, base+tc.url, tc.body, tc.method,
@@ -52,6 +54,7 @@ func TestMySQLSystemTables_DeniedThroughGenericRoutes(t *testing.T) {
 // AccessControl never sees because only the path table is checked.
 // MySQL FieldsPermissions now rejects it and Select answers 400.
 func TestMySQLSystemTables_DeniedAsJoinTarget(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -67,6 +70,7 @@ func TestMySQLSystemTables_DeniedAsJoinTarget(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
 			testutils.DoRequest(
 				t, base+tc.url, nil, http.MethodGet, tc.status, "MySQLSystemTablesJoin")
 		})
@@ -78,6 +82,7 @@ func TestMySQLSystemTables_DeniedAsJoinTarget(t *testing.T) {
 // JWT, CRUD into prest_queries must still be refused, and the planted script
 // must not be executable. Bodies are harmless in case the guard regresses.
 func TestMySQLSystemTables_QueriesServerCannotPlantStoredSQL(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -117,6 +122,7 @@ func TestMySQLSystemTables_QueriesServerCannotPlantStoredSQL(t *testing.T) {
 // TestMySQLSystemTables_MCPDenied guards the MCP sibling of GHSA-2x9q-r7j9-g85f
 // on MySQL: select_table and describe_table must refuse the reserved tables.
 func TestMySQLSystemTables_MCPDenied(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -131,6 +137,7 @@ func TestMySQLSystemTables_MCPDenied(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
 			args := map[string]any{"database": "shop", "schema": "shop", "table": tc.table}
 			// Expected 400 with a JSON-RPC error mentioning permission.
 			testutils.DoRequest(

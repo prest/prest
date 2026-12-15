@@ -8,13 +8,34 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
 )
 
+// deleteRowsByNameOnCleanup removes, when the test ends, the rows a test created
+// under a unique name. It is best effort (a table may not allow DELETE) and only
+// ever filters by the test's own unique name, never by a shared seed value.
+func deleteRowsByNameOnCleanup(t *testing.T, tableURL, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		req, err := http.NewRequest(http.MethodDelete,
+			tableURL+"?name="+url.QueryEscape("$eq."+name), nil)
+		if err != nil {
+			t.Logf("cleanup of %s rows %q: %v", tableURL, name, err)
+			return
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Logf("cleanup of %s rows %q: %v", tableURL, name, err)
+			return
+		}
+		resp.Body.Close()
+	})
+}
+
 func TestGetTables(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -41,6 +62,7 @@ func TestGetTables(t *testing.T) {
 }
 
 func TestGetTablesByDatabaseAndSchema(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -70,6 +92,7 @@ func TestGetTablesByDatabaseAndSchema(t *testing.T) {
 }
 
 func TestSelectFromTables(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -79,7 +102,7 @@ func TestSelectFromTables(t *testing.T) {
 		status      int
 		body        string
 	}{
-		{"execute select in a table with array", "/%s/public/testarray", "GET", http.StatusOK, "[{\"id\": 100, \"data\": [\"Gohan\", \"Goten\"]}]"},
+		{"execute select in a table with array (row 100 only: parallel inserts add rows with other ids)", "/%s/public/testarray?id=100", "GET", http.StatusOK, "[{\"id\": 100, \"data\": [\"Gohan\", \"Goten\"]}]"},
 		{"execute select in a table without custom where clause", "/%s/public/test", "GET", http.StatusOK, ""},
 		{"execute select in a table case sentive", "/%s/public/Reply", "GET", http.StatusOK, "[{\"id\": 1, \"name\": \"prest tester\"}]"},
 		{"execute select in a table with count all fields *", "/%s/public/test?_count=*", "GET", http.StatusOK, ""},
@@ -145,13 +168,19 @@ func TestSelectFromTables(t *testing.T) {
 }
 
 func TestInsertInTables(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
+	// Rows are named uniquely so parallel tests never touch each other's data.
+	name := helpers.UniqueName(t, "crud_insert")
+	deleteRowsByNameOnCleanup(t, base+"/prest-test/public/test", name)
+	deleteRowsByNameOnCleanup(t, base+"/prest-test/public/testjson", name)
+
 	m := make(map[string]interface{})
-	m["name"] = "prest-test"
+	m["name"] = name
 
 	mJSON := make(map[string]interface{})
-	mJSON["name"] = "prest-test"
+	mJSON["name"] = name
 	mJSON["data"] = `{"term": "name", "subterm": ["names", "of", "subterms"], "obj": {"emp": "prestd"}}`
 
 	mARRAY := make(map[string]interface{})
@@ -180,13 +209,26 @@ func TestInsertInTables(t *testing.T) {
 }
 
 func TestBatchInsertInTables(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
+	// Rows are named uniquely so parallel tests never touch each other's data.
+	bName := helpers.UniqueName(t, "crud_batch_b")
+	aName := helpers.UniqueName(t, "crud_batch_a")
+	cName := helpers.UniqueName(t, "crud_batch_c")
+	dName := helpers.UniqueName(t, "crud_batch_d")
+	for _, n := range []string{bName, aName} {
+		deleteRowsByNameOnCleanup(t, base+"/prest-test/public/test", n)
+	}
+	for _, n := range []string{cName, dName} {
+		deleteRowsByNameOnCleanup(t, base+"/prest-test/public/testjson", n)
+	}
+
 	m := make([]map[string]interface{}, 0)
-	m = append(m, map[string]interface{}{"name": "bprest"}, map[string]interface{}{"name": "aprest"})
+	m = append(m, map[string]interface{}{"name": bName}, map[string]interface{}{"name": aName})
 
 	mJSON := make([]map[string]interface{}, 0)
-	mJSON = append(mJSON, map[string]interface{}{"name": "cprest", "data": `{"term": "name", "subterm": ["names", "of", "subterms"], "obj": {"emp": "prestd"}}`}, map[string]interface{}{"name": "dprest", "data": `{"term": "name", "subterms": ["names", "of", "subterms"], "obj": {"emp": "prestd"}}`})
+	mJSON = append(mJSON, map[string]interface{}{"name": cName, "data": `{"term": "name", "subterm": ["names", "of", "subterms"], "obj": {"emp": "prestd"}}`}, map[string]interface{}{"name": dName, "data": `{"term": "name", "subterms": ["names", "of", "subterms"], "obj": {"emp": "prestd"}}`})
 
 	mARRAY := make([]map[string]interface{}, 0)
 	mARRAY = append(mARRAY, map[string]interface{}{"data": []string{"1", "2"}}, map[string]interface{}{"data": []string{"1", "2", "3"}})
@@ -243,7 +285,17 @@ func TestBatchInsertInTables(t *testing.T) {
 }
 
 func TestDeleteFromTable(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
+
+	// The row this test deletes is its own: a unique name, never a seed value.
+	name := helpers.UniqueName(t, "crud_delete")
+	byName := "?name=" + url.QueryEscape("$eq."+name)
+	deleteRowsByNameOnCleanup(t, base+"/prest-test/public/test", name)
+
+	// Insert the row the delete cases target. Expected: 201.
+	testutils.DoRequest(t, base+"/prest-test/public/test", map[string]interface{}{"name": name},
+		http.MethodPost, http.StatusCreated, "DeleteSeed", name)
 
 	var testCases = []struct {
 		description string
@@ -254,10 +306,10 @@ func TestDeleteFromTable(t *testing.T) {
 		// GHSA-r867-ghgv-mrp9: a DELETE without a filter would wipe the table.
 		{"reject delete in a table without custom where clause", "/prest-test/public/test", nil, http.StatusBadRequest},
 		{"reject delete with only _returning and no filter", "/prest-test/public/test?_returning=*", nil, http.StatusBadRequest},
-		{"excute delete in a table with where clause", "/prest-test/public/test?name=$eq.test", nil, http.StatusOK},
+		{"excute delete in a table with where clause", "/prest-test/public/test" + byName, nil, http.StatusOK},
 		{"execute delete in a table with invalid database", "/0prest-test/public/test", nil, http.StatusBadRequest},
-		{"execute delete in a table with invalid schema", "/prest-test/0public/test?name=$eq.test", nil, http.StatusNotFound},
-		{"execute delete in a table with invalid table", "/prest-test/public/0test?name=$eq.test", nil, http.StatusNotFound},
+		{"execute delete in a table with invalid schema", "/prest-test/0public/test" + byName, nil, http.StatusNotFound},
+		{"execute delete in a table with invalid table", "/prest-test/public/0test" + byName, nil, http.StatusNotFound},
 		{"execute delete in a table with invalid where clause", "/prest-test/public/test?0name=$eq.nuveo", nil, http.StatusBadRequest},
 		{"execute delete in a invalid db", "/invalid/public/0test", nil, http.StatusBadRequest},
 	}
@@ -269,10 +321,22 @@ func TestDeleteFromTable(t *testing.T) {
 }
 
 func TestUpdateFromTable(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
+	// The row this test updates is its own: a unique name, never a seed value or
+	// a fixed id. The update body keeps the name, so the PUT and the PATCH of each
+	// case both match the same row.
+	name := helpers.UniqueName(t, "crud_update")
+	byName := "name=" + url.QueryEscape("$eq."+name)
+	deleteRowsByNameOnCleanup(t, base+"/prest-test/public/test", name)
+
+	// Insert the row the update cases target. Expected: 201.
+	testutils.DoRequest(t, base+"/prest-test/public/test", map[string]interface{}{"name": name},
+		http.MethodPost, http.StatusCreated, "UpdateSeed", name)
+
 	m := make(map[string]interface{})
-	m["name"] = "prest"
+	m["name"] = name
 
 	var testCases = []struct {
 		description string
@@ -282,14 +346,14 @@ func TestUpdateFromTable(t *testing.T) {
 	}{
 		// GHSA-r867-ghgv-mrp9: an UPDATE without a filter would rewrite every row.
 		{"reject update in a table without custom where clause", "/prest-test/public/test", m, http.StatusBadRequest},
-		{"execute update in a table with where clause", "/prest-test/public/test?name=$eq.test", m, http.StatusOK},
-		{"execute update in a table with where clause and returning all fields", "/prest-test/public/test?id=1&_returning=*", m, http.StatusOK},
-		{"execute update in a table with where clause and returning name field", "/prest-test/public/test?id=2&_returning=name", m, http.StatusOK},
+		{"execute update in a table with where clause", "/prest-test/public/test?" + byName, m, http.StatusOK},
+		{"execute update in a table with where clause and returning all fields", "/prest-test/public/test?" + byName + "&_returning=*", m, http.StatusOK},
+		{"execute update in a table with where clause and returning name field", "/prest-test/public/test?" + byName + "&_returning=name", m, http.StatusOK},
 		{"execute update in a table with invalid database", "/0prest-test/public/test", m, http.StatusBadRequest},
-		{"execute update in a table with invalid schema", "/prest-test/0public/test?name=$eq.test", m, http.StatusNotFound},
-		{"execute update in a table with invalid table", "/prest-test/public/0test?name=$eq.test", m, http.StatusNotFound},
+		{"execute update in a table with invalid schema", "/prest-test/0public/test?" + byName, m, http.StatusNotFound},
+		{"execute update in a table with invalid table", "/prest-test/public/0test?" + byName, m, http.StatusNotFound},
 		{"execute update in a table with invalid where clause", "/prest-test/public/test?0name=$eq.nuveo", m, http.StatusBadRequest},
-		{"execute update in a table with invalid body", "/prest-test/public/test?name=$eq.nuveo", nil, http.StatusBadRequest},
+		{"execute update in a table with invalid body", "/prest-test/public/test?" + byName, nil, http.StatusBadRequest},
 		{"execute update in a invalid db", "/invalid/public/test", m, http.StatusBadRequest},
 	}
 
@@ -305,9 +369,10 @@ func TestUpdateFromTable(t *testing.T) {
 // without a filter must return 400 and leave every row untouched, instead of
 // running a bare DELETE FROM / UPDATE against the whole table.
 func TestUnscopedWritesRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	table := base + "/prest-test/public/test"
-	name := fmt.Sprintf("unscoped-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "unscoped")
 	filter := "?name=" + url.QueryEscape("$eq."+name)
 
 	t.Cleanup(func() {
@@ -338,6 +403,7 @@ func TestUnscopedWritesRejected(t *testing.T) {
 }
 
 func TestShowTable(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {

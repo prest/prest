@@ -48,6 +48,7 @@ func keysOf(t *testing.T, rows []joinRow) map[string]bool {
 // the config granted read access to it. The auth server runs
 // testdata/prest.toml unmodified, i.e. with restrict = true.
 func TestJoinRestricted_ReturnsJoinedTableColumns(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -72,6 +73,7 @@ func TestJoinRestricted_ReturnsJoinedTableColumns(t *testing.T) {
 // at: the same join on the server that runs with restrict = false. Restricted
 // and unrestricted responses must agree on which joined columns come back.
 func TestJoinUnrestricted_ReturnsJoinedTableColumns(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var rows []joinRow
@@ -92,6 +94,7 @@ func TestJoinUnrestricted_ReturnsJoinedTableColumns(t *testing.T) {
 // without read permission cannot be joined at all, see
 // TestJoinRestricted_UnreadableTableRejected.
 func TestJoinRestricted_DoesNotLeakUnreadableJoinedColumn(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -144,6 +147,7 @@ func TestJoinRestricted_DoesNotLeakUnreadableJoinedColumn(t *testing.T) {
 // nothing the caller may read, the request has no permitted field left and
 // must fail rather than fall back to a broader select list.
 func TestJoinRestricted_SelectOnlyUnreadableColumnIsRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -161,6 +165,7 @@ func TestJoinRestricted_SelectOnlyUnreadableColumnIsRejected(t *testing.T) {
 // introduces: a join qualifies columns with their table, so a caller can name
 // either side explicitly and gets exactly those columns back.
 func TestJoinRestricted_SelectQualifiedColumns(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -182,6 +187,7 @@ func TestJoinRestricted_SelectQualifiedColumns(t *testing.T) {
 // clause has to reach both the FROM clause and the permitted-column list, so
 // every joined table contributes its columns.
 func TestJoinRestricted_RepeatedJoin(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -206,6 +212,7 @@ func TestJoinRestricted_RepeatedJoin(t *testing.T) {
 // with restrict = false: the second _join must reach the FROM clause there too,
 // which is what makes employee_secret's columns show up.
 func TestJoinUnrestricted_RepeatedJoin(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var rows []joinRow
@@ -228,6 +235,7 @@ func TestJoinUnrestricted_RepeatedJoin(t *testing.T) {
 // error ("pq: table name \"employee\" specified more than once (42712)");
 // it now fails on the join clause itself, on both servers.
 func TestJoin_DuplicateTableIsRejected(t *testing.T) {
+	t.Parallel()
 	duplicateJoin := "/prest-test/public/department" +
 		"?_join=inner:employee:department.emp_id:$eq:employee.id" +
 		"&_join=left:employee:department.d_id:$eq:employee.id"
@@ -251,6 +259,7 @@ func TestJoin_DuplicateTableIsRejected(t *testing.T) {
 // joined table under its bare name, so naming a schema does not make a second
 // join of the same table distinct.
 func TestJoin_DuplicateTableAcrossSchemasIsRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	testutils.DoRequest(
@@ -267,6 +276,7 @@ func TestJoin_DuplicateTableAcrossSchemasIsRejected(t *testing.T) {
 // unreadable column look like one of the queried table's, and "<table>.*" must
 // not expand a table the config pins to an explicit field list.
 func TestJoinRestricted_SelectCannotWidenPermittedColumns(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -333,6 +343,7 @@ func TestJoinRestricted_SelectCannotWidenPermittedColumns(t *testing.T) {
 // written schema.table.column skipped the joined table's rule whenever the
 // queried table allows "*". test5 allows "*"; employee_secret is write-only.
 func TestJoinRestricted_SchemaQualifiedColumn(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -386,6 +397,7 @@ func TestJoinRestricted_SchemaQualifiedColumn(t *testing.T) {
 // end to end. Every one of these is rejected before a statement is built, so
 // none of them can reach the database.
 func TestJoin_MalformedClauseIsRejected(t *testing.T) {
+	t.Parallel()
 	// wantErr pins *why* each clause is rejected, so a case cannot keep passing
 	// on an unrelated 400 if the parser changes underneath it.
 	var testCases = []struct {
@@ -445,6 +457,7 @@ func TestJoin_MalformedClauseIsRejected(t *testing.T) {
 // prefix that is not one has to be rejected rather than interpolated. These run
 // on the unrestricted server, where _select reaches the SQL builder verbatim.
 func TestJoin_QualifiedAsteriskSelectRejectsInvalidIdentifier(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	const employeeJoin = "?_join=inner:employee:department.emp_id:$eq:employee.id"
 
@@ -480,6 +493,7 @@ func TestJoin_QualifiedAsteriskSelectRejectsInvalidIdentifier(t *testing.T) {
 // and the two servers refuse it at different points -- worth pinning both,
 // because only one of them is pREST's own doing.
 func TestJoin_QualifiedAsteriskSelectCannotReachAnUnjoinedTable(t *testing.T) {
+	t.Parallel()
 	const employeeJoin = "?_join=inner:employee:department.emp_id:$eq:employee.id"
 	const catalogSelect = "&_select=" + "pg_catalog.pg_authid.*"
 
@@ -505,6 +519,7 @@ func TestJoin_QualifiedAsteriskSelectCannotReachAnUnjoinedTable(t *testing.T) {
 // TestJoin_RequiresAuth is the baseline for every restricted case above: the
 // join query string must not get a request past authentication.
 func TestJoin_RequiresAuth(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 
 	helpers.DoAuthRequest(
@@ -517,6 +532,7 @@ func TestJoin_RequiresAuth(t *testing.T) {
 // was caught up front the request reached the database and answered with the
 // driver's own error; it now fails on the join clause, on both servers.
 func TestJoin_SelfJoinIsRejected(t *testing.T) {
+	t.Parallel()
 	selfJoin := "/prest-test/public/department" +
 		"?_join=inner:department:department.emp_id:$eq:department.d_id"
 
@@ -566,6 +582,7 @@ func TestJoin_SelfJoinIsRejected(t *testing.T) {
 // database again, the body carries "pq: ... specified more than once (42712)"
 // and these assertions fail.
 func TestJoin_CollisionIsRefusedBeforeTheDatabase(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -626,6 +643,7 @@ func doRequestBody(t *testing.T, url string) string {
 // widen anything. employee_secret has no read permission, so querying it
 // directly is rejected by the access control middleware, join or not.
 func TestJoinRestricted_QueriedTableIsUnreadable(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -681,6 +699,7 @@ func doAuthBody(t *testing.T, url, token string, wantStatus int) string {
 // _count plus _groupby on a joined, unreadable column returned the SSNs.
 // Expected: 403, and no SSN in the body.
 func TestJoinRestricted_CountCannotReadUnreadableColumn(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -695,6 +714,7 @@ func TestJoinRestricted_CountCannotReadUnreadableColumn(t *testing.T) {
 // only in _select is dropped from the count projection, exactly as it is
 // dropped from a plain select. Expected: 200 with count and dept only.
 func TestJoinRestricted_CountDropsUnreadableSelect(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -709,6 +729,7 @@ func TestJoinRestricted_CountDropsUnreadableSelect(t *testing.T) {
 // TestJoinRestricted_CountWithPermittedColumnsWorks is the reporter's control:
 // counting by a readable column still works. Expected: 200, one row per dept.
 func TestJoinRestricted_CountWithPermittedColumnsWorks(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -722,6 +743,7 @@ func TestJoinRestricted_CountWithPermittedColumnsWorks(t *testing.T) {
 // column (filter, _or, _order, _count, HAVING, a _groupby function, a bare
 // name) must be readable, or it becomes a value oracle. Expected: 403 each.
 func TestJoinRestricted_ReferenceOraclesRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -759,6 +781,7 @@ func TestJoinRestricted_ReferenceOraclesRejected(t *testing.T) {
 // whether rows came back spelled the hidden value out. Expected: 403 naming the
 // column, whichever side, clause or operator it is used with.
 func TestJoinRestricted_OnClauseOracleRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -807,6 +830,7 @@ func TestJoinRestricted_OnClauseOracleRejected(t *testing.T) {
 // TestJoinRestricted_ReadableReferencesStillWork: filtering and ordering by
 // readable columns, bare or qualified, is unaffected. Expected: 200, one row.
 func TestJoinRestricted_ReadableReferencesStillWork(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -824,6 +848,7 @@ func TestJoinRestricted_ReadableReferencesStillWork(t *testing.T) {
 // without a join, on a table whose ACL lists only some columns
 // (test_list_only_id allows id, not name). Expected: 403.
 func TestRestricted_UnjoinedUnreadableColumnRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -835,6 +860,7 @@ func TestRestricted_UnjoinedUnreadableColumnRejected(t *testing.T) {
 // joining prest_users to read password hashes stays rejected (#1070).
 // Expected: not 200, and no hash in the body.
 func TestJoinRestricted_ReservedJoinStillRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -861,6 +887,7 @@ func TestJoinRestricted_ReservedJoinStillRejected(t *testing.T) {
 // oracle: an ON clause that is always true multiplies the readable rows by the
 // hidden table's. Expected: 403 naming the table, however the join is written.
 func TestJoinRestricted_UnreadableTableRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -904,6 +931,7 @@ func TestJoinRestricted_UnreadableTableRejected(t *testing.T) {
 // data, test_list_only_id hides name, test5 allows every column of its own.
 // Expected: 403 naming the hidden column, as for its plain spelling.
 func TestRestricted_HiddenColumnSpellingsRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -944,6 +972,7 @@ func TestRestricted_HiddenColumnSpellingsRejected(t *testing.T) {
 // TestRestricted_PermittedSpellingsStillWork: the same spellings over readable
 // columns keep working on the restricted server. Expected: 200.
 func TestRestricted_PermittedSpellingsStillWork(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -965,6 +994,7 @@ func TestRestricted_PermittedSpellingsStillWork(t *testing.T) {
 // name, so it is refused where the ACL restricts columns. Expected: 403 on the
 // restricted server, and the builder's own 400 where nothing is restricted.
 func TestFilter_UnparseableKey(t *testing.T) {
+	t.Parallel()
 	const path = "/prest-test/public/test_list_only_id?na-me=$eq.x"
 
 	// restrict = true: refused before any SQL is built.

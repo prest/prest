@@ -13,11 +13,16 @@ import (
 // listed element, whatever the array's element type. The parameter is untyped, so
 // Postgres resolves it to the column's own array type.
 func TestArrayContainsFilter(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
-	cleanupBatchDefaults(t, base, "a=contains-both", "a=contains-three")
+	// Tests of this package run in parallel and share batch_defaults, so every row
+	// carries a unique marker in "b" and every read filters on it: rows other tests
+	// insert (for example nums={1,2}) never match.
+	mine := helpers.UniqueName(t, "contains")
+	cleanupBatchDefaults(t, base, "b="+mine)
 
 	for name, nums := range map[string][]int{"contains-both": {1, 3}, "contains-three": {3}} {
-		body := map[string]any{"a": name, "nums": nums}
+		body := map[string]any{"a": name, "b": mine, "nums": nums}
 		testutils.DoRequest(t, base+batchDefaultsPath, body, http.MethodPost, http.StatusCreated, "ArrayContainsInsert")
 	}
 
@@ -35,7 +40,7 @@ func TestArrayContainsFilter(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.description, func(t *testing.T) {
 			var rows []map[string]any
-			testutils.DoRequestJSON(t, base+batchDefaultsPath+"?"+tc.query, nil, http.MethodGet, http.StatusOK, "ArrayContainsRead", &rows)
+			testutils.DoRequestJSON(t, base+batchDefaultsPath+"?"+tc.query+"&b="+mine, nil, http.MethodGet, http.StatusOK, "ArrayContainsRead", &rows)
 			got := []string(nil)
 			for _, row := range rows {
 				got = append(got, row["a"].(string))

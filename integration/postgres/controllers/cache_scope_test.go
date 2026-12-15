@@ -27,6 +27,7 @@ import (
 // (an anonymous request is rejected by AuthMiddleware before it ever reaches
 // AccessControl or the cache).
 func TestCache_DoesNotLeakAcrossIdentities(t *testing.T) {
+	t.Parallel()
 	base := helpers.CacheServerURL(t)
 	tokenA := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 	tokenB := helpers.LoginToken(t, base, "cache-scope-user-b@postgres.rest", "123456")

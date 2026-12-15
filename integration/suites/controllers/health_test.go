@@ -9,6 +9,7 @@ import (
 )
 
 func TestCheckDBHealth(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Probe the public health endpoint.

@@ -13,31 +13,40 @@ permissions:
   contents: read
 
 jobs:
-  unit:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 1.27
-          cache: ${{ github.event_name != 'pull_request' }}
-      - name: Run unit tests
-        run: make test-unit
-
   integration-postgres:
     runs-on: ubuntu-latest
-    needs: [unit]
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
+      # Go module and build caches for the compose stack's Go containers
+      # (prestd-build, db-init, tests). Every event restores; only pushes to
+      # main save, so pull requests (forks included) never write the cache.
+      - name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/go-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-integration-postgres-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-go-integration-postgres-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-go-integration-postgres-
+
       - name: Run Postgres integration tests via docker compose
+        env:
+          PREST_IT_GOMODCACHE: ${{ runner.temp }}/go-mod
+          PREST_IT_GOCACHE: ${{ runner.temp }}/go-build
         run: make test-integration-postgres
+
+      - name: Save Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/go-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-integration-postgres-${{ hashFiles('go.sum') }}-${{ github.sha }}

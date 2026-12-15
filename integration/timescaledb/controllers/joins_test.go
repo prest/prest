@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleSensorDataAccess(t *testing.T) {
+	t.Parallel()
 	// Verify read access to the sensor_data hypertable.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(
@@ -23,6 +24,7 @@ func TestTimescaleSensorDataAccess(t *testing.T) {
 }
 
 func TestTimescaleJoinWithDistinctDevices(t *testing.T) {
+	t.Parallel()
 	// Query hypertable filtering by multiple device IDs.
 	// Expected to return rows for the queried devices.
 	base := helpers.ServerURL(t)
@@ -38,6 +40,7 @@ func TestTimescaleJoinWithDistinctDevices(t *testing.T) {
 }
 
 func TestTimescaleOrderByAndLimit(t *testing.T) {
+	t.Parallel()
 	// Query with limit to test complex queries on hypertables.
 	// Expected to return limited results.
 	base := helpers.ServerURL(t)

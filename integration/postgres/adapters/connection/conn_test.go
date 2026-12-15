@@ -8,6 +8,7 @@ import (
 )
 
 func TestGet(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	t.Log("Open connection")
 	db, err := postgres.DB(cfg.Adapter)
@@ -23,6 +24,7 @@ func TestGet(t *testing.T) {
 }
 
 func TestMustGet(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	t.Log("Open connection")
 	db, err := postgres.DB(cfg.Adapter)

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
@@ -48,6 +47,7 @@ func requestSettingsHeaders(token string) map[string]string {
 // reads the method, path, a header and the verified claims of its own request
 // through current_setting. The Authorization header itself never reaches SQL.
 func TestRequestSettings_Script(t *testing.T) {
+	t.Parallel()
 	base := helpers.RequestSettingsServerURL(t)
 	token := helpers.LoginToken(t, base, requestSettingsUser, "123456")
 
@@ -65,6 +65,7 @@ func TestRequestSettings_Script(t *testing.T) {
 // Without pg.request_settings nothing is set: the same script on the default
 // service reads NULL for every setting.
 func TestRequestSettings_OffByDefault(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var rows []requestSettingsRow
@@ -76,6 +77,7 @@ func TestRequestSettings_OffByDefault(t *testing.T) {
 // A table route read runs in the request's settings too: the view sees the
 // GET that selects it.
 func TestRequestSettings_TableRead(t *testing.T) {
+	t.Parallel()
 	base := helpers.RequestSettingsServerURL(t)
 	token := helpers.LoginToken(t, base, requestSettingsUser, "123456")
 
@@ -93,10 +95,11 @@ func TestRequestSettings_TableRead(t *testing.T) {
 // Every write path of the table routes runs in the request's settings, so an
 // audit trigger records who wrote each row and how.
 func TestRequestSettings_TableWrites(t *testing.T) {
+	t.Parallel()
 	base := helpers.RequestSettingsServerURL(t)
 	token := helpers.LoginToken(t, base, requestSettingsUser, "123456")
 	headers := requestSettingsHeaders(token)
-	note := fmt.Sprintf("rs-%d", time.Now().UnixNano())
+	note := helpers.UniqueName(t, "rs")
 	byNote := func(n string) string { return "?note=" + url.QueryEscape("$eq."+n) }
 
 	// POST one row. Expected: 201, stamped by the trigger with the /auth user

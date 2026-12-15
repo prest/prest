@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuthDisable(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// POST /auth on the default server with auth disabled.
