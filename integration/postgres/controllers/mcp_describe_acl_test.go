@@ -14,6 +14,7 @@ import (
 // leaked schema metadata even for tables the user has no read access to, and
 // never filtered columns down to what FieldsPermissions actually grants.
 func TestMCPDescribeTable_EnforcesPermissions(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 

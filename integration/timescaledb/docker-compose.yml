@@ -1,4 +1,5 @@
 x-prest-env: &prest-env
+  GOFLAGS: -modcacherw
   PREST_MIGRATIONS: /workspace/testdata/migrations
   PREST_QUERIES_LOCATION: /workspace/testdata/queries
   PREST_PG_HOST: timescaledb
@@ -11,11 +12,34 @@ x-prest-env: &prest-env
   GOTOOLCHAIN: auto
   GOPROXY: https://proxy.golang.org,direct
 
+# Containers that run Go (prestd-build, db-init, tests) share the module and
+# build caches. Locally they are external volumes the Makefile creates, so they
+# survive `down -v`; CI points PREST_IT_GOMODCACHE/PREST_IT_GOCACHE at host
+# directories that actions/cache restores and saves.
+x-go-volumes: &go-volumes
+  - ../..:/workspace
+  - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+  - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+
+# golang image plus psql (integration/toolbox.Dockerfile), so db-init and tests
+# install nothing at start.
+x-toolbox-service: &toolbox-service
+  image: prest-it-toolbox:local
+  build:
+    context: ..
+    dockerfile: toolbox.Dockerfile
+  working_dir: /workspace
+  volumes: *go-volumes
+
+# Every prestd service runs the binary prestd-build compiled once for the stack.
+# exec: SIGTERM reaches prestd directly, so teardown is fast.
 x-prestd-service: &prestd-service
   image: golang:1.27-bookworm
   working_dir: /workspace
   volumes:
     - ../..:/workspace
+    - prestd-bin:/prestd-bin:ro
+  command: ["bash", "-c", "exec /prestd-bin/prestd"]
 
 services:
   timescaledb:
@@ -24,23 +48,52 @@ services:
       - POSTGRES_DB=postgres
       - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD=postgres
+    # Throwaway database on tmpfs: durability off, room for parallel test traffic.
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
-      interval: 5s
+      # -h 127.0.0.1: the image's init-phase server listens only on the socket,
+      # so a socket check could pass before the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 2s
       timeout: 5s
-      retries: 20
+      retries: 30
+      start_period: 30s
+      start_interval: 1s
     tmpfs:
       - /var/lib/postgresql
 
+  # One-shot: compiles prestd and the test plugins once, while the DB boots.
+  prestd-build:
+    image: golang:1.27-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - prestd-bin:/prestd-bin
+    environment:
+      <<: *prest-env
+      PRESTD_OUT: /prestd-bin
+      PRESTD_PLUGINS: "1"
+    command: ["bash", "./integration/build-prestd.sh"]
+    restart: "no"
+
   db-init:
-    <<: *prestd-service
+    <<: *toolbox-service
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - prestd-bin:/prestd-bin:ro
     depends_on:
       timescaledb:
         condition: service_healthy
+      prestd-build:
+        condition: service_completed_successfully
     environment:
       <<: *prest-env
-    command: >-
-      bash -lc "apt-get update && apt-get install -y --no-install-recommends postgresql-client git ca-certificates && bash -x ./integration/timescaledb/db-init.sh"
+      PRESTD_BIN: /prestd-bin/prestd
+    command: ["bash", "-x", "./integration/timescaledb/db-init.sh"]
     restart: "no"
 
   prestd:
@@ -58,14 +111,13 @@ services:
       PREST_CACHE_ENABLED: "false"
       PREST_ACCESS_RESTRICT: "false"
       PREST_HTTP_PORT: "3000"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/_health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 30
-      start_period: 90s
+      retries: 60
+      start_period: 30s
+      start_interval: 1s
 
   prestd-queries:
     <<: *prestd-service
@@ -83,17 +135,16 @@ services:
       PREST_AUTH_ENABLED: "true"
       PREST_JWT_KEY: integration-test-secret-key-32b!!
       PREST_HTTP_PORT: "3003"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3003/_health || exit 1"]
       interval: 5s
       timeout: 5s
-      retries: 40
-      start_period: 90s
+      retries: 60
+      start_period: 30s
+      start_interval: 1s
 
   tests:
-    <<: *prestd-service
+    <<: *toolbox-service
     depends_on:
       prestd:
         condition: service_healthy
@@ -104,5 +155,11 @@ services:
       PREST_CONF: /workspace/testdata/prest.toml
       PREST_TEST_URL: http://prestd:3000
       PREST_QUERIES_TEST_URL: http://prestd-queries:3003
-    command: >-
-      bash -lc "apt-get update && apt-get install -y --no-install-recommends postgresql-client git ca-certificates && bash -x ./testdata/runtest.sh ./integration/timescaledb/..."
+    command: ["bash", "-x", "./testdata/runtest.sh", "./integration/timescaledb/..."]
+
+volumes:
+  prestd-bin:
+  prest-it-gomodcache:
+    external: true
+  prest-it-gocache:
+    external: true

@@ -13,8 +13,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// deleteScriptRows removes, when a test ends, the test7 rows it wrote under a
+// unique name through the given delete script (delete_all interpolates and so
+// screens the value; delete_bound binds it, for names the screen refuses). It
+// only ever targets the caller's own unique name, and fails the test when the
+// cleanup request does not succeed.
+func deleteScriptRows(t *testing.T, base, script, name string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodDelete,
+		base+"/_QUERIES/fulltable/"+script+"?field1="+url.QueryEscape(name), nil)
+	if err != nil {
+		t.Errorf("cleanup of test7 rows %q: %v", name, err)
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Errorf("cleanup of test7 rows %q: %v", name, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Errorf("cleanup of test7 rows %q via %s: status %d: %s", name, script, resp.StatusCode, body)
+	}
+}
+
 func TestExecuteScriptQuery(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
+	// The written row is this test's own (unique name); seed rows of test7 are never changed.
+	written := helpers.UniqueName(t, "script_query")
+	t.Cleanup(func() { deleteScriptRows(t, base, "delete_all", written) })
 
 	var testCases = []struct {
 		description string
@@ -23,7 +52,7 @@ func TestExecuteScriptQuery(t *testing.T) {
 		status      int
 	}{
 		{"GET get_all script returns OK", "/_QUERIES/fulltable/get_all?field1=gopher", "GET", http.StatusOK},
-		{"POST write_all script returns OK", "/_QUERIES/fulltable/write_all?field1=gopherzin&field2=pereira", "POST", http.StatusOK},
+		{"POST write_all script returns OK", "/_QUERIES/fulltable/write_all?field1=" + written + "&field2=" + written + "_s", "POST", http.StatusOK},
 	}
 
 	for _, tc := range testCases {
@@ -33,7 +62,21 @@ func TestExecuteScriptQuery(t *testing.T) {
 }
 
 func TestExecuteFromScripts(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
+
+	// Every value the write scripts use is unique to this test, so the rows it
+	// inserts, updates and deletes in test7 are its own and no seed row is touched.
+	// a and b stand for the old gopherzin and pereira, c and d for trump and temer.
+	a := helpers.UniqueName(t, "script_a")
+	b := helpers.UniqueName(t, "script_b")
+	c := helpers.UniqueName(t, "script_c")
+	d := helpers.UniqueName(t, "script_d")
+	t.Cleanup(func() {
+		for _, name := range []string{a, c, d} {
+			deleteScriptRows(t, base, "delete_all", name)
+		}
+	})
 
 	var testCases = []struct {
 		description string
@@ -44,10 +87,10 @@ func TestExecuteFromScripts(t *testing.T) {
 		{"GET funcs script returns OK", "/_QUERIES/fulltable/funcs", "GET", http.StatusOK},
 		{"GET get_all script returns OK", "/_QUERIES/fulltable/get_all?field1=gopher", "GET", http.StatusOK},
 		{"GET get_header script returns OK", "/_QUERIES/fulltable/get_header", "GET", http.StatusOK},
-		{"POST write_all script returns OK", "/_QUERIES/fulltable/write_all?field1=gopherzin&field2=pereira", "POST", http.StatusOK},
-		{"PUT put_all script returns OK", "/_QUERIES/fulltable/put_all?field1=trump&field2=pereira", "PUT", http.StatusOK},
-		{"PATCH patch_all script returns OK", "/_QUERIES/fulltable/patch_all?field1=temer&field2=trump", "PATCH", http.StatusOK},
-		{"DELETE delete_all script returns OK", "/_QUERIES/fulltable/delete_all?field1=trump", "DELETE", http.StatusOK},
+		{"POST write_all script returns OK", "/_QUERIES/fulltable/write_all?field1=" + a + "&field2=" + b, "POST", http.StatusOK},
+		{"PUT put_all script returns OK", "/_QUERIES/fulltable/put_all?field1=" + c + "&field2=" + b, "PUT", http.StatusOK},
+		{"PATCH patch_all script returns OK", "/_QUERIES/fulltable/patch_all?field1=" + d + "&field2=" + c, "PATCH", http.StatusOK},
+		{"DELETE delete_all script returns OK", "/_QUERIES/fulltable/delete_all?field1=" + c, "DELETE", http.StatusOK},
 		{"DELETE nonexistent folder returns BadRequest", "/_QUERIES/fullnon/delete_all?field1=trump", "DELETE", http.StatusBadRequest},
 		{"DELETE nonexistent script returns BadRequest", "/_QUERIES/fulltable/some_com_all?field1=trump", "DELETE", http.StatusBadRequest},
 		{"POST invalid SQL script returns BadRequest", "/_QUERIES/fulltable/create_table?field1=test7", "POST", http.StatusBadRequest},
@@ -69,6 +112,7 @@ func TestExecuteFromScripts(t *testing.T) {
 // sanitizeScriptParam gate as query parameters, so the payload is neutralized
 // to an empty string instead of breaking out of the SQL literal.
 func TestExecuteFromScripts_RejectsHeaderInjection(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	headers := map[string]string{
@@ -86,6 +130,7 @@ func TestExecuteFromScripts_RejectsHeaderInjection(t *testing.T) {
 // segment must never resolve to a file outside that directory — the request is
 // rejected, not served.
 func TestExecuteFromScripts_RejectsPathTraversal(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -129,6 +174,7 @@ func TestExecuteFromScripts_RejectsPathTraversal(t *testing.T) {
 // allow-list untouched. extractHeaders now blanks credential headers, so the
 // template renders an empty literal and the token never reaches the SQL string.
 func TestExecuteFromScripts_DropsCredentialHeaders(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	token := "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJnb3BoZXIifQ.c2ln"
@@ -151,6 +197,7 @@ func TestExecuteFromScripts_DropsCredentialHeaders(t *testing.T) {
 // A keyword/comment/cast screen now blanks those payloads, so the query never
 // composes and the request fails instead of dumping the catalog.
 func TestExecuteFromScripts_RejectsUnquotedContextInjection(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -202,6 +249,7 @@ func TestExecuteFromScripts_RejectsUnquotedContextInjection(t *testing.T) {
 // A single-token value cannot compose SQL (space is the only separator the
 // character allow-list permits), so it now passes through untouched.
 func TestExecuteFromScripts_PreservesSingleTokenValues(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// get_all.read.sql is `SELECT * FROM test7 WHERE name = '{{.field1}}'`. The
@@ -225,6 +273,7 @@ func TestExecuteFromScripts_PreservesSingleTokenValues(t *testing.T) {
 // must fail the request rather than be blanked into a query that returns the
 // wrong rows under HTTP 200.
 func TestExecuteFromScripts_RejectsInterpolatedRejectedValue(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	testutils.DoRequest(t,
@@ -237,6 +286,7 @@ func TestExecuteFromScripts_RejectsInterpolatedRejectedValue(t *testing.T) {
 // a bound value is sent out of band and cannot compose SQL. This is the migration
 // path for full-text search and any other free-form input.
 func TestExecuteFromScripts_BoundValueSkipsScreen(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// get_bound.read.sql is `SELECT * FROM test7 WHERE name = {{sqlVal "field1"}}`.
@@ -261,6 +311,7 @@ func TestExecuteFromScripts_BoundValueSkipsScreen(t *testing.T) {
 // but are only blanked and logged — never a request failure — since every inbound
 // header is screened, not just the ones a template reads.
 func TestExecuteFromScripts_TolerantOfBrowserHeaders(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	headers := map[string]string{
@@ -281,6 +332,7 @@ func TestExecuteFromScripts_TolerantOfBrowserHeaders(t *testing.T) {
 // the path. It also skipped validatePathSegments entirely, so an unsafe
 // queriesLocation/script segment used to reach ResolveScript unchecked.
 func TestExecuteFromScripts_RejectsUnregisteredDatabase(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -310,6 +362,7 @@ func TestExecuteFromScripts_RejectsUnregisteredDatabase(t *testing.T) {
 // request for a database name with a space used to become the server's current
 // database, and every later script failed with `missing "=" after "ports,"`.
 func TestExecuteFromScripts_SurvivesMalformedDatabaseName(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	const script = "/_QUERIES/fulltable/get_all?field1=gopher"
 
@@ -335,6 +388,7 @@ func TestExecuteFromScripts_SurvivesMalformedDatabaseName(t *testing.T) {
 }
 
 func TestRenderWithXML(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -407,6 +461,7 @@ var injectionPayloads = []string{
 // template failed to render, or a 200 whose body simply lacks the payload — but
 // the value must never appear in the response.
 func TestExecuteFromScripts_RawMapsUnreachableFromTemplate(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var fixtures = []struct {
@@ -440,6 +495,7 @@ func TestExecuteFromScripts_RawMapsUnreachableFromTemplate(t *testing.T) {
 // the query string. Binding the wrong value to the wrong column would silently
 // return another record's rows.
 func TestExecuteFromScripts_BoundPlaceholderOrdering(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// get_bound_two.read.sql: WHERE name = {{sqlVal "field1"}} AND surname = {{sqlVal "field2"}}
@@ -459,6 +515,7 @@ func TestExecuteFromScripts_BoundPlaceholderOrdering(t *testing.T) {
 // all. It is the supported replacement for inFormat: values are bound as
 // ($1,$2,...) rather than joined into quoted SQL text.
 func TestExecuteFromScripts_BoundListValues(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Repeated parameter: both values are bound, so the seeded row matches through
@@ -486,6 +543,7 @@ func TestExecuteFromScripts_BoundListValues(t *testing.T) {
 // matters: blanking Authorization is about secrecy rather than SQL composition,
 // so binding must not become a way to read the caller's token back out.
 func TestExecuteFromScripts_BoundHeaderValues(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	token := "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJnb3BoZXIifQ.c2ln"
 
@@ -507,6 +565,7 @@ func TestExecuteFromScripts_BoundHeaderValues(t *testing.T) {
 // no coverage. An identifier cannot be bound as a parameter, so ident validates it
 // against a strict charset and double-quotes it instead.
 func TestExecuteFromScripts_IdentQuotesIdentifiers(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// A valid table name resolves and the query runs.
@@ -548,6 +607,7 @@ func TestExecuteFromScripts_IdentQuotesIdentifiers(t *testing.T) {
 // permits. These are ordinary data — emails, dates, paths — and a regression that
 // blanked them would resurface issue #1030 in a different shape.
 func TestExecuteFromScripts_ScreenedCharsetSurvives(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var values = []struct {
@@ -576,6 +636,7 @@ func TestExecuteFromScripts_ScreenedCharsetSurvives(t *testing.T) {
 // and must never echo the value back, which is attacker-controlled and may carry a
 // credential (CodeQL go/clear-text-logging).
 func TestExecuteFromScripts_RejectionNamesParameterOnly(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	status, body := scriptBody(t,
@@ -603,6 +664,7 @@ func TestExecuteFromScripts_RejectionNamesParameterOnly(t *testing.T) {
 //     to the screened value and bound "" for any header the charset screen
 //     rejects: wrong rows under HTTP 200, the failure class of issue #1030.
 func TestExecuteFromScripts_ReservedKeysNotCallerControlled(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Inline header interpolation keeps working while the caller tries to clobber
@@ -630,13 +692,17 @@ func TestExecuteFromScripts_ReservedKeysNotCallerControlled(t *testing.T) {
 // be refused if interpolated (they carry a keyword and a space), which is exactly
 // what makes them worth writing with.
 //
-// test7 is shared mutable state across this suite, so these rows use a marker no
-// other test touches and are deleted at the end.
+// test7 is shared with other tests and packages, so the row is named with a
+// unique suffix, touched by nothing else, and deleted at the end.
 func TestExecuteFromScripts_BoundWriteVerbs(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
+	// The name carries a unique suffix so this row is the test's own; the
+	// keyword "do" plus spaces is kept, since it is what the screen would refuse.
+	name := "bound do write " + helpers.UniqueName(t, "bound")
+	t.Cleanup(func() { deleteScriptRows(t, base, "delete_bound", name) })
 	const (
-		name    = "bound do write" // rejected inline: keyword "do" plus spaces
 		surname = "sobrenome do teste"
 		updated = "atualizado do teste"
 	)
@@ -681,6 +747,7 @@ func TestExecuteFromScripts_BoundWriteVerbs(t *testing.T) {
 // itself), and the two list helpers diverge deliberately: inFormat interpolates
 // and therefore fails, while sqlList binds and therefore succeeds.
 func TestExecuteFromScripts_MultiValueParameterMatrix(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// All elements survive the screen: inFormat joins them into a quoted IN list.
@@ -715,6 +782,7 @@ func TestExecuteFromScripts_MultiValueParameterMatrix(t *testing.T) {
 // double-encoded payload is refused one level earlier. That is load-bearing and
 // undocumented, so it is pinned here.
 func TestExecuteFromScripts_UnEscapeCannotReintroduceQuotes(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Plain value: unEscape is a no-op on a screened value (no percent-escape can
@@ -746,6 +814,7 @@ func TestExecuteFromScripts_UnEscapeCannotReintroduceQuotes(t *testing.T) {
 // A caller sending ?page=abc turns a paginated endpoint into a full-table read.
 // Pinned so the behavior cannot change silently; worth revisiting separately.
 func TestExecuteFromScripts_LimitOffsetSwallowsBadPagination(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Valid pagination: the clause renders and the query succeeds.
@@ -768,6 +837,7 @@ func TestExecuteFromScripts_LimitOffsetSwallowsBadPagination(t *testing.T) {
 // not quietly fall back to the default — the request fails, which is the right
 // outcome (falling back would answer with rows the caller did not ask for).
 func TestExecuteFromScripts_DefaultOrValueWithRejectedParam(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// No parameter at all: the default applies and the seeded row comes back.
@@ -795,6 +865,7 @@ func TestExecuteFromScripts_DefaultOrValueWithRejectedParam(t *testing.T) {
 // case that still produces "no rows" without an error, and it must not be confused
 // with the blanking bug issue #1030 was about.
 func TestExecuteFromScripts_EmptyParameterIsNotRejected(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	testutils.DoRequest(t,

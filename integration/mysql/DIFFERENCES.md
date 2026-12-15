@@ -2,6 +2,8 @@
 
 MySQL is a **new SQL dialect**, not a wire-compatible Postgres variant. pREST selects it with an explicit `engine = "mysql"` setting (root config or a `[[databases]]` entry). Empty `engine` stays Postgres, including Timescale detection. One exception: a `[[databases]]` entry whose `url` starts with `mysql://` and has no `engine` is treated as MySQL. Other connection strings are not probed.
 
+The MySQL CI job runs the integration tests with `-count=1 -p 4 -parallel 8` and without `-race`, by decision.
+
 ## Supported servers
 
 Floor is **MySQL 8.0**. The upsert row alias (`INSERT ... VALUES (...) AS new ON DUPLICATE KEY UPDATE ... new.col`) needs **8.0.19 or newer**. `VALUES(col)` is not used: it has been deprecated since 8.0.20 and is still only deprecated, not removed, in the 26.7 manual. The published `mysql:8.0` tag (last pushed 2026-05-05) resolves to 8.0.46, which is past 8.0.19. There is no `CREATE INDEX IF NOT EXISTS` (absent on 8.0); a duplicate index is error 1061 and is ignored. Pagination is `LIMIT n OFFSET m` with the offset computed in Go.

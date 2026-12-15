@@ -29,6 +29,7 @@ type columnsResponse struct {
 // same values as the default renderer, with the column names sent once in
 // "metadata" instead of in every row object.
 func TestRowsAndColumnsRenderers(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	const path = "/prest-test/public/test_group_by_table?_select=id,name,age&_order=id"
 
@@ -65,6 +66,7 @@ func TestRowsAndColumnsRenderers(t *testing.T) {
 // TestRowsRendererResponseShapes: the rows renderer handles every shape a read
 // can return, and leaves error responses as they are.
 func TestRowsRendererResponseShapes(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// An aggregate is a single row with a single column.
@@ -110,6 +112,7 @@ func msgpackAsJSON(t *testing.T, body string) string {
 // TestMsgpackRenderer: _renderer=msgpack returns the same data as the default
 // renderer, encoded as MessagePack, for every kind of response a read returns.
 func TestMsgpackRenderer(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	for _, tc := range []struct {
@@ -119,7 +122,7 @@ func TestMsgpackRenderer(t *testing.T) {
 	}{
 		{"rows of a table", "test_group_by_table?_select=id,name,age&_order=id", http.StatusOK},
 		{"nested jsonb values", "test_jsonb_bug?_order=id", http.StatusOK},
-		{"array values", "testarray?_select=id,data", http.StatusOK},
+		{"array values (row 100 only: parallel inserts add rows with other ids)", "testarray?id=100&_select=id,data", http.StatusOK},
 		{"fractional numbers", "test_group_by_table?_select=age,avg:salary&_groupby=age&_order=age", http.StatusOK},
 		{"an aggregate is a single row", "test_group_by_table?_count=*", http.StatusOK},
 		{"an empty table is an empty array", "test_empty_table?_select=id", http.StatusOK},
@@ -145,6 +148,7 @@ func TestMsgpackRenderer(t *testing.T) {
 // TestCSVRenderer: _renderer=csv returns the same rows as the default renderer
 // as CSV, with a header record of column names, as text/csv.
 func TestCSVRenderer(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	const path = "/prest-test/public/test_group_by_table?_select=id,name,age&_order=id"
 
@@ -172,6 +176,7 @@ func TestCSVRenderer(t *testing.T) {
 // TestCSVRendererResponseShapes: the csv renderer handles an aggregate, an
 // empty table and nested jsonb, and leaves error responses as JSON.
 func TestCSVRendererResponseShapes(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// An aggregate is a single row with a single column.

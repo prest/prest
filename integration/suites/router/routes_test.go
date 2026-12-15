@@ -9,6 +9,7 @@ import (
 )
 
 func TestRoutes(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Smoke-check that the default router serves health.
@@ -19,6 +20,7 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestMCPRoute(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Discover MCP over GET on /_mcp.
@@ -41,6 +43,7 @@ func TestMCPRoute(t *testing.T) {
 }
 
 func TestDefaultRouters(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {

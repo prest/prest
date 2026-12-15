@@ -9,6 +9,7 @@ import (
 )
 
 func TestAuthRouterActive(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 
 	// GET /auth when auth is enabled should reject wrong method.
@@ -31,6 +32,7 @@ func TestAuthRouterActive(t *testing.T) {
 }
 
 func TestQueriesRegistryRoutes(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 
@@ -42,6 +44,7 @@ func TestQueriesRegistryRoutes(t *testing.T) {
 }
 
 func TestMultiClusterRoutes(t *testing.T) {
+	t.Parallel()
 	base := helpers.MultiClusterServerURL(t)
 
 	// Read a table on the primary registered database.

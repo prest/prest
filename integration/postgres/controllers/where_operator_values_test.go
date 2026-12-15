@@ -16,6 +16,7 @@ const whereOperatorValuesPath = "/prest-test/public/where_operator_values"
 // sequence inside a filter value reaches the database unchanged. When it was
 // stripped, "a$bc.d" matched the row "ad", on writes as well as on reads.
 func TestWhereOperatorInsideValue(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	filter := func(value string) string {
 		return base + whereOperatorValuesPath + "?name=" + url.QueryEscape(value)

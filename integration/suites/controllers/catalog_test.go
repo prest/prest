@@ -11,6 +11,7 @@ import (
 )
 
 func TestGetDatabases(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -39,6 +40,7 @@ func TestGetDatabases(t *testing.T) {
 }
 
 func TestGetDatabasesListsOnlyServed(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// /databases must list only the served databases, not every database on the host.
@@ -55,6 +57,7 @@ func TestGetDatabasesListsOnlyServed(t *testing.T) {
 }
 
 func TestGetSchemas(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {
@@ -82,6 +85,7 @@ func TestGetSchemas(t *testing.T) {
 }
 
 func TestVersionDependentGetSchemas(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {

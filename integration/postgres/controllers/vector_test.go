@@ -34,6 +34,7 @@ func names(rows []map[string]interface{}) []string {
 // TestVectorKNNOrdering verifies the _korder pgvector nearest-neighbor ordering.
 // Seed distances from [1,0,0] (L2): alpha=0, delta≈0.14, beta≈1.41, gamma≈1.41.
 func TestVectorKNNOrdering(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// L2 nearest-first: alpha (exact match) then delta must lead the result set.
@@ -53,6 +54,7 @@ func TestVectorKNNOrdering(t *testing.T) {
 // TestVectorKNNCombinedWithOrder verifies _korder composes with a normal _order
 // term in a single ORDER BY without breaking either clause.
 func TestVectorKNNCombinedWithOrder(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// KNN leads the sort; _order=-name only breaks the beta/gamma distance tie.
@@ -68,6 +70,7 @@ func TestVectorKNNCombinedWithOrder(t *testing.T) {
 
 // TestVectorThresholdFilter verifies the :vecdist distance-threshold WHERE filter.
 func TestVectorThresholdFilter(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Only alpha (0) and delta (≈0.14) are within L2 distance 0.5 of [1,0,0].
@@ -94,6 +97,7 @@ func TestVectorThresholdFilter(t *testing.T) {
 // 400 (never 200, never 500), and the vector_items table must remain intact
 // afterwards — proving no injected DDL/DML ever executed.
 func TestVectorSecurity_RejectsInjection(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	table := fmt.Sprintf("%s/prest-test/public/vector_items", base)
 
@@ -159,6 +163,7 @@ func TestVectorSecurity_RejectsInjection(t *testing.T) {
 // TestVectorDimensionMismatch verifies a well-formed but wrong-dimension vector
 // fails safely at the database (400) rather than crashing or corrupting state.
 func TestVectorDimensionMismatch(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Column is vector(3); a 2-dim query vector must be rejected by Postgres.

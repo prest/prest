@@ -13,6 +13,7 @@ import (
 // Credentials and a database name holding a space, a quote and a backslash
 // connect as configured. Unquoted in the connection string, they failed with
 // `missing "=" after "ports," in connection info string` (#350).
+// serial: creates and drops a cluster-wide role and database, used only by this test
 func TestConnect_ValuesThatNeedQuoting(t *testing.T) {
 	const (
 		role     = "dead ports, role"

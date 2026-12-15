@@ -19,6 +19,7 @@ import (
 // names (case-insensitive, any schema) in every configuration, so
 // AccessControl answers 401 before any SQL runs.
 func TestSystemTables_DeniedThroughGenericRoutes(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	body := map[string]string{"name": "ghsa-2x9q"}
 	copyHeader := map[string]string{"Prest-Batch-Method": "copy"}
@@ -67,6 +68,7 @@ func TestSystemTables_DeniedThroughGenericRoutes(t *testing.T) {
 // through ?_join=. FieldsPermissions now rejects the join target and the
 // Select handler answers 400.
 func TestSystemTables_DeniedAsJoinTarget(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	var testCases = []struct {

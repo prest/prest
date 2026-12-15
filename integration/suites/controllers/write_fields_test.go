@@ -3,13 +3,11 @@ package controllers_test
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
@@ -46,11 +44,12 @@ func writeFieldsNameFilter(name string) string {
 // a body key outside [[access.tables]] fields must be rejected with 400 and
 // nothing may be written, not even the allowed columns of the same body.
 func TestWriteFieldAllowlist_RejectsUnwritableColumns(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 	table := base + "/prest-test/public/write_fields_restricted"
 	batch := base + "/batch/prest-test/public/write_fields_restricted"
-	n := fmt.Sprintf("wf-%d", time.Now().UnixNano())
+	n := helpers.UniqueName(t, "wf")
 	auth := map[string]string{"Authorization": "Bearer " + token}
 
 	t.Cleanup(func() {
@@ -126,12 +125,13 @@ func TestWriteFieldAllowlist_RejectsUnwritableColumns(t *testing.T) {
 // TestWriteFieldAllowlist_ResponsesEchoOnlyReadableColumns: write responses
 // must drop columns the caller may not read, keeping the usual JSON shape.
 func TestWriteFieldAllowlist_ResponsesEchoOnlyReadableColumns(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 	table := base + "/prest-test/public/write_fields_restricted"
 	batch := base + "/batch/prest-test/public/write_fields_restricted"
 	only := base + "/prest-test/public/write_only_restricted"
-	n := fmt.Sprintf("wf-%d", time.Now().UnixNano())
+	n := helpers.UniqueName(t, "wf")
 	w := n + "-wo"
 
 	t.Cleanup(func() {
@@ -210,11 +210,12 @@ func TestWriteFieldAllowlist_ResponsesEchoOnlyReadableColumns(t *testing.T) {
 // write nothing. rows_affected would otherwise reveal whether the hidden value
 // matched (GHSA-85q4-xhmq-ghr6).
 func TestWriteFilterACL_RejectsUnreadableReferences(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 	schema := base + "/prest-test/public/"
 	table := schema + "write_fields_restricted"
-	n := fmt.Sprintf("wfacl-%d", time.Now().UnixNano())
+	n := helpers.UniqueName(t, "wfacl")
 	byName := writeFieldsNameFilter(n)
 
 	t.Cleanup(func() {
@@ -275,12 +276,13 @@ func TestWriteFilterACL_RejectsUnreadableReferences(t *testing.T) {
 // writes that name only permitted columns, and tables without a field list,
 // as they were.
 func TestWriteFilterACL_PermittedFiltersStillWrite(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 	schema := base + "/prest-test/public/"
 	table := schema + "write_fields_restricted"
 	only := schema + "write_only_restricted"
-	n := fmt.Sprintf("wfacl-ok-%d", time.Now().UnixNano())
+	n := helpers.UniqueName(t, "wfacl_ok")
 	byName := writeFieldsNameFilter(n)
 
 	t.Cleanup(func() {

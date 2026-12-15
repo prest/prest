@@ -29,6 +29,7 @@ func getSessionTimezone(t *testing.T, base string) (string, string) {
 // Server started with PREST_PG_TIMEZONE=America/Sao_Paulo: the session zone
 // and the rendered timestamptz offset both follow it.
 func TestSessionTimezone_ConfiguredZone(t *testing.T) {
+	t.Parallel()
 	tz, ts := getSessionTimezone(t, helpers.TimezoneServerURL(t))
 	require.Equal(t, "America/Sao_Paulo", tz)
 	require.Equal(t, "2024-01-01T09:00:00-03:00", ts)
@@ -36,6 +37,7 @@ func TestSessionTimezone_ConfiguredZone(t *testing.T) {
 
 // Server without PREST_PG_TIMEZONE keeps the server default: not Sao Paulo, no -03:00 offset.
 func TestSessionTimezone_DefaultUnchanged(t *testing.T) {
+	t.Parallel()
 	tz, ts := getSessionTimezone(t, helpers.ServerURL(t))
 	require.NotEqual(t, "America/Sao_Paulo", tz)
 	require.False(t, strings.HasSuffix(ts, "-03:00"), ts)

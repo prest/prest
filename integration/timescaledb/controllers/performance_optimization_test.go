@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleIndexOptimization(t *testing.T) {
+	t.Parallel()
 	// Query hypertable with time-based filtering.
 	// Expected: pREST generates optimized queries that leverage TimescaleDB's
 	// time-partitioning. Filtering by time uses chunk-exclusion internally.
@@ -26,6 +27,7 @@ func TestTimescaleIndexOptimization(t *testing.T) {
 }
 
 func TestTimescaleCompressionQuery(t *testing.T) {
+	t.Parallel()
 	// Query hypertable with compression enabled.
 	// Expected: Compressed chunks are transparently queried with no performance penalty.
 	// pREST does not need compression-specific logic; TimescaleDB handles decompression.
@@ -42,6 +44,7 @@ func TestTimescaleCompressionQuery(t *testing.T) {
 }
 
 func TestTimescaleLimitPagination(t *testing.T) {
+	t.Parallel()
 	// Query with pagination to avoid scanning entire hypertable.
 	// Expected: pREST's _page and _page_size parameters optimize large dataset queries.
 	// Page size defaults to 10; users can control pagination for memory efficiency.

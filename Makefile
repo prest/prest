@@ -1,7 +1,7 @@
 DOCKER_COMPOSE?=docker-compose -f docker-compose.yml
 UNIT_PKGS = $(shell go list ./... | grep -v '/integration')
 
-.PHONY: build build_test_image test test-unit test-integration test-integration-postgres test-integration-timescaledb test-integration-mysql test-integration-log test-integration-postgres-log test-integration-timescaledb-log ci signoz-up signoz-down
+.PHONY: build build_test_image test test-unit test-integration test-integration-postgres test-integration-timescaledb test-integration-mysql test-integration-log test-integration-postgres-log test-integration-timescaledb-log integration-go-cache ci signoz-up signoz-down
 .DEFAULT_GOAL := build_test_image
 
 VERSION ?= $(shell git describe --tags --always --dirty)
@@ -38,14 +38,22 @@ POSTGRES_COMPOSE=docker compose -f integration/postgres/docker-compose.yml
 TIMESCALEDB_COMPOSE=docker compose -f integration/timescaledb/docker-compose.yml
 MYSQL_COMPOSE=docker compose -f integration/mysql/docker-compose.yml
 
+# Go module and build caches shared by every integration stack's Go containers
+# (prestd-build, db-init, tests). External volumes, so `down -v` keeps them and
+# the next run compiles only what changed. CI mounts host directories instead
+# (PREST_IT_GOMODCACHE / PREST_IT_GOCACHE) and caches them with actions/cache.
+integration-go-cache:
+	@docker volume create prest-it-gomodcache >/dev/null
+	@docker volume create prest-it-gocache >/dev/null
+
 # Alias for the historical Postgres integration target.
 test-integration: test-integration-postgres
 
-test-integration-postgres:
-	$(POSTGRES_COMPOSE) up -d --wait postgres postgres-b db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone && \
+test-integration-postgres: integration-go-cache
+	$(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone && \
 	$(POSTGRES_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
-	$(POSTGRES_COMPOSE) down -v --remove-orphans; \
+	$(POSTGRES_COMPOSE) down -v --remove-orphans --timeout 2; \
 	exit $$status
 
 # Same as test-integration but tees the full combined output to a file so the
@@ -67,35 +75,35 @@ test-integration-log:
 	echo "Full output saved to $(INTEGRATION_LOG) (exit $$rc)"; \
 	exit $$rc
 
-test-integration-postgres-log:
+test-integration-postgres-log: integration-go-cache
 	@echo "Writing full Postgres integration output to $(INTEGRATION_LOG)"
 	@{ \
-	  $(POSTGRES_COMPOSE) up -d --wait postgres postgres-b db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone && \
+	  $(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone && \
 	  $(POSTGRES_COMPOSE) run --rm --no-deps tests; \
 	  echo $$? > .integration-status.$$$$; \
-	  $(POSTGRES_COMPOSE) down -v --remove-orphans; \
+	  $(POSTGRES_COMPOSE) down -v --remove-orphans --timeout 2; \
 	} 2>&1 | $(TEE) $(INTEGRATION_LOG); \
 	status=$$(cat .integration-status.$$$$); rm -f .integration-status.$$$$; \
 	echo "Full output saved to $(INTEGRATION_LOG) (exit $$status)"; \
 	exit $$status
 
-test-integration-timescaledb-log:
+test-integration-timescaledb-log: integration-go-cache
 	@echo "Writing full TimescaleDB integration output to $(INTEGRATION_LOG)"
 	@{ \
-	  $(TIMESCALEDB_COMPOSE) up -d --wait timescaledb db-init prestd prestd-queries && \
+	  $(TIMESCALEDB_COMPOSE) up -d --wait timescaledb prestd-build db-init prestd prestd-queries && \
 	  $(TIMESCALEDB_COMPOSE) run --rm --no-deps tests; \
 	  echo $$? > .integration-status.$$$$; \
-	  $(TIMESCALEDB_COMPOSE) down -v --remove-orphans; \
+	  $(TIMESCALEDB_COMPOSE) down -v --remove-orphans --timeout 2; \
 	} 2>&1 | $(TEE) $(INTEGRATION_LOG); \
 	status=$$(cat .integration-status.$$$$); rm -f .integration-status.$$$$; \
 	echo "Full output saved to $(INTEGRATION_LOG) (exit $$status)"; \
 	exit $$status
 
-test-integration-timescaledb:
-	$(TIMESCALEDB_COMPOSE) up -d --wait timescaledb db-init prestd prestd-queries && \
+test-integration-timescaledb: integration-go-cache
+	$(TIMESCALEDB_COMPOSE) up -d --wait timescaledb prestd-build db-init prestd prestd-queries && \
 	$(TIMESCALEDB_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
-	$(TIMESCALEDB_COMPOSE) down -v --remove-orphans; \
+	$(TIMESCALEDB_COMPOSE) down -v --remove-orphans --timeout 2; \
 	exit $$status
 
 # MySQL only (./integration/mysql/...). Does not run integration/suites or other DBs.
@@ -104,11 +112,11 @@ test-integration-timescaledb:
 MYSQL_IMAGE ?= mysql:8.4
 export MYSQL_IMAGE
 
-test-integration-mysql:
-	$(MYSQL_COMPOSE) up -d --wait mysql db-init prestd prestd-auth prestd-queries prestd-registry && \
+test-integration-mysql: integration-go-cache
+	$(MYSQL_COMPOSE) up -d --wait mysql prestd-build db-init prestd prestd-auth prestd-queries prestd-registry && \
 	$(MYSQL_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
-	$(MYSQL_COMPOSE) down -v --remove-orphans; \
+	$(MYSQL_COMPOSE) down -v --remove-orphans --timeout 2; \
 	exit $$status
 
 .PHONY: dc-up

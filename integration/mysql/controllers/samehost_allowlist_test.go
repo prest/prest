@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
@@ -19,6 +18,7 @@ import (
 // on the same MySQL host. Each database is reachable only as its own {schema}.
 
 func TestMySQLSameHostAllowList_ReadsOwnDatabase(t *testing.T) {
+	t.Parallel()
 	// Both the primary and the allowed database answer for their own tables.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/other/other/tags", nil, http.MethodGet, http.StatusOK, "other reads own tags")
@@ -26,6 +26,7 @@ func TestMySQLSameHostAllowList_ReadsOwnDatabase(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_SchemaPinnedToDatabase(t *testing.T) {
+	t.Parallel()
 	// {schema} must equal {database}: reaching the sibling database through
 	// another entry's pool is 404 for CRUD and /show.
 	base := helpers.ServerURL(t)
@@ -35,10 +36,11 @@ func TestMySQLSameHostAllowList_SchemaPinnedToDatabase(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_WritesAreIsolated(t *testing.T) {
+	t.Parallel()
 	// A row written through /other/other/tags is found there and cannot be
 	// reached through the shop entry.
 	base := helpers.ServerURL(t)
-	name := fmt.Sprintf("samehost-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "samehost")
 	q := base + "/other/other/tags?name=$eq." + url.QueryEscape(name)
 	t.Cleanup(func() {
 		testutils.DoRequest(t, q, nil, http.MethodDelete, http.StatusOK, "cleanup tag", "rows_affected")
@@ -50,12 +52,14 @@ func TestMySQLSameHostAllowList_WritesAreIsolated(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_UnlistedDatabaseRejected(t *testing.T) {
+	t.Parallel()
 	// A database that exists on the host but is not configured is not served.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/mysql/mysql/user", nil, http.MethodGet, http.StatusBadRequest, "unlisted database", "database not registered")
 }
 
 func TestMySQLSameHostAllowList_DatabasesListing(t *testing.T) {
+	t.Parallel()
 	// /databases and /schemas list exactly the served databases.
 	base := helpers.ServerURL(t)
 	var dbs []map[string]any
@@ -75,6 +79,7 @@ func TestMySQLSameHostAllowList_DatabasesListing(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_MCP(t *testing.T) {
+	t.Parallel()
 	// MCP list_databases reports the served databases only.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/_mcp", mcpCall(20, "prest.list_databases", map[string]any{}), http.MethodPost, http.StatusOK, "list_databases", "shop", "other")
@@ -102,6 +107,7 @@ func rawRequest(t *testing.T, method, target string, payload any) (int, string) 
 }
 
 func TestMySQLSameHostAllowList_TableListingPinned(t *testing.T) {
+	t.Parallel()
 	// /{database}/{schema} lists tables only for the database's own schema.
 	base := helpers.ServerURL(t)
 	testutils.DoRequest(t, base+"/shop/other", nil, http.MethodGet, http.StatusNotFound, "shop lists other tables", "schema not served")
@@ -109,10 +115,11 @@ func TestMySQLSameHostAllowList_TableListingPinned(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_AllWritesPinned(t *testing.T) {
+	t.Parallel()
 	// Update, delete and batch insert through the shop entry cannot touch
 	// other's rows; the seeded row is unchanged afterwards.
 	base := helpers.ServerURL(t)
-	name := fmt.Sprintf("samehost-w-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "samehost_w")
 	own := base + "/other/other/tags?name=$eq." + url.QueryEscape(name)
 	cross := base + "/shop/other/tags?name=$eq." + url.QueryEscape(name)
 	t.Cleanup(func() {
@@ -129,6 +136,7 @@ func TestMySQLSameHostAllowList_AllWritesPinned(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_MCPSchemaPinned(t *testing.T) {
+	t.Parallel()
 	// MCP select, describe and list_tables reject another database as schema.
 	base := helpers.ServerURL(t)
 	cross := map[string]any{"database": "shop", "schema": "other", "table": "tags"}
@@ -139,6 +147,7 @@ func TestMySQLSameHostAllowList_MCPSchemaPinned(t *testing.T) {
 }
 
 func TestMySQLSameHostAllowList_UnservedDatabaseHidden(t *testing.T) {
+	t.Parallel()
 	// hidden is granted to the MySQL user but not served: no listing names it
 	// and no path reaches it.
 	base := helpers.ServerURL(t)

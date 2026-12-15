@@ -9,11 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/postgres"
+	"github.com/prest/prest/v2/integration/helpers"
 )
 
 func TestValidGetScript(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		method      string
@@ -38,7 +41,8 @@ func TestValidGetScript(t *testing.T) {
 }
 
 func TestInvalidGetScript(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	var testCases = []struct {
 		description string
 		method      string
@@ -60,7 +64,8 @@ func TestInvalidGetScript(t *testing.T) {
 }
 
 func TestParseScriptInvalid(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 	templateData["field1"] = "abc"
 
@@ -77,7 +82,8 @@ func TestParseScriptInvalid(t *testing.T) {
 }
 
 func TestParseScriptSyntaxInvalid(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 	templateData["field1"] = 1
 	scriptPath := filepath.Join(testCfg.QueriesPath, "fulltable", "%s")
@@ -91,7 +97,8 @@ func TestParseScriptSyntaxInvalid(t *testing.T) {
 }
 
 func TestParseScript(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 	templateData["field1"] = []string{"abc", "test"}
 
@@ -108,22 +115,38 @@ func TestParseScript(t *testing.T) {
 	}
 }
 
+// cleanupTest7Rows deletes, when the test ends, every test7 row whose name
+// starts with the test's own unique name. Best effort: the rows are the test's own.
+func cleanupTest7Rows(t *testing.T, a adapters.Adapter, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if sc := postgres.WriteSQLExported(a, "DELETE FROM test7 WHERE name LIKE $1", []interface{}{name + "%"}); sc.Err() != nil {
+			t.Logf("cleanup of test7 rows %q: %v", name, sc.Err())
+		}
+	})
+}
+
 func TestWriteSQL(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	a := testAdapter(t)
+	// Every row this test writes carries its own unique name, so parallel tests
+	// and other packages never see or change it.
+	name := helpers.UniqueName(t, "write_sql")
+	cleanupTest7Rows(t, a, name)
 	var testValidCases = []struct {
 		description string
 		sql         string
 		values      []interface{}
 		pass        bool
 	}{
-		{"Execute a valid INSERT sql", "INSERT INTO test7(name) values ('lulu')", []interface{}{}, true},
-		{"Execute a valid UPDATE sql", "UPDATE test7 SET name = 'lulu' WHERE surname = 'temer'", []interface{}{}, true},
-		{"Execute a valid DELETE sql", "DELETE FROM test7 WHERE name = 'lulu'", []interface{}{}, true},
-		{"Execute a valid DELETE sql", "DELETE FROM test7 WHERE name = 'lulu'", []interface{}{1, 2}, false},
+		{"Execute a valid INSERT sql", "INSERT INTO test7(name, surname) VALUES ($1, $2)", []interface{}{name, name + "_s"}, true},
+		{"Execute a valid UPDATE sql", "UPDATE test7 SET name = $1 WHERE surname = $2", []interface{}{name + "_upd", name + "_s"}, true},
+		{"Execute a valid DELETE sql", "DELETE FROM test7 WHERE name = $1", []interface{}{name + "_upd"}, true},
+		{"Execute a DELETE sql with more values than placeholders", "DELETE FROM test7 WHERE name = $1", []interface{}{1, 2}, false},
 	}
 	for _, tc := range testValidCases {
 		t.Log(tc.description)
-		sc := postgres.WriteSQLExported(testAdapter(t), tc.sql, tc.values)
+		sc := postgres.WriteSQLExported(a, tc.sql, tc.values)
 		if sc.Err() != nil && tc.pass {
 			t.Errorf("pass true, got: %s", sc.Err())
 		} else if sc.Err() == nil && !tc.pass {
@@ -133,8 +156,12 @@ func TestWriteSQL(t *testing.T) {
 }
 
 func TestWriteSQLCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	a := testAdapter(t)
 	ctx := context.Background()
+	// Own unique name: see TestWriteSQL.
+	name := helpers.UniqueName(t, "write_sql_ctx")
+	cleanupTest7Rows(t, a, name)
 
 	var testValidCases = []struct {
 		description string
@@ -142,14 +169,14 @@ func TestWriteSQLCtx(t *testing.T) {
 		values      []interface{}
 		pass        bool
 	}{
-		{"Execute a valid INSERT sql", "INSERT INTO test7(name) values ('lulu')", []interface{}{}, true},
-		{"Execute a valid UPDATE sql", "UPDATE test7 SET name = 'lulu' WHERE surname = 'temer'", []interface{}{}, true},
-		{"Execute a valid DELETE sql", "DELETE FROM test7 WHERE name = 'lulu'", []interface{}{}, true},
-		{"Execute a valid DELETE sql", "DELETE FROM test7 WHERE name = 'lulu'", []interface{}{1, 2}, false},
+		{"Execute a valid INSERT sql", "INSERT INTO test7(name, surname) VALUES ($1, $2)", []interface{}{name, name + "_s"}, true},
+		{"Execute a valid UPDATE sql", "UPDATE test7 SET name = $1 WHERE surname = $2", []interface{}{name + "_upd", name + "_s"}, true},
+		{"Execute a valid DELETE sql", "DELETE FROM test7 WHERE name = $1", []interface{}{name + "_upd"}, true},
+		{"Execute a DELETE sql with more values than placeholders", "DELETE FROM test7 WHERE name = $1", []interface{}{1, 2}, false},
 	}
 	for _, tc := range testValidCases {
 		t.Log(tc.description)
-		sc := postgres.WriteSQLCtxExported(ctx, testAdapter(t), tc.sql, tc.values)
+		sc := postgres.WriteSQLCtxExported(ctx, a, tc.sql, tc.values)
 		if sc.Err() != nil && tc.pass {
 			t.Errorf("pass true, got: %s", sc.Err())
 		} else if sc.Err() == nil && !tc.pass {
@@ -159,7 +186,11 @@ func TestWriteSQLCtx(t *testing.T) {
 }
 
 func TestExecuteScripts(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
+	// Own unique name: the writes below touch only this test's row.
+	name := helpers.UniqueName(t, "exec_scripts")
+	cleanupTest7Rows(t, testCfg.Adapter, name)
 	var testCases = []struct {
 		description string
 		method      string
@@ -167,11 +198,11 @@ func TestExecuteScripts(t *testing.T) {
 		values      []interface{}
 		err         error
 	}{
-		{"Get result with GET HTTP Method", "GET", "SELECT * FROM test7", []interface{}{}, nil},
-		{"Get result with POST HTTP Method", "POST", "INSERT INTO test7 (name) VALUES ('lala')", []interface{}{}, nil},
-		{"Get result with PUT HTTP Method", "PUT", "UPDATE test7 SET name = 'lala' WHERE surname = 'temer'", []interface{}{}, nil},
-		{"Get result with PATCH HTTP Method", "PATCH", "UPDATE test7 SET surname = 'temer' WHERE name = 'lala'", []interface{}{}, nil},
-		{"Get result with DELETE HTTP Method", "DELETE", "DELETE FROM test7 WHERE surname = 'lala'", []interface{}{}, nil},
+		{"Get result with GET HTTP Method", "GET", "SELECT * FROM test7 WHERE name = $1", []interface{}{name}, nil},
+		{"Get result with POST HTTP Method", "POST", "INSERT INTO test7 (name, surname) VALUES ($1, $2)", []interface{}{name, name + "_s"}, nil},
+		{"Get result with PUT HTTP Method", "PUT", "UPDATE test7 SET name = $1 WHERE surname = $2", []interface{}{name + "_put", name + "_s"}, nil},
+		{"Get result with PATCH HTTP Method", "PATCH", "UPDATE test7 SET surname = $1 WHERE name = $2", []interface{}{name + "_patched", name + "_put"}, nil},
+		{"Get result with DELETE HTTP Method", "DELETE", "DELETE FROM test7 WHERE surname = $1", []interface{}{name + "_patched"}, nil},
 	}
 
 	for _, tc := range testCases {
@@ -195,8 +226,12 @@ func TestExecuteScripts(t *testing.T) {
 }
 
 func TestExecuteScriptsCtx(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	ctx := context.Background()
+	// Own unique name: see TestExecuteScripts.
+	name := helpers.UniqueName(t, "exec_scripts_ctx")
+	cleanupTest7Rows(t, testCfg.Adapter, name)
 
 	var testCases = []struct {
 		description string
@@ -205,11 +240,11 @@ func TestExecuteScriptsCtx(t *testing.T) {
 		values      []interface{}
 		err         error
 	}{
-		{"Get result with GET HTTP Method", "GET", "SELECT * FROM test7", []interface{}{}, nil},
-		{"Get result with POST HTTP Method", "POST", "INSERT INTO test7 (name) VALUES ('lala')", []interface{}{}, nil},
-		{"Get result with PUT HTTP Method", "PUT", "UPDATE test7 SET name = 'lala' WHERE surname = 'temer'", []interface{}{}, nil},
-		{"Get result with PATCH HTTP Method", "PATCH", "UPDATE test7 SET surname = 'temer' WHERE name = 'lala'", []interface{}{}, nil},
-		{"Get result with DELETE HTTP Method", "DELETE", "DELETE FROM test7 WHERE surname = 'lala'", []interface{}{}, nil},
+		{"Get result with GET HTTP Method", "GET", "SELECT * FROM test7 WHERE name = $1", []interface{}{name}, nil},
+		{"Get result with POST HTTP Method", "POST", "INSERT INTO test7 (name, surname) VALUES ($1, $2)", []interface{}{name, name + "_s"}, nil},
+		{"Get result with PUT HTTP Method", "PUT", "UPDATE test7 SET name = $1 WHERE surname = $2", []interface{}{name + "_put", name + "_s"}, nil},
+		{"Get result with PATCH HTTP Method", "PATCH", "UPDATE test7 SET surname = $1 WHERE name = $2", []interface{}{name + "_patched", name + "_put"}, nil},
+		{"Get result with DELETE HTTP Method", "DELETE", "DELETE FROM test7 WHERE surname = $1", []interface{}{name + "_patched"}, nil},
 	}
 
 	for _, tc := range testCases {
@@ -233,7 +268,8 @@ func TestExecuteScriptsCtx(t *testing.T) {
 }
 
 func TestParseFuncLimitOffset(t *testing.T) {
-	setupTestDB(t)
+	t.Parallel()
+	testCfg := setupTestDB(t)
 	templateData := map[string]interface{}{}
 
 	scriptPath := filepath.Join(testCfg.QueriesPath, "fulltable", "%s")

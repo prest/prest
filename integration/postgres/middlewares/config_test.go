@@ -30,16 +30,19 @@ func TestMain(m *testing.M) {
 }
 
 func TestInitApp(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	require.NotNil(t, middlewares.New(cfg))
 }
 
 func TestGetApp(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	require.NotNil(t, middlewares.New(cfg))
 }
 
 func TestGetAppWithReorderedMiddleware(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	n := middlewares.NewForTest(cfg, negroni.HandlerFunc(customMiddleware))
 	r := mux.NewRouter()
@@ -63,6 +66,7 @@ func TestGetAppWithReorderedMiddleware(t *testing.T) {
 }
 
 func TestGetAppWithoutReorderedMiddleware(t *testing.T) {
+	t.Parallel()
 	cfg := helpers.LoadTestConfig(t)
 	n := middlewares.New(cfg)
 	r := mux.NewRouter()
@@ -78,6 +82,7 @@ func TestGetAppWithoutReorderedMiddleware(t *testing.T) {
 	require.Contains(t, resp.Header.Get("Content-Type"), "application/json")
 }
 
+// serial: t.Setenv
 func Test_Middleware_DoesntBlock_CustomRoutes(t *testing.T) {
 	t.Setenv("PREST_DEBUG", "true")
 	cfg := helpers.LoadTestConfig(t)
@@ -136,6 +141,7 @@ func customMiddleware(w http.ResponseWriter, r *http.Request, next http.HandlerF
 	next(w, r)
 }
 
+// serial: t.Setenv
 func TestDebug(t *testing.T) {
 	t.Setenv("PREST_DEBUG", "true")
 	nd := appTest(t)
@@ -149,6 +155,7 @@ func TestDebug(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
+// serial: t.Setenv
 func TestEnableDefaultJWT(t *testing.T) {
 	t.Setenv("PREST_JWT_DEFAULT", "false")
 	t.Setenv("PREST_DEBUG", "false")
@@ -163,6 +170,7 @@ func TestEnableDefaultJWT(t *testing.T) {
 	require.Equal(t, http.StatusNotImplemented, resp.StatusCode)
 }
 
+// serial: t.Setenv
 func TestJWTIsRequired(t *testing.T) {
 	t.Setenv("PREST_JWT_DEFAULT", "true")
 	t.Setenv("PREST_DEBUG", "false")
@@ -179,6 +187,7 @@ func TestJWTIsRequired(t *testing.T) {
 }
 
 func TestJWTSignatureOk(t *testing.T) {
+	t.Parallel()
 	const jwtKey = "integration-test-secret-key-32b!!"
 
 	sig, err := jose.NewSigner(
@@ -205,6 +214,7 @@ func TestJWTSignatureOk(t *testing.T) {
 }
 
 func TestJWTSignatureKo(t *testing.T) {
+	t.Parallel()
 	const differentHS512Key = "test-jwt-hmac-secret-key-64bytes-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 	sig, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.HS512, Key: []byte(differentHS512Key)},
@@ -265,6 +275,7 @@ func appTestWithJwt(t *testing.T) *negroni.Negroni {
 	return n
 }
 
+// serial: t.Setenv
 func Test_CORS_Middleware(t *testing.T) {
 	t.Setenv("PREST_DEBUG", "true")
 	t.Setenv("PREST_CORS_ALLOWORIGIN", "*")
@@ -298,6 +309,7 @@ func Test_CORS_Middleware(t *testing.T) {
 	require.Zero(t, len(body))
 }
 
+// serial: t.Setenv
 func TestExposeTablesMiddleware(t *testing.T) {
 	helpers.ServerURL(t) // skips outside the Docker stack: EnsureAdapter connects
 	t.Setenv("PREST_DEBUG", "true")
@@ -340,6 +352,7 @@ func TestExposeTablesMiddleware(t *testing.T) {
 // payload whose per-table tool names and descriptions embed those names.
 // The MCP catalog tools now consult the same [expose] predicates as the REST
 // routes.
+// serial: t.Setenv
 func TestExposeMCPEndpoint(t *testing.T) {
 	helpers.ServerURL(t) // skips outside the Docker stack: EnsureAdapter connects
 	t.Setenv("PREST_DEBUG", "true")

@@ -35,6 +35,7 @@ func getRequestID(t *testing.T, base, path, id, host string) (int, string) {
 // response carries a request ID, the client's when it sent a usable one and a
 // generated one otherwise, error responses included.
 func TestRequestID_DeployedServer(t *testing.T) {
+	t.Parallel()
 	base := helpers.RequestIDServerURL(t)
 	generated := regexp.MustCompile(`^[0-9a-f]{32}$`)
 

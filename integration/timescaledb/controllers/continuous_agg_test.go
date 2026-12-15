@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleContinuousAggregateDiscovery(t *testing.T) {
+	t.Parallel()
 	// Verify that continuous aggregates (materialized views) are discoverable in schema.
 	// Expected to succeed with HTTP status OK and include sensor_data hypertable name.
 	base := helpers.ServerURL(t)

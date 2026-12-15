@@ -11,6 +11,7 @@ import (
 	"github.com/prest/prest/v2/integration/testutils"
 )
 
+// serial: t.Setenv("PREST_DEBUG") changes process-wide state
 func TestSilentErrorsOnQuery(t *testing.T) {
 	t.Setenv("PREST_DEBUG", "false")
 	h := helpers.NewIntegrationHandlers(t)

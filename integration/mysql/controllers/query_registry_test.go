@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// serial: fixed registry name itest/lifecycle and row "registry-lifecycle" in test7 (helpers/query_registry.go)
 func TestMySQLQueryRegistryLifecycle(t *testing.T) {
 	// The MySQL prest_queries table (ON DUPLICATE KEY upsert, ? binds) runs the
 	// same lifecycle as Postgres.
@@ -21,6 +22,7 @@ func TestMySQLQueryRegistryLifecycle(t *testing.T) {
 }
 
 func TestMySQLQueryRegistryImportedBoundTemplate(t *testing.T) {
+	t.Parallel()
 	// A template imported from testdata/queries binds sqlVal as ? on MySQL.
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
@@ -30,6 +32,7 @@ func TestMySQLQueryRegistryImportedBoundTemplate(t *testing.T) {
 }
 
 func TestMySQLQueryRegistryLimitOffset(t *testing.T) {
+	t.Parallel()
 	// {{limitOffset .page .size}} emits "LIMIT n OFFSET m", which MySQL accepts
 	// (it rejects the old "OFFSET(page-1)*size" form). test7 has two seeded rows,
 	// so page 2 of size 1 returns exactly one row.

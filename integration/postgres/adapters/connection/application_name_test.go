@@ -34,6 +34,7 @@ func backendApplicationName(t *testing.T, cfg *config.Prest) string {
 }
 
 func TestApplicationName(t *testing.T) {
+	t.Parallel()
 	base := helpers.LoadTestConfig(t)
 
 	// A key=value connection URI that never mentions application_name.

@@ -12,6 +12,7 @@ import (
 )
 
 func TestMCPDiscovery(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Discover MCP server metadata and tool catalog via GET.
@@ -29,6 +30,7 @@ func TestMCPDiscovery(t *testing.T) {
 }
 
 func TestMCPInitialize(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
@@ -59,6 +61,7 @@ type mcpInitializeResponse struct {
 }
 
 func TestMCPInitializeNegotiatesProtocolVersion(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	cases := []struct {
@@ -93,6 +96,7 @@ func TestMCPInitializeNegotiatesProtocolVersion(t *testing.T) {
 }
 
 func TestMCPInitializeReportsReleaseVersion(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
@@ -111,6 +115,7 @@ func TestMCPInitializeReportsReleaseVersion(t *testing.T) {
 }
 
 func TestMCPInitializeAcceptsMeta(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
@@ -132,6 +137,7 @@ func TestMCPInitializeAcceptsMeta(t *testing.T) {
 }
 
 func TestMCPPing(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
@@ -150,6 +156,7 @@ func TestMCPPing(t *testing.T) {
 }
 
 func TestMCPToolsList(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
 		"jsonrpc": "2.0",
@@ -172,6 +179,7 @@ func TestMCPToolsList(t *testing.T) {
 }
 
 func TestMCPToolCalls(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	toolCalls := []struct {
@@ -286,6 +294,7 @@ func TestMCPToolCalls(t *testing.T) {
 }
 
 func TestMCPUnsupportedTool(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 	payload := map[string]any{
 		"jsonrpc": "2.0",

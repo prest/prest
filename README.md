@@ -284,8 +284,13 @@ make test-integration-mysql
 Or with Docker Compose:
 
 ```bash
+# The compose files mount two external Go cache volumes; create them once
+# (same as `make integration-go-cache`).
+docker volume create prest-it-gomodcache
+docker volume create prest-it-gocache
 docker compose -f integration/postgres/docker-compose.yml up -d --wait \
-  postgres postgres-b db-init prestd prestd-multicluster prestd-auth prestd-queries
+  postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth \
+  prestd-queries prestd-cache prestd-samehost prestd-timezone
 docker compose -f integration/postgres/docker-compose.yml run --rm --no-deps tests
 docker compose -f integration/postgres/docker-compose.yml down -v --remove-orphans
 ```

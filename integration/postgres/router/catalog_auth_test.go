@@ -11,6 +11,7 @@ import (
 // TestCatalogRoutesRequireToken guards GHSA-fhf5-m388-4w4p: with auth.enabled
 // the catalog/metadata routes used to be reachable anonymously.
 func TestCatalogRoutesRequireToken(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 
 	routes := []struct {
@@ -44,6 +45,7 @@ func TestCatalogRoutesRequireToken(t *testing.T) {
 // TestCatalogRoutesWithToken guards GHSA-fhf5-m388-4w4p: a valid JWT still
 // reaches the catalog routes, while /show goes through table ACL.
 func TestCatalogRoutesWithToken(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 

@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleHypertableListed(t *testing.T) {
+	t.Parallel()
 	// List tables filtered to the seeded Timescale hypertable.
 	// Expected to succeed with HTTP status OK and include sensor_data.
 	base := helpers.ServerURL(t)
@@ -24,6 +25,7 @@ func TestTimescaleHypertableListed(t *testing.T) {
 }
 
 func TestTimescaleHypertableCRUD(t *testing.T) {
+	t.Parallel()
 	// Read rows from the seeded hypertable through the table GET endpoint.
 	// Expected to succeed with HTTP status OK and return inserted sensor rows.
 	base := helpers.ServerURL(t)
@@ -40,6 +42,7 @@ func TestTimescaleHypertableCRUD(t *testing.T) {
 }
 
 func TestTimescaleTimeBucketQuery(t *testing.T) {
+	t.Parallel()
 	// Query with time_bucket operator to aggregate rows by time intervals.
 	// Expected to succeed with HTTP status OK and return bucketed time data.
 	// The response should contain time_bucket column with bucketed timestamps.

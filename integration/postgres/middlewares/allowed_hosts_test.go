@@ -31,6 +31,7 @@ func getWithHost(t *testing.T, base, path, host string) (int, string) {
 // 127.0.0.1: requests naming one of those hosts are served, any other Host is
 // refused with a 400 before routing, on data and health routes alike.
 func TestAllowedHosts_DeployedServer(t *testing.T) {
+	t.Parallel()
 	base := helpers.AllowedHostsServerURL(t)
 	u, err := url.Parse(base)
 	require.NoError(t, err)

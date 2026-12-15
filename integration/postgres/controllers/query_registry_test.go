@@ -18,6 +18,7 @@ const (
 )
 
 func TestQueryRegistryAuthGuards(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 
 	// List registry entries without a token.
@@ -44,8 +45,13 @@ func TestQueryRegistryAuthGuards(t *testing.T) {
 }
 
 func TestQueryRegistryCRUD(t *testing.T) {
+	t.Parallel()
 	base := helpers.QueriesServerURL(t)
 	token := helpers.LoginToken(t, base, queriesAdminUser, queriesAdminPass)
+	// Registry-only entries (never executed, so no grant is needed): unique
+	// names keep this test from colliding with any other that registers one.
+	sample := helpers.UniqueName(t, "sample")
+	aliasSample := helpers.UniqueName(t, "alias_sample")
 
 	// List all registry entries as admin.
 	// Expected to succeed with HTTP status OK and include get_all.
@@ -83,7 +89,7 @@ func TestQueryRegistryCRUD(t *testing.T) {
 		t, base+"/_QUERIES/registry",
 		map[string]string{
 			"location": "itest",
-			"name":     "sample",
+			"name":     sample,
 			"read_sql": "SELECT 1",
 		},
 		http.MethodPost, token, http.StatusCreated, "RegistryCreate")
@@ -95,7 +101,7 @@ func TestQueryRegistryCRUD(t *testing.T) {
 		t, base+"/_QUERIES/registry/prest-test",
 		map[string]string{
 			"location": "itest",
-			"name":     "alias_sample",
+			"name":     aliasSample,
 			"read_sql": "SELECT 1",
 		},
 		http.MethodPost, token, http.StatusCreated, "RegistryCreateWithDB")
@@ -103,26 +109,26 @@ func TestQueryRegistryCRUD(t *testing.T) {
 	// Read the alias entry back through the database path.
 	// Expected to succeed with HTTP status OK and include alias_sample.
 	helpers.DoAuthRequest(
-		t, base+"/_QUERIES/registry/prest-test/itest/alias_sample",
-		nil, http.MethodGet, token, http.StatusOK, "RegistryGetAliasCreate", "alias_sample")
+		t, base+"/_QUERIES/registry/prest-test/itest/"+aliasSample,
+		nil, http.MethodGet, token, http.StatusOK, "RegistryGetAliasCreate", aliasSample)
 
 	// Delete the alias entry so the registry stays as the seed left it.
 	// Expected to succeed with HTTP status NoContent.
 	helpers.DoAuthRequest(
-		t, base+"/_QUERIES/registry/prest-test/itest/alias_sample",
+		t, base+"/_QUERIES/registry/prest-test/itest/"+aliasSample,
 		nil, http.MethodDelete, token, http.StatusNoContent, "RegistryDeleteAliasCreate")
 
 	// Update the sample entry's read_sql.
 	// Expected to succeed with HTTP status OK and return SELECT 2.
 	helpers.DoAuthRequest(
-		t, base+"/_QUERIES/registry/itest/sample",
+		t, base+"/_QUERIES/registry/itest/"+sample,
 		map[string]string{"read_sql": "SELECT 2"},
 		http.MethodPut, token, http.StatusOK, "RegistryUpdate", "SELECT 2")
 
 	// Delete the sample registry entry.
 	// Expected to succeed with HTTP status NoContent.
 	helpers.DoAuthRequest(
-		t, base+"/_QUERIES/registry/itest/sample",
+		t, base+"/_QUERIES/registry/itest/"+sample,
 		nil, http.MethodDelete, token, http.StatusNoContent, "RegistryDelete")
 
 	// POST malformed JSON to the registry.

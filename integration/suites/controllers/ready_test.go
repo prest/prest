@@ -9,6 +9,7 @@ import (
 )
 
 func TestReadyEndpoint(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Probe the readiness endpoint on the default prestd.
@@ -19,6 +20,7 @@ func TestReadyEndpoint(t *testing.T) {
 }
 
 func TestScriptRouteWithDatabase(t *testing.T) {
+	t.Parallel()
 	base := helpers.ServerURL(t)
 
 	// Execute a custom query with an explicit database path segment.

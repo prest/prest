@@ -65,6 +65,7 @@ func EnsureTestConfigEnv() {
 }
 
 var (
+	envOnce   sync.Once
 	loadOnce  sync.Once
 	loadedCfg *config.Prest // initialized once; callers receive shallow copies
 	loadErr   error
@@ -99,14 +100,15 @@ func LoadMultiClusterConfig(t *testing.T) *config.Prest {
 // Config and DB connection are initialized once; each call returns a fresh
 // shallow copy so per-test field mutations do not leak across tests. The
 // shared Adapter pointer is reused (tests mutate config fields, not the adapter).
+// It is safe to call from tests that use t.Parallel(): it does not touch the test environment
+// (PREST_CONF is set once, process-wide, by EnsureTestConfigEnv). Callers must
+// clone any slice or map field of the copy before mutating it.
 // It skips the test when PREST_TEST_URL is unset, so a plain `go test ./...`
 // never connects to whatever Postgres is running on the developer's machine.
 func LoadTestConfig(t *testing.T) *config.Prest {
 	t.Helper()
+	envOnce.Do(EnsureTestConfigEnv)
 	ServerURL(t)
-	if os.Getenv("PREST_CONF") == "" {
-		t.Setenv("PREST_CONF", TestConfigPath())
-	}
 	loadOnce.Do(func() {
 		loadedCfg, loadErr = config.Load()
 		if loadErr != nil {

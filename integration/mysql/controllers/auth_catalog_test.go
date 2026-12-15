@@ -24,6 +24,7 @@ var mysqlCatalogRoutes = []struct {
 
 // TestMySQLCatalogRoutesRequireToken guards GHSA-fhf5-m388-4w4p on MySQL.
 func TestMySQLCatalogRoutesRequireToken(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 
 	for _, tc := range mysqlCatalogRoutes {
@@ -46,6 +47,7 @@ func TestMySQLCatalogRoutesRequireToken(t *testing.T) {
 // TestMySQLCatalogRoutesWithToken guards GHSA-fhf5-m388-4w4p on MySQL: a valid
 // JWT reaches the catalog, but never the reserved credentials table.
 func TestMySQLCatalogRoutesWithToken(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	// Seeded bcrypt user from integration/mysql/db-init.sh.
 	token := helpers.LoginToken(t, base, "ada", "s3cret")
@@ -71,6 +73,7 @@ func TestMySQLCatalogRoutesWithToken(t *testing.T) {
 // in registry mode only served databases are listed, never the granted but
 // unserved "hidden" database (see integration/mysql/db-init.sh).
 func TestMySQLRegistrySchemasListServedOnly(t *testing.T) {
+	t.Parallel()
 	base := helpers.RegistryServerURL(t)
 
 	// List schemas on the registry server.

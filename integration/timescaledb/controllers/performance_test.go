@@ -9,6 +9,7 @@ import (
 )
 
 func TestTimescaleTimeSeriesQuery(t *testing.T) {
+	t.Parallel()
 	// Query sensor data with time-based filtering.
 	// Expected to efficiently return filtered time-series data.
 	base := helpers.ServerURL(t)
@@ -24,6 +25,7 @@ func TestTimescaleTimeSeriesQuery(t *testing.T) {
 }
 
 func TestTimescaleLargePageSize(t *testing.T) {
+	t.Parallel()
 	// Test querying with large page size to verify handling of multiple rows.
 	// Expected to return all available data without error.
 	base := helpers.ServerURL(t)
@@ -39,6 +41,7 @@ func TestTimescaleLargePageSize(t *testing.T) {
 }
 
 func TestTimescaleFilteredTimeSeriesQuery(t *testing.T) {
+	t.Parallel()
 	// Query with filters on device ID and temperature range.
 	// Expected to efficiently return filtered subset.
 	base := helpers.ServerURL(t)

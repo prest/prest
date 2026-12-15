@@ -83,6 +83,41 @@ a custom negroni stack or changes config per test. Adapter tests under
 4. Validate with the matching `make test-integration-*` target (and the matching
    GitHub workflow for that DB).
 
+## Parallel tests
+
+Tests run in parallel (`-p` packages, `-parallel` tests per package). Follow
+rules R1-R6 of the run plan (plan.v2.md, "Parallel-safety rules"); `testing.md`
+stays the home for TDD rules.
+
+- **R1** `t.Parallel()` first statement only when the test does not use
+  `t.Setenv`, `helpers.LoadMultiClusterConfig`, `os.Setenv` or package vars,
+  does not mutate config slices/maps without cloning, and reads or writes only
+  data nobody else mutates or rows it created with `helpers.UniqueName`. Its
+  assertions must hold whether or not serial tests ran first, and must not
+  depend on prestd cache state another test can fill for the same URL.
+- **R2** Table subtests call `t.Parallel()` only when the parent is parallel
+  and cases are independent. Teardown in `t.Cleanup`, not `defer`.
+- **R3** Every other top-level test carries `// serial: <concrete reason>` as the
+  last line of its doc comment, directly above `func TestX`. A marker serializes
+  only within its package; it never covers cross-package seed writes.
+- **R4** Never weaken or delete a test, case or assertion to make a parallel run
+  pass. Keep the 1-3 line request comments.
+- **R5** Clean up created fixtures with `t.Cleanup`; never drop or alter shared
+  seed tables.
+- **R6** A test that UPDATEs or DELETEs rows in a table another package reads
+  inserts its own `UniqueName` rows and touches only those. Seed rows from
+  `testdata/schema.sql` are never updated or deleted.
+
+`helpers.UniqueName(t, prefix)` returns `<prefix>_<32 hex>` (lowercase
+`[a-z0-9_]`, at most 63 bytes, unique across goroutines and packages). Use it
+for row values, names, registry names and roles.
+`helpers.LoadTestConfig` is parallel-safe; clone slices/maps before mutating
+the returned copy.
+
+`testdata/runtest.sh` env knobs: `GO_TEST_P` (default 4, packages at once),
+`GO_TEST_PARALLEL` (default 8, tests per package), `GO_TEST_TIMEOUT` (default
+10m). Only one stack (compose project) runs at a time.
+
 ## Human-readable step docs (required)
 
 ### Sequential / imperative tests
@@ -139,3 +174,4 @@ Before finishing a new or edited integration test:
 - [ ] Expected status and failure cases called out in the docs
 - [ ] Uses existing helpers; no live DB in tests outside `integration/`
 - [ ] Controller behavior changes include both unit + this integration coverage
+- [ ] Parallel: `t.Parallel()` per R1 with `helpers.UniqueName` data, or a `// serial: <reason>` marker (see Parallel tests)

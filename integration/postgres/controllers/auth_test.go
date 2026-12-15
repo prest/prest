@@ -2,7 +2,6 @@ package controllers_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,6 +17,7 @@ import (
 )
 
 func TestAuthEnable(t *testing.T) {
+	t.Parallel()
 	base := helpers.AuthServerURL(t)
 
 	var testCases = []struct {
@@ -40,6 +40,7 @@ func TestAuthEnable(t *testing.T) {
 // token issued by POST /auth must expire 45 minutes after it becomes valid
 // instead of after the 6h default.
 func TestAuthTokenTTL(t *testing.T) {
+	t.Parallel()
 	const jwtKey = "integration-test-secret-key-32b!!"
 	token := helpers.LoginToken(t, helpers.AuthServerURL(t), "test@postgres.rest", "123456")
 
@@ -58,13 +59,16 @@ func TestAuthTokenTTL(t *testing.T) {
 // when they are not set, and the mixed-case username is stored in lower case
 // the way /auth looks it up.
 func TestAuthCreateUser(t *testing.T) {
+	t.Parallel()
 	authURL := helpers.AuthServerURL(t)
 	cfg := helpers.LoadTestConfig(t)
 	deps := controllers.NewDepsFromConfig(cfg)
 	h := controllers.NewAuthHandler(deps.Executor, deps.Dialect, deps.Auth)
 	ctx := context.Background()
 
-	username := fmt.Sprintf("Create-User-%d@postgres.rest", time.Now().UnixNano())
+	// Mixed case on purpose (stored lower-cased); the unique part keeps parallel
+	// tests and packages from sharing a user.
+	username := "Create-User-" + helpers.UniqueName(t, "cu") + "@postgres.rest"
 	user, err := h.CreateUser(ctx, controllers.NewUser{Username: username, Password: "s3cret!"})
 	require.NoError(t, err)
 	t.Cleanup(func() {

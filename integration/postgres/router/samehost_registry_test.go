@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -14,6 +13,7 @@ import (
 )
 
 func TestSameHostRegistry_AliasesRouteToOwnDatabase(t *testing.T) {
+	t.Parallel()
 	base := helpers.SameHostServerURL(t)
 
 	// tenant maps to secondary-db and main to prest-test, both on one host.
@@ -25,6 +25,7 @@ func TestSameHostRegistry_AliasesRouteToOwnDatabase(t *testing.T) {
 }
 
 func TestSameHostRegistry_PhysicalNameNotAddressable(t *testing.T) {
+	t.Parallel()
 	base := helpers.SameHostServerURL(t)
 
 	// Only registry aliases are served, never the physical database names.
@@ -36,8 +37,9 @@ func TestSameHostRegistry_PhysicalNameNotAddressable(t *testing.T) {
 }
 
 func TestSameHostRegistry_WritesAreIsolated(t *testing.T) {
+	t.Parallel()
 	base := helpers.SameHostServerURL(t)
-	name := fmt.Sprintf("iso-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "iso")
 	filter := "?name=" + url.QueryEscape("$eq."+name)
 
 	t.Cleanup(func() {
@@ -60,6 +62,7 @@ func TestSameHostRegistry_WritesAreIsolated(t *testing.T) {
 }
 
 func TestSameHostRegistry_DatabasesListsAliases(t *testing.T) {
+	t.Parallel()
 	base := helpers.SameHostServerURL(t)
 
 	// /databases lists registry aliases with their physical names, not host databases.
@@ -79,6 +82,7 @@ func TestSameHostRegistry_DatabasesListsAliases(t *testing.T) {
 }
 
 func TestSameHostRegistry_UnreachableAliasIs503(t *testing.T) {
+	t.Parallel()
 	base := helpers.SameHostServerURL(t)
 
 	// The down alias points at a closed port; the server still started.
@@ -97,6 +101,7 @@ func TestSameHostRegistry_UnreachableAliasIs503(t *testing.T) {
 }
 
 func TestSameHostRegistry_ScriptWithoutDatabaseUsesDefaultAlias(t *testing.T) {
+	t.Parallel()
 	base := helpers.SameHostServerURL(t)
 
 	// The default alias main differs from its physical name prest-test (#1135).
