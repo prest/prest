@@ -17,7 +17,7 @@ Keep new keys consistent with the existing `prest.toml` names and `PREST_*` envi
 
 This covers auth, ACL, JWT, secrets and database credentials.
 
-- Return an error or disable the feature (`ensureJWTConfig`, the empty-key guards in `middlewares/`).
+- Return an error or disable the feature. `ensureJWTConfig` returns an error when auth is enabled with an unusable `jwt.key` (GHSA-6rr5-r952-c2c2); it never switches auth off. The empty-key guards in `middlewares/` refuse tokens at request time.
 - Never default or zero a value into a weaker security posture.
 - Do not use `unmarshalKeyOrZero` for access or ACL keys. `access.tables`, `access.users` and `queries.users` already use it; do not copy that.
 
@@ -33,7 +33,8 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 | Invalid `access.tables`, `access.users`, `pluginmiddlewarelist`, `cache.endpoints` | Warn and use empty slices |
 | Cache path, or queries path with `queries.storage = "filesystem"`, unavailable | Warn, try the default path, disable the feature if both fail |
 | Queries path unavailable with `queries.storage = "database"` and import on startup | `Load` warns and keeps the path, with no fallback. The import in `app.New` then fails startup if the path is unreadable or not a directory; a missing path imports nothing |
-| Auth enabled without `jwt.key`, or `jwt.default` enabled without verification material | Warn and disable the feature (`jwt.default` is `false` by default) |
+| Auth enabled with `jwt.key` empty, unset or shorter than the `jwt.algo` HMAC minimum | `Load` returns `ErrAuthEnabledNoJWTKey` / `ErrJWTKeyTooShort`; prestd exits |
+| `jwt.default` enabled without verification material | Warn and disable (`jwt.default` is `false` by default) |
 | `auth.token_ttl` unparsable or under 1s | `Load` returns `ErrInvalidAuthTokenTTL`; falling back to 6h could issue tokens that outlive what was configured |
 | `http.allowed_hosts` entry with a port | Warn and match the host without it; dropping it could empty the list, which turns the Host check off |
 | `http.request_id_header` not a valid header name | Warn and leave request IDs off |

@@ -175,8 +175,11 @@ const defaultCfgFile = "./prest.toml"
 // document that cannot be decoded returns an error.
 // Load never returns an error for queries or cache storage path issues: it
 // retries default paths and disables the feature when both configured and
-// fallback paths are unavailable. Unsafe JWT/auth settings (enabled without
-// verification material) are auto-disabled with warnings via ensureJWTConfig.
+// fallback paths are unavailable. With auth.enabled, a jwt.key that is empty,
+// unset or shorter than the jwt.algo HMAC minimum returns ErrAuthEnabledNoJWTKey
+// or ErrJWTKeyTooShort (see ensureJWTConfig); authentication is never switched
+// off. jwt.default enabled without verification material is still
+// auto-disabled with an error log.
 // Invalid database registry entries (duplicate aliases, missing URLs, invalid
 // aliases) are logged and skipped; Load never fails for registry content.
 //
@@ -196,7 +199,9 @@ func Load() (*Prest, error) {
 		return nil, err
 	}
 
-	ensureJWTConfig(cfg)
+	if err := ensureJWTConfig(cfg); err != nil {
+		return nil, err
+	}
 	ensureQueriesPath(cfg)
 	ensureQueriesConfig(cfg)
 

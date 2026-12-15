@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,7 +23,17 @@ func setJWTDefaults(v *viper.Viper) {
 	v.SetDefault("jwt.whitelist", []string{`^\/auth$`})
 }
 
-func ensureJWTConfig(cfg *Prest) {
+// ensureJWTConfig validates jwt.key against auth.enabled and jwt.default.
+//
+// With auth.enabled, an empty jwt.key returns ErrAuthEnabledNoJWTKey and a key
+// shorter than the jwt.algo HMAC minimum returns ErrJWTKeyTooShort; cfg is left
+// untouched and debug mode does not bypass the check (GHSA-6rr5-r952-c2c2).
+// With auth disabled, an undersized HMAC key is cleared, and jwt.default
+// without verification material is switched off with an error log.
+func ensureJWTConfig(cfg *Prest) error {
+	if err := checkAuthJWTKey(cfg); err != nil {
+		return err
+	}
 	if min := hmacMinKeyBytes(cfg.JWTAlgo); min > 0 && cfg.JWTKey != "" && len(cfg.JWTKey) < min {
 		slog.Error("jwt.key too short for HMAC algorithm",
 			"algo", cfg.JWTAlgo, "got", len(cfg.JWTKey), "want", min, "err", ErrJWTKeyTooShort)
@@ -30,20 +41,35 @@ func ensureJWTConfig(cfg *Prest) {
 		// go-jose/v4 cannot reject (or worse, surprise) at request time.
 		cfg.JWTKey = ""
 	}
-	if cfg.AuthEnabled && cfg.JWTKey == "" {
-		slog.Error("auth disabled: jwt.key is empty", "err", ErrAuthEnabledNoJWTKey)
-		cfg.AuthEnabled = false
-	}
 	if !cfg.EnableDefaultJWT || cfg.Debug {
-		return
+		return nil
 	}
 	if cfg.JWTKey != "" || cfg.JWTJWKS != "" || cfg.JWTWellKnownURL != "" {
-		return
+		return nil
 	}
 	slog.Error(
 		"default JWT middleware disabled: no verification material",
 		"err", ErrJWTDefaultEnabledNoKey)
 	cfg.EnableDefaultJWT = false
+	return nil
+}
+
+// checkAuthJWTKey fails closed when auth.enabled is true and jwt.key cannot
+// sign and verify tokens. /auth signs and AuthMiddleware verifies with jwt.key,
+// so JWKS or a .well-known URL does not replace it. The error never carries
+// the key value.
+func checkAuthJWTKey(cfg *Prest) error {
+	if !cfg.AuthEnabled {
+		return nil
+	}
+	if cfg.JWTKey == "" {
+		return ErrAuthEnabledNoJWTKey
+	}
+	if min := hmacMinKeyBytes(cfg.JWTAlgo); min > 0 && len(cfg.JWTKey) < min {
+		return fmt.Errorf("%w (algo %s: got %d bytes, want %d)",
+			ErrJWTKeyTooShort, cfg.JWTAlgo, len(cfg.JWTKey), min)
+	}
+	return nil
 }
 
 // hmacMinKeyBytes returns the RFC 7518 minimum HMAC key size for algo, or 0

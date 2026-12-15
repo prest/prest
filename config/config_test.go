@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -938,5 +939,134 @@ func unsetConnEnv(t *testing.T) {
 		"PREST_QUERIES_SCHEMA", "PREST_DB_QUERIES_SCHEMA",
 	} {
 		unsetEnvForTest(t, key)
+	}
+}
+
+// GHSA-6rr5-r952-c2c2: with auth.enabled = true, an empty, unset or too-short
+// jwt.key must fail Load instead of silently switching authentication off.
+// No t.Parallel: the cases use t.Setenv.
+func TestLoadAuthEnabledRejectsUnusableJWTKey(t *testing.T) {
+	cases := []struct {
+		name     string
+		env      map[string]string
+		unsetKey bool
+		wantErr  error
+	}{
+		{
+			name:     "unset",
+			unsetKey: true,
+			wantErr:  ErrAuthEnabledNoJWTKey,
+		},
+		{
+			name:    "empty",
+			env:     map[string]string{"PREST_JWT_KEY": ""},
+			wantErr: ErrAuthEnabledNoJWTKey,
+		},
+		{
+			name:    "debug",
+			env:     map[string]string{"PREST_DEBUG": "true", "PREST_JWT_KEY": ""},
+			wantErr: ErrAuthEnabledNoJWTKey,
+		},
+		{
+			name: "jwks_only",
+			env: map[string]string{
+				"PREST_JWT_KEY":  "",
+				"PREST_JWT_ALGO": "RS256",
+				"PREST_JWT_JWKS": `{"keys":[]}`,
+			},
+			wantErr: ErrAuthEnabledNoJWTKey,
+		},
+		{
+			name:    "short_default_algo",
+			env:     map[string]string{"PREST_JWT_KEY": "s3cr3t"},
+			wantErr: ErrJWTKeyTooShort,
+		},
+		{
+			name:    "short_HS256",
+			env:     map[string]string{"PREST_JWT_ALGO": "HS256", "PREST_JWT_KEY": strings.Repeat("a", 31)},
+			wantErr: ErrJWTKeyTooShort,
+		},
+		{
+			name:    "short_HS384",
+			env:     map[string]string{"PREST_JWT_ALGO": "HS384", "PREST_JWT_KEY": strings.Repeat("b", 47)},
+			wantErr: ErrJWTKeyTooShort,
+		},
+		{
+			name:    "short_HS512",
+			env:     map[string]string{"PREST_JWT_ALGO": "HS512", "PREST_JWT_KEY": strings.Repeat("c", 63)},
+			wantErr: ErrJWTKeyTooShort,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+			t.Setenv("PREST_AUTH_ENABLED", "true")
+			if tc.unsetKey {
+				// t.Setenv registers the restore; Unsetenv then removes it for this test.
+				t.Setenv("PREST_JWT_KEY", "")
+				require.NoError(t, os.Unsetenv("PREST_JWT_KEY"))
+			}
+			for k, val := range tc.env {
+				t.Setenv(k, val)
+			}
+
+			cfg, err := Load()
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Nil(t, cfg)
+			if key := tc.env["PREST_JWT_KEY"]; key != "" {
+				require.NotContains(t, err.Error(), key, "error must not leak jwt.key")
+			}
+		})
+	}
+}
+
+// Regression guard for GHSA-6rr5-r952-c2c2: usable keys with auth enabled, and
+// any key with auth disabled, still load. No t.Parallel: the cases use t.Setenv.
+func TestLoadAuthJWTKeyAccepted(t *testing.T) {
+	cases := []struct {
+		name            string
+		env             map[string]string
+		wantAuthEnabled bool
+		wantJWTKey      string
+	}{
+		{
+			name:            "auth_HS256_exact_32",
+			env:             map[string]string{"PREST_AUTH_ENABLED": "true", "PREST_JWT_ALGO": "HS256", "PREST_JWT_KEY": strings.Repeat("a", 32)},
+			wantAuthEnabled: true,
+			wantJWTKey:      strings.Repeat("a", 32),
+		},
+		{
+			name:            "auth_HS384_exact_48",
+			env:             map[string]string{"PREST_AUTH_ENABLED": "true", "PREST_JWT_ALGO": "HS384", "PREST_JWT_KEY": strings.Repeat("b", 48)},
+			wantAuthEnabled: true,
+			wantJWTKey:      strings.Repeat("b", 48),
+		},
+		{
+			name:            "auth_HS512_exact_64",
+			env:             map[string]string{"PREST_AUTH_ENABLED": "true", "PREST_JWT_ALGO": "HS512", "PREST_JWT_KEY": strings.Repeat("c", 64)},
+			wantAuthEnabled: true,
+			wantJWTKey:      strings.Repeat("c", 64),
+		},
+		{
+			name: "auth_disabled_empty_key",
+			env:  map[string]string{"PREST_AUTH_ENABLED": "false", "PREST_JWT_KEY": ""},
+		},
+		{
+			name: "auth_disabled_short_key_cleared",
+			env:  map[string]string{"PREST_AUTH_ENABLED": "false", "PREST_JWT_KEY": "s3cr3t"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+			for k, val := range tc.env {
+				t.Setenv(k, val)
+			}
+
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tc.wantAuthEnabled, cfg.AuthEnabled)
+			require.Equal(t, tc.wantJWTKey, cfg.JWTKey)
+		})
 	}
 }

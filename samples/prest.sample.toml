@@ -201,6 +201,7 @@ mode = "disable" # disable | require | verify-ca | verify-full
 # catalog (/databases, /schemas, /tables, /{db}/{schema}, /show/...) and
 # /_PLUGIN. Only /auth, /_health, /_ready and /_studio assets stay public; add a
 # pattern to [jwt].whitelist to exempt anything else.
+# enabled = true requires [jwt] key; prestd refuses to start without it.
 enabled = false
 # migrate_on_startup = true   # default true when enabled=true; also: prestd migrate up auth
 schema = "public"
@@ -230,8 +231,11 @@ token_ttl = "6h"
 # per issuer, so trust a single issuer.
 default = false
 # HMAC secret used to sign/verify HS256 tokens (also used by [auth] above).
-# Must be at least 32 bytes for HS256 (48 for HS384, 64 for HS512) — go-jose/v4
-# enforces RFC 7518 key sizes and shorter keys are rejected at startup.
+# Must be at least 32 bytes for HS256 (48 for HS384, 64 for HS512), per the
+# RFC 7518 key sizes go-jose/v4 enforces. With [auth] enabled = true, prestd
+# refuses to start when key is empty or shorter than that. With only
+# default = true, a short key is discarded and, unless jwks or wellknownurl
+# is set, the middleware is disabled with an error log.
 # key = "change-me-to-a-long-random-secret-32b"
 algo = "HS256"
 # Alternative to `key`: a raw JWKS document, or a URL to fetch one from.

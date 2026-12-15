@@ -3,20 +3,25 @@ package config
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// Regression coverage for GHSA-fj7v-859r-2fm4: when default JWT enforcement is
-// enabled but no verification material is configured, ensureJWTConfig disables
-// the middleware instead of leaving an empty HMAC key active.
+// Regression coverage for GHSA-fj7v-859r-2fm4 and GHSA-6rr5-r952-c2c2.
+// GHSA-fj7v: when default JWT enforcement is enabled but no verification
+// material is configured, ensureJWTConfig disables the middleware instead of
+// leaving an empty HMAC key active. GHSA-6rr5: when auth.enabled is true and
+// jwt.key is empty or shorter than the HMAC minimum, ensureJWTConfig returns
+// an error and never switches authentication off.
 func TestEnsureJWTConfig(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name            string
 		cfg             Prest
+		wantErr         error
 		wantAuthEnabled bool
 		wantDefaultJWT  bool
 		wantJWTKey      string
@@ -53,9 +58,34 @@ func TestEnsureJWTConfig(t *testing.T) {
 			wantDefaultJWT: true,
 		},
 		{
-			name:            "auth enabled, empty key → auth disabled",
+			name:            "auth enabled, empty key → error, auth stays enabled",
 			cfg:             Prest{AuthEnabled: true},
-			wantAuthEnabled: false,
+			wantErr:         ErrAuthEnabledNoJWTKey,
+			wantAuthEnabled: true,
+		},
+		{
+			name:            "auth enabled, empty key, debug → error (debug does not bypass auth)",
+			cfg:             Prest{AuthEnabled: true, Debug: true},
+			wantErr:         ErrAuthEnabledNoJWTKey,
+			wantAuthEnabled: true,
+		},
+		{
+			name:            "auth enabled, empty key, RS256 with JWKS → error",
+			cfg:             Prest{AuthEnabled: true, JWTAlgo: "RS256", JWTJWKS: `{"keys":[]}`},
+			wantErr:         ErrAuthEnabledNoJWTKey,
+			wantAuthEnabled: true,
+		},
+		{
+			name:            "auth enabled, empty key, RS256 with well-known URL → error",
+			cfg:             Prest{AuthEnabled: true, JWTAlgo: "RS256", JWTWellKnownURL: "http://example.test/.well-known"},
+			wantErr:         ErrAuthEnabledNoJWTKey,
+			wantAuthEnabled: true,
+		},
+		{
+			name:            "auth enabled, short key, RS256 → no length check, unchanged",
+			cfg:             Prest{AuthEnabled: true, JWTAlgo: "RS256", JWTKey: "s3cr3t"},
+			wantAuthEnabled: true,
+			wantJWTKey:      "s3cr3t",
 		},
 		{
 			name:            "auth enabled, key set → unchanged",
@@ -69,9 +99,54 @@ func TestEnsureJWTConfig(t *testing.T) {
 			wantDefaultJWT: false,
 		},
 		{
-			name:            "auth enabled, short HMAC key → auth disabled",
+			name:            "auth enabled, short HMAC key → error, key and auth unchanged",
 			cfg:             Prest{AuthEnabled: true, JWTKey: "s3cr3t", JWTAlgo: "HS256"},
-			wantAuthEnabled: false,
+			wantErr:         ErrJWTKeyTooShort,
+			wantAuthEnabled: true,
+			wantJWTKey:      "s3cr3t",
+		},
+		{
+			name:            "auth enabled, short key, empty algo (HS256 default) → error",
+			cfg:             Prest{AuthEnabled: true, JWTKey: "s3cr3t"},
+			wantErr:         ErrJWTKeyTooShort,
+			wantAuthEnabled: true,
+			wantJWTKey:      "s3cr3t",
+		},
+		{
+			name:            "auth enabled, HS384 47-byte key → error",
+			cfg:             Prest{AuthEnabled: true, JWTKey: strings.Repeat("k", 47), JWTAlgo: "HS384"},
+			wantErr:         ErrJWTKeyTooShort,
+			wantAuthEnabled: true,
+			wantJWTKey:      strings.Repeat("k", 47),
+		},
+		{
+			name:            "auth enabled, HS512 63-byte key → error",
+			cfg:             Prest{AuthEnabled: true, JWTKey: strings.Repeat("k", 63), JWTAlgo: "HS512"},
+			wantErr:         ErrJWTKeyTooShort,
+			wantAuthEnabled: true,
+			wantJWTKey:      strings.Repeat("k", 63),
+		},
+		{
+			name:            "auth and default JWT enabled, short key → error, nothing modified",
+			cfg:             Prest{AuthEnabled: true, EnableDefaultJWT: true, JWTKey: "s3cr3t", JWTAlgo: "HS256"},
+			wantErr:         ErrJWTKeyTooShort,
+			wantAuthEnabled: true,
+			wantDefaultJWT:  true,
+			wantJWTKey:      "s3cr3t",
+		},
+		{
+			name:            "auth enabled, HS512 exact 64-byte key → unchanged",
+			cfg:             Prest{AuthEnabled: true, JWTKey: strings.Repeat("k", 64), JWTAlgo: "HS512"},
+			wantAuthEnabled: true,
+			wantJWTKey:      strings.Repeat("k", 64),
+		},
+		{
+			name: "auth disabled, short HMAC key → cleared, no error",
+			cfg:  Prest{JWTKey: "s3cr3t", JWTAlgo: "HS256"},
+		},
+		{
+			name: "auth disabled, empty key → no error",
+			cfg:  Prest{},
 		},
 		{
 			name:           "short HMAC key with JWKS → key cleared, JWT stays on via JWKS",
@@ -115,7 +190,15 @@ func TestEnsureJWTConfig(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			ensureJWTConfig(&cfg)
+			err := ensureJWTConfig(&cfg)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				if tc.cfg.JWTKey != "" {
+					require.NotContains(t, err.Error(), tc.cfg.JWTKey, "error must not leak jwt.key")
+				}
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tc.wantAuthEnabled, cfg.AuthEnabled)
 			require.Equal(t, tc.wantDefaultJWT, cfg.EnableDefaultJWT)
 			require.Equal(t, tc.wantJWTKey, cfg.JWTKey)

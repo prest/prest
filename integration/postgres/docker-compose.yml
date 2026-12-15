@@ -283,6 +283,13 @@ services:
 
   tests:
     <<: *toolbox-service
+    # The go volumes plus the stack's prestd binary, which the startup tests
+    # exec with bad configs (integration/postgres/startup).
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - prestd-bin:/prestd-bin:ro
     depends_on:
       prestd:
         condition: service_healthy
@@ -311,6 +318,7 @@ services:
       PREST_ALLOWED_HOSTS_TEST_URL: http://prestd-timezone:3006
       PREST_REQUEST_ID_TEST_URL: http://prestd-timezone:3006
       PREST_REQUEST_SETTINGS_TEST_URL: http://prestd-auth:3002
+      PRESTD_BIN: /prestd-bin/prestd
     command: ["bash", "-x", "./testdata/runtest.sh", "./integration/suites/...", "./integration/postgres/..."]
 
 volumes:
