@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 	"golang.org/x/crypto/bcrypt"
 )
 

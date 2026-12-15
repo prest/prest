@@ -5,13 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/golang/mock/gomock"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/cache"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/plugins"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
+	"go.uber.org/mock/gomock"
 )
 
 func serveCRUDStack(t *testing.T, stack *CRUDStack, req *http.Request) (*httptest.ResponseRecorder, bool) {
