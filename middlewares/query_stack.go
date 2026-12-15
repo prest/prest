@@ -36,11 +36,14 @@ func NewQueryStack(cfg *config.Prest, perms adapters.ScriptPermissionsChecker) *
 	if qc.Restrict {
 		handlers = append(handlers, ScriptAccessControl(perms))
 	}
-	// A cache hit skips the rest of the stack, so it goes after auth and ACL.
+	// A cache hit skips the rest of the stack, so it goes after auth and ACL,
+	// and after the request settings when they are on: the cache reader keys
+	// on the settings the SQL sees (cacheAndSettings).
+	var cache negroni.Handler
 	if cfg.Cache.Enabled {
-		handlers = append(handlers, CacheMiddleware(&cfg.Cache, cfg.JWTWhiteList))
+		cache = CacheMiddleware(&cfg.Cache, cfg.JWTWhiteList)
 	}
-	return &QueryStack{handlers: withRequestSettings(handlers, cfg)}
+	return &QueryStack{handlers: append(handlers, cacheAndSettings(cfg, cache)...)}
 }
 
 // Handlers returns the negroni handlers for this stack.

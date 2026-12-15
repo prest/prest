@@ -412,7 +412,9 @@ func TestNewQueryStack_CacheAfterACL(t *testing.T) {
 		require.Equal(t, 1, calls)
 	})
 
-	t.Run("request settings stay last", func(t *testing.T) {
+	// The cache reader keys on the settings the SQL sees, so it runs after
+	// the settings middleware.
+	t.Run("cache reads after request settings", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := cachedAuthConfig(t, path)
@@ -421,9 +423,24 @@ func TestNewQueryStack_CacheAfterACL(t *testing.T) {
 		require.Len(t, handlers, 4)
 
 		req := httptest.NewRequest(http.MethodGet, path, nil)
-		_, ok := serveRequestSettings(t, req, handlers[len(handlers)-1])
-		require.True(t, ok)
+		_, ok := serveRequestSettings(t, req, handlers[len(handlers)-2])
+		require.True(t, ok, "the settings middleware comes just before the cache")
+		_, ok = serveRequestSettings(t, req, handlers[len(handlers)-1])
+		require.False(t, ok, "the cache is last and stores no settings")
 	})
+}
+
+// With pg.request_settings on, the cache of a script route keys on the
+// settings the SQL sees, and its reader and writer compute the same key.
+func TestNewQueryStack_CacheKeyedOnRequestSettings(t *testing.T) {
+	t.Parallel()
+
+	const path = "/_QUERIES/fulltable/get_all"
+	cfg := cachedAuthConfig(t, path)
+	cfg.PGRequestSettings = true
+	calls := 0
+	route := cachingRoute(cfg, &calls, NewQueryStack(cfg, stubScriptPerms{allow: true}).Handlers())
+	assertCacheKeyedOnRequestSettings(t, route, path, &calls)
 }
 
 // A blank register_admins entry must not match a token without a username.

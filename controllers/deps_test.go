@@ -1,6 +1,8 @@
 package controllers
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -154,4 +156,31 @@ func TestNewDepsFromConfig_DialectOptional(t *testing.T) {
 	withDialect := mock.New(t)
 	deps = NewDepsFromConfig(&config.Prest{Adapter: withDialect})
 	require.Equal(t, withDialect, deps.Dialect)
+}
+
+func TestNewHandlers_WiresExposeIntoCatalogRoutes(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	h := NewHandlers(Deps{
+		Catalog:  mockgen.NewMockCatalogQuerier(ctrl),
+		Builder:  mockgen.NewMockRequestQueryBuilder(ctrl),
+		Executor: mockgen.NewMockQueryExecutor(ctrl),
+		DB:       mockgen.NewMockDatabaseRegistry(ctrl),
+		Expose:   config.ExposeConf{Enabled: true, TableListing: false},
+	}, nil)
+
+	rec := httptest.NewRecorder()
+	h.Catalog.ListTablesByDatabaseAndSchema(rec, crudRequest(http.MethodGet, "/prest-test/public",
+		map[string]string{"database": "prest-test", "schema": "public"}))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, "unauthorized listing", decodeErrBody(t, rec))
+
+	rec = httptest.NewRecorder()
+	h.Table.Show(rec, crudRequest(http.MethodGet, "/show/prest-test/public/users",
+		map[string]string{"database": "prest-test", "schema": "public", "table": "users"}))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, "unauthorized listing", decodeErrBody(t, rec))
 }

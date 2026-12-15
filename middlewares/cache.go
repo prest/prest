@@ -31,15 +31,33 @@ import (
 // of a target's craft a request URL that reconstructs the target's exact
 // key. A fixed-length digest closes that off — matching it back to a
 // different real username requires a SHA-256 preimage.
+//
+// With pg.request_settings on, the SQL of a request also sees its settings
+// (claims, headers), so one user's response can depend on, say, a tenant
+// claim or header the username does not carry. The key then ends with
+// "&__prest_settings=" and a SHA-256 digest of the settings: the one the
+// settings middleware stored (cacheDigestKey, which leaves out the request-ID
+// header), or else a digest of all the settings in the context. Both digests
+// are fixed-length and follow the URL, so a RawQuery that echoes another
+// request's suffix only makes the key longer and cannot reproduce it. With no
+// settings the key is unchanged.
 func CacheKey(r *http.Request) string {
+	ctx := r.Context()
 	userName := ""
-	if userInfo := r.Context().Value(pctx.UserInfoKey); userInfo != nil {
+	if userInfo := ctx.Value(pctx.UserInfoKey); userInfo != nil {
 		if user, ok := userInfo.(auth.User); ok {
 			userName = user.Username
 		}
 	}
 	sum := sha256.Sum256([]byte(userName))
-	return r.URL.String() + "?__prest_user=" + hex.EncodeToString(sum[:])
+	key := r.URL.String() + "?__prest_user=" + hex.EncodeToString(sum[:])
+	if digest, ok := ctx.Value(cacheDigestKey{}).(string); ok {
+		return key + "&__prest_settings=" + digest
+	}
+	if settings, ok := pctx.RequestSettingsFromContext(ctx); ok {
+		return key + "&__prest_settings=" + settingsDigest(settings)
+	}
+	return key
 }
 
 // CacheMiddleware simple caching to avoid equal queries to the database

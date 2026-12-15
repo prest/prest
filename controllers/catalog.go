@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/config"
 )
 
 // CatalogHandler serves database, schema, and table listing endpoints.
@@ -18,6 +19,7 @@ type CatalogHandler struct {
 	db           adapters.DatabaseRegistry
 	registry     adapters.Registry
 	registryMode bool
+	expose       config.ExposeConf
 }
 
 func (h *CatalogHandler) ports(r *http.Request) (catalog adapters.CatalogQuerier, builder adapters.RequestQueryBuilder, executor adapters.QueryExecutor, db adapters.DatabaseRegistry) {
@@ -43,6 +45,7 @@ func NewCatalogHandler(deps Deps) *CatalogHandler {
 		db:           deps.DB,
 		registry:     deps.AdapterRegistry,
 		registryMode: deps.RegistryMode,
+		expose:       deps.Expose,
 	}
 }
 
@@ -222,6 +225,10 @@ func (h *CatalogHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 
 // ListTablesByDatabaseAndSchema lists tables for a database and schema.
 func (h *CatalogHandler) ListTablesByDatabaseAndSchema(w http.ResponseWriter, r *http.Request) {
+	if !h.expose.TableListingAllowed() {
+		jsonError(w, errUnauthorizedListing.Error(), http.StatusUnauthorized)
+		return
+	}
 	h = h.bound(r)
 	vars := pathVars(r)
 	database := vars["database"]

@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
+	"github.com/prest/prest/v2/config"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -460,4 +462,77 @@ func TestCatalogHandler_ListDatabases_Unavailable(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	require.Contains(t, rec.Body.String(), "database unavailable")
 	require.NotContains(t, rec.Body.String(), "10.0.0.5")
+}
+
+func decodeErrBody(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	return body["error"]
+}
+
+func TestCatalogHandler_ListTablesByDatabaseAndSchema_ExposeTablesDenied(t *testing.T) {
+	t.Parallel()
+
+	// No expectations on any mock: any adapter call fails the test.
+	for _, database := range []string{"prest-test", "unknown-db"} {
+		t.Run(database, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			h := NewCatalogHandler(Deps{
+				Catalog:  mockgen.NewMockCatalogQuerier(ctrl),
+				Builder:  mockgen.NewMockRequestQueryBuilder(ctrl),
+				Executor: mockgen.NewMockQueryExecutor(ctrl),
+				DB:       mockgen.NewMockDatabaseRegistry(ctrl),
+				Expose:   config.ExposeConf{Enabled: true, TableListing: false},
+			})
+			req := crudRequest(http.MethodGet, "/"+database+"/public", map[string]string{"database": database, "schema": "public"})
+			rec := httptest.NewRecorder()
+			h.ListTablesByDatabaseAndSchema(rec, req)
+
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+			require.Equal(t, "unauthorized listing", decodeErrBody(t, rec))
+		})
+	}
+}
+
+func TestCatalogHandler_ListTablesByDatabaseAndSchema_ExposeTablesAllowed(t *testing.T) {
+	t.Parallel()
+
+	for name, expose := range map[string]config.ExposeConf{
+		"zero value":          {},
+		"enabled and listing": {Enabled: true, TableListing: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			catalog := mockgen.NewMockCatalogQuerier(ctrl)
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			scanner := mockgen.NewMockScanner(ctrl)
+			db := mockDatabaseRegistry(ctrl)
+
+			builder.EXPECT().WhereByRequest(gomock.Any(), 3).Return("", nil, nil)
+			catalog.EXPECT().SchemaTablesWhere("").Return(" AND schemaname=$2")
+			catalog.EXPECT().SchemaTablesClause().Return("SELECT tablename FROM pg_tables WHERE table_catalog=$1")
+			catalog.EXPECT().SchemaTablesOrderBy("").Return("")
+			builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
+			builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
+			executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest-test", "public").Return(scanner)
+			scanner.EXPECT().Err().Return(nil)
+			scanner.EXPECT().Bytes().Return([]byte(`[{"tablename":"users"}]`))
+
+			h := NewCatalogHandler(Deps{Catalog: catalog, Builder: builder, Executor: executor, DB: db, Expose: expose})
+			req := crudRequest(http.MethodGet, "/prest-test/public", map[string]string{"database": "prest-test", "schema": "public"})
+			rec := httptest.NewRecorder()
+			h.ListTablesByDatabaseAndSchema(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Contains(t, rec.Body.String(), "users")
+		})
+	}
 }
