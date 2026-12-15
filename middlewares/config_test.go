@@ -59,6 +59,64 @@ func getWithToken(h http.Handler, path, token string) *httptest.ResponseRecorder
 	return rec
 }
 
+// getWithHeaders sends a GET to h with header, and with a bearer token unless
+// token is empty.
+func getWithHeaders(h http.Handler, path, token string, header http.Header) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	for name, values := range header {
+		req.Header[name] = values
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// assertCacheKeyedOnRequestSettings drives route, a cachingRoute whose stack
+// runs with pg.request_settings on and requires a token, through requests
+// that must and must not share a cache entry. calls is the route's counter.
+// The SQL sees the claims and headers, so a response cached for one of them
+// must never be served for another.
+func assertCacheKeyedOnRequestSettings(t *testing.T, route http.Handler, path string, calls *int) {
+	t.Helper()
+	token := func(extra map[string]any) string {
+		extra["UserInfo"] = map[string]any{} // no username: sub, if any, stands in
+		return signTestJWTWithClaims(t, testJWTHS256Key, extra)
+	}
+	tenant := func(v string) http.Header { return http.Header{"X-Tenant": {v}} }
+	step := func(desc, token string, header http.Header, hit bool, wantCalls int) {
+		t.Helper()
+		rec := getWithHeaders(route, path, token, header)
+		require.Equal(t, http.StatusOK, rec.Code, desc)
+		if hit {
+			require.Equal(t, "prestd", rec.Header().Get("Cache-Server"), desc)
+		} else {
+			require.Empty(t, rec.Header().Get("Cache-Server"), desc)
+		}
+		require.Equal(t, wantCalls, *calls, desc)
+	}
+
+	t1 := token(map[string]any{"sub": "s", "tenant_id": "t1"})
+	t2 := token(map[string]any{"sub": "s", "tenant_id": "t2"})
+	step("tenant t1 with X-Tenant a: miss", t1, tenant("a"), false, 1)
+	step("the same request: hit, so the reader and the writer share the key", t1, tenant("a"), true, 1)
+	step("same sub, tenant_id t2: miss", t2, tenant("a"), false, 2)
+	step("same token, X-Tenant b: miss", t1, tenant("b"), false, 3)
+
+	// Credential headers never reach the settings, so they do not split the key.
+	withCookie := tenant("a")
+	withCookie.Set("Cookie", "session=other")
+	step("same claims, different Cookie: hit", t1, withCookie, true, 3)
+
+	// Tokens with neither username nor sub share the user digest.
+	step("no sub or username, tenant_id t1: miss",
+		token(map[string]any{"tenant_id": "t1"}), tenant("a"), false, 4)
+	step("no sub or username, tenant_id t2: miss",
+		token(map[string]any{"tenant_id": "t2"}), tenant("a"), false, 5)
+}
+
 // A token without a username and a request without a token share a cache key,
 // so only the order of the layers keeps the cached response from the latter.
 func TestNew_CacheRunsAfterAuth(t *testing.T) {

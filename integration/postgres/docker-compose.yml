@@ -209,6 +209,53 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3004/_health || exit 1"]
       <<: *prestd-healthcheck
 
+  # Cache + pg.request_settings: a cached response must be keyed on the
+  # settings SQL sees (claims and headers), minus the generated request ID.
+  prestd-cache-settings:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest_cache_settings.toml
+      PREST_DEBUG: "true"
+      PREST_JWT_DEFAULT: "false"
+      PREST_AUTH_ENABLED: "true"
+      PREST_JWT_KEY: integration-test-secret-key-32b!!
+      PREST_PG_REQUEST_SETTINGS: "true"
+      # Every request gets an ID, so a cache hit proves the ID is left out
+      # of the key.
+      PREST_HTTP_REQUEST_ID_HEADER: X-Request-Id
+      PREST_HTTP_PORT: "3007"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3007/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  # [expose] with every listing off. The ACL is open, so a 401 on the
+  # catalog routes can only come from the exposure gate.
+  prestd-expose:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest_expose.toml
+      PREST_DEBUG: "true"
+      PREST_JWT_DEFAULT: "false"
+      PREST_AUTH_ENABLED: "false"
+      PREST_CACHE_ENABLED: "false"
+      PREST_ACCESS_RESTRICT: "false"
+      PREST_HTTP_PORT: "3008"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3008/_health || exit 1"]
+      <<: *prestd-healthcheck
+
   prestd-queries:
     <<: *prestd-service
     depends_on:
@@ -305,6 +352,10 @@ services:
         condition: service_healthy
       prestd-timezone:
         condition: service_healthy
+      prestd-cache-settings:
+        condition: service_healthy
+      prestd-expose:
+        condition: service_healthy
     environment:
       <<: *prest-env
       PREST_CONF: /workspace/testdata/prest.toml
@@ -319,6 +370,8 @@ services:
       PREST_REQUEST_ID_TEST_URL: http://prestd-timezone:3006
       PREST_REQUEST_SETTINGS_TEST_URL: http://prestd-auth:3002
       PRESTD_BIN: /prestd-bin/prestd
+      PREST_CACHE_SETTINGS_TEST_URL: http://prestd-cache-settings:3007
+      PREST_EXPOSE_TEST_URL: http://prestd-expose:3008
     command: ["bash", "-x", "./testdata/runtest.sh", "./integration/suites/...", "./integration/postgres/..."]
 
 volumes:

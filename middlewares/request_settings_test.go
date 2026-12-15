@@ -226,3 +226,143 @@ func TestNewQueryStack_RequestSettings(t *testing.T) {
 	_, ok = serveRequestSettings(t, req, stack.Handlers()...)
 	require.False(t, ok)
 }
+
+// tagHandler is a pass-through handler compared by identity.
+type tagHandler struct{ name string }
+
+func (*tagHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	next(w, r)
+}
+
+// The cache reads after the settings middleware when pg.request_settings is
+// on, so the reader keys on the settings the SQL sees; with it off, the order
+// is unchanged.
+func TestCacheAndSettings_Order(t *testing.T) {
+	t.Parallel()
+
+	cacheH, mid := &tagHandler{"cache"}, &tagHandler{"mid"}
+	off, on := &config.Prest{}, &config.Prest{PGRequestSettings: true}
+	isSettings := func(t *testing.T, h negroni.Handler) {
+		t.Helper()
+		_, ok := serveRequestSettings(t, httptest.NewRequest(http.MethodGet, "/", nil), h)
+		require.True(t, ok, "expected the request settings middleware")
+	}
+
+	got := cacheAndSettings(off, cacheH, mid)
+	require.Len(t, got, 2)
+	require.Same(t, cacheH, got[0])
+	require.Same(t, mid, got[1])
+
+	got = cacheAndSettings(on, cacheH, mid)
+	require.Len(t, got, 3)
+	require.Same(t, mid, got[0])
+	isSettings(t, got[1])
+	require.Same(t, cacheH, got[2])
+
+	// A nil cache (the query stack with the cache disabled) is left out.
+	got = cacheAndSettings(off, nil, mid)
+	require.Len(t, got, 1)
+	require.Same(t, mid, got[0])
+	require.Empty(t, cacheAndSettings(off, nil))
+	got = cacheAndSettings(on, nil)
+	require.Len(t, got, 1)
+	isSettings(t, got[0])
+
+	// A plugin middleware runs before the settings, so its changes reach the
+	// SQL and the cache key alike.
+	t.Run("the cache reads the request as the plugins left it", func(t *testing.T) {
+		t.Parallel()
+
+		const path = "/prest/public/test"
+		cfg := &config.Prest{
+			PGRequestSettings: true,
+			Cache: cache.Config{
+				Enabled:     true,
+				Time:        5,
+				StoragePath: t.TempDir(),
+				Endpoints:   []cache.Endpoint{{Enabled: true, Endpoint: path, Time: 5}},
+			},
+		}
+		pluginOutput := "1"
+		plugin := negroni.HandlerFunc(func(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+			r.Header.Set("X-Plugin", pluginOutput)
+			next(w, r)
+		})
+		calls, seenHeaders := 0, ""
+		n := negroni.New(cacheAndSettings(cfg, CacheMiddleware(&cfg.Cache, nil), plugin)...)
+		n.UseHandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			settings, _ := pctx.RequestSettingsFromContext(r.Context())
+			seenHeaders = settings[pctx.RequestHeadersSetting]
+			cfg.Cache.BuntSet(CacheKey(r), "[]")
+			_, _ = w.Write([]byte("[]"))
+		})
+		get := func() *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			n.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			return rec
+		}
+
+		require.Empty(t, get().Header().Get("Cache-Server"))
+		require.Contains(t, seenHeaders, `"x-plugin":"1"`)
+		require.Equal(t, "prestd", get().Header().Get("Cache-Server"), "same plugin output: hit")
+		require.Equal(t, 1, calls)
+		pluginOutput = "2"
+		require.Empty(t, get().Header().Get("Cache-Server"), "different plugin output: miss")
+		require.Equal(t, 2, calls)
+	})
+}
+
+// cacheDigest runs a GET with the given request ID and X-Tenant through h and
+// returns the cache digest and the settings it stored.
+func cacheDigest(t *testing.T, h negroni.Handler, requestID, tenant string) (string, pctx.RequestSettings) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/prest/public/test", nil)
+	req.Header.Set("X-Request-Id", requestID)
+	req.Header.Set("X-Tenant", tenant)
+	var (
+		digest   string
+		settings pctx.RequestSettings
+	)
+	n := negroni.New(h)
+	n.UseHandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		digest, _ = r.Context().Value(cacheDigestKey{}).(string)
+		settings, _ = pctx.RequestSettingsFromContext(r.Context())
+	})
+	n.ServeHTTP(httptest.NewRecorder(), req)
+	require.Regexp(t, `^[0-9a-f]{64}$`, digest)
+	return digest, settings
+}
+
+// The SQL sees the request-ID header, but the cache digest leaves it out:
+// it differs on every request and would make every request a miss.
+func TestRequestSettings_CacheDigestExcludesRequestIDHeader(t *testing.T) {
+	t.Parallel()
+
+	// The header name is configured in any case.
+	for _, name := range []string{"X-Request-Id", "x-request-id"} {
+		t.Run("configured as "+name, func(t *testing.T) {
+			t.Parallel()
+
+			h := requestSettings(name)
+			first, settings := cacheDigest(t, h, "id-1", "a")
+			second, _ := cacheDigest(t, h, "id-2", "a")
+			require.Equal(t, first, second, "only the request ID differs")
+			require.Contains(t, settings[pctx.RequestHeadersSetting], `"x-request-id":"id-1"`,
+				"the SQL still sees the request ID")
+			other, _ := cacheDigest(t, h, "id-1", "b")
+			require.NotEqual(t, first, other, "X-Tenant differs")
+		})
+	}
+
+	t.Run("not configured", func(t *testing.T) {
+		t.Parallel()
+
+		h := requestSettings("")
+		first, _ := cacheDigest(t, h, "id-1", "a")
+		second, _ := cacheDigest(t, h, "id-2", "a")
+		require.NotEqual(t, first, second, "an unconfigured header is an ordinary header")
+		other, _ := cacheDigest(t, h, "id-1", "b")
+		require.NotEqual(t, first, other, "X-Tenant differs")
+	})
+}

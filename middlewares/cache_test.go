@@ -1,15 +1,21 @@
 package middlewares
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/prest/prest/v2/cache"
-	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/negroni/v3"
+
+	"github.com/prest/prest/v2/cache"
+	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/controllers/auth"
 )
 
 func TestCacheMiddleware_Disabled(t *testing.T) {
@@ -128,6 +134,135 @@ func TestCacheMiddleware_CacheLookup(t *testing.T) {
 		require.True(t, called, "bob must recompute the response, not receive alice's cached one")
 		require.Empty(t, rec.Header().Get("Cache-Server"))
 	})
+}
+
+// settingsInput is what a request carries into its settings: the verified
+// claims and the headers, in the order they are added.
+type settingsInput struct {
+	claims  string
+	headers [][2]string
+}
+
+// cacheKeyBuilders build the cache key of a GET by user "s" carrying in, once
+// with the settings put in the context directly (no digest there, so CacheKey
+// digests the settings itself) and once through the settings middleware,
+// which stores the digest.
+func cacheKeyBuilders() map[string]func(t *testing.T, in settingsInput) string {
+	const path = "/prest/public/test"
+	return map[string]func(t *testing.T, in settingsInput) string{
+		"fallback: settings in the context, no digest": func(t *testing.T, in settingsInput) string {
+			t.Helper()
+			headers := map[string]string{}
+			for _, h := range in.headers {
+				headers[strings.ToLower(h[0])] = h[1]
+			}
+			headersJSON, err := json.Marshal(headers)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			ctx := withUser(req.Context(), auth.User{Username: "s"})
+			ctx = pctx.WithRequestSettings(ctx, pctx.RequestSettings{
+				pctx.RequestMethodSetting:    http.MethodGet,
+				pctx.RequestPathSetting:      path,
+				pctx.RequestHeadersSetting:   string(headersJSON),
+				pctx.RequestJWTClaimsSetting: in.claims,
+			})
+			return CacheKey(req.WithContext(ctx))
+		},
+		"digest in the context: through requestSettings": func(t *testing.T, in settingsInput) string {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			for _, h := range in.headers {
+				req.Header.Add(h[0], h[1])
+			}
+			ctx := withUser(req.Context(), auth.User{Username: "s"})
+			ctx = context.WithValue(ctx, pctx.JWTClaimsKey, json.RawMessage(in.claims))
+			key := ""
+			n := negroni.New(requestSettings(""))
+			n.UseHandlerFunc(func(_ http.ResponseWriter, r *http.Request) { key = CacheKey(r) })
+			n.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+			require.NotEmpty(t, key)
+			return key
+		},
+	}
+}
+
+// The SQL of a request sees its settings, so two requests by one user on one
+// URL whose settings differ must not share a cached response.
+func TestCacheKey_RequestSettings(t *testing.T) {
+	t.Parallel()
+
+	tenantA := [][2]string{{"X-Tenant", "a"}}
+	for name, key := range cacheKeyBuilders() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			base := key(t, settingsInput{claims: `{"sub":"s","tenant_id":"t1"}`, headers: tenantA})
+			require.Equal(t, base, key(t, settingsInput{claims: `{"sub":"s","tenant_id":"t1"}`, headers: tenantA}),
+				"equal settings built separately share the key")
+			require.NotEqual(t, base, key(t, settingsInput{claims: `{"sub":"s","tenant_id":"t2"}`, headers: tenantA}),
+				"claims differing only in tenant_id")
+			require.NotEqual(t,
+				key(t, settingsInput{claims: `{"tenant_id":"t1"}`, headers: tenantA}),
+				key(t, settingsInput{claims: `{"tenant_id":"t2"}`, headers: tenantA}),
+				"claims with neither username nor sub")
+			require.NotEqual(t, base, key(t, settingsInput{claims: `{"sub":"s","tenant_id":"t1"}`, headers: [][2]string{{"X-Tenant", "b"}}}),
+				"headers differing only in X-Tenant")
+		})
+	}
+
+	t.Run("digest in the context: header order and credential headers", func(t *testing.T) {
+		t.Parallel()
+
+		key := cacheKeyBuilders()["digest in the context: through requestSettings"]
+		const claims = `{"sub":"s","tenant_id":"t1"}`
+		base := key(t, settingsInput{claims: claims, headers: [][2]string{{"X-Tenant", "a"}, {"Accept", "text/csv"}}})
+		require.Equal(t, base, key(t, settingsInput{claims: claims, headers: [][2]string{{"Accept", "text/csv"}, {"X-Tenant", "a"}}}),
+			"the order headers arrive in does not matter")
+		require.Equal(t, base, key(t, settingsInput{claims: claims, headers: [][2]string{
+			{"X-Tenant", "a"}, {"Accept", "text/csv"}, {"Authorization", "Bearer other"},
+		}}), "credential headers never reach the settings, so equal claims share the key")
+	})
+}
+
+// With no settings the key is exactly what it was before settings were keyed;
+// with settings it gains a fixed-length digest suffix.
+func TestCacheKey_WithoutSettingsUnchanged(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequest(http.MethodGet, "/prest/public/test?_page=2", nil)
+	req = req.WithContext(withUser(req.Context(), auth.User{Username: "alice"}))
+	sum := sha256.Sum256([]byte("alice"))
+	want := "/prest/public/test?_page=2" + "?__prest_user=" + hex.EncodeToString(sum[:])
+	require.Equal(t, want, CacheKey(req))
+
+	withSettings := req.WithContext(pctx.WithRequestSettings(req.Context(),
+		pctx.RequestSettings{pctx.RequestMethodSetting: http.MethodGet}))
+	key := CacheKey(withSettings)
+	require.True(t, strings.HasPrefix(key, want+"&__prest_settings="), key)
+	require.Regexp(t, `^[0-9a-f]{64}$`, strings.TrimPrefix(key, want+"&__prest_settings="))
+}
+
+// TestCacheKey_rawQueryCannotForgeSettings: Go keeps an unescaped "?" in
+// RawQuery, so an attacker can echo a victim's whole key suffix in the URL.
+// The digests are fixed-length and appended after the URL, so the forged key
+// is always longer than the victim's.
+func TestCacheKey_rawQueryCannotForgeSettings(t *testing.T) {
+	t.Parallel()
+
+	const path = "/prest/public/test"
+	keyFor := func(target, tenant string) string {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		ctx := withUser(req.Context(), auth.User{Username: "s"})
+		ctx = pctx.WithRequestSettings(ctx, pctx.RequestSettings{
+			pctx.RequestJWTClaimsSetting: `{"sub":"s","tenant_id":"` + tenant + `"}`,
+		})
+		return CacheKey(req.WithContext(ctx))
+	}
+	victimKey := keyFor(path, "victim")
+	attackerKey := keyFor(victimKey, "attacker")
+
+	require.True(t, strings.HasPrefix(attackerKey, victimKey))
+	require.NotEqual(t, victimKey, attackerKey)
 }
 
 // TestCacheKey_rawQueryCannotForgeIdentity guards against key collisions via

@@ -4,10 +4,12 @@ import (
 	"net/http"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/config"
 )
 
 // TableHandler serves table metadata endpoints.
 type TableHandler struct {
+	expose   config.ExposeConf
 	executor adapters.QueryExecutor
 	db       adapters.DatabaseRegistry
 }
@@ -36,6 +38,10 @@ func NewTableHandler(executor adapters.QueryExecutor, db adapters.DatabaseRegist
 
 // Show returns information about a table.
 func (h *TableHandler) Show(w http.ResponseWriter, r *http.Request) {
+	if !h.expose.TableListingAllowed() {
+		jsonError(w, errUnauthorizedListing.Error(), http.StatusUnauthorized)
+		return
+	}
 	h = h.bound(r)
 	vars := pathVars(r)
 	database := vars["database"]

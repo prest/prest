@@ -113,3 +113,12 @@ CREATE VIEW request_settings_view AS SELECT
     current_setting('request.path', true) AS path,
     current_setting('request.headers', true)::json->>'x-tenant' AS tenant,
     current_setting('request.jwt.claims', true)::json->'UserInfo'->>'username' AS username;
+
+-- Cache + pg.request_settings fixtures (integration/suites/controllers). The
+-- view filters rows on the request's tenant_id claim, standing in for an RLS
+-- policy: the test role is a superuser, and superusers bypass RLS.
+CREATE TABLE request_settings_tenant_rows(id serial PRIMARY KEY, tenant_id text NOT NULL, note text);
+INSERT INTO request_settings_tenant_rows(tenant_id, note) VALUES ('t1', 't1 row'), ('t2', 't2 row');
+CREATE VIEW request_settings_tenant_view AS
+    SELECT id, tenant_id, note FROM request_settings_tenant_rows
+    WHERE tenant_id = current_setting('request.jwt.claims', true)::json->>'tenant_id';

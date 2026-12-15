@@ -85,6 +85,21 @@ func CacheServerURL(t *testing.T) string {
 	return envURL(t, "PREST_CACHE_TEST_URL")
 }
 
+// CacheRequestSettingsServerURL returns the base URL for the prestd service
+// with cache, auth and pg.request_settings on (testdata/prest_cache_settings.toml),
+// used to test that cached responses are keyed on the request settings.
+func CacheRequestSettingsServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_CACHE_SETTINGS_TEST_URL")
+}
+
+// ExposeServerURL returns the base URL for the prestd service with [expose]
+// enabled and every listing off (testdata/prest_expose.toml).
+func ExposeServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_EXPOSE_TEST_URL")
+}
+
 func envURL(t *testing.T, key string) string {
 	t.Helper()
 	u := strings.TrimSpace(os.Getenv(key))
