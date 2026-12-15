@@ -108,7 +108,7 @@ stays the home for TDD rules.
   inserts its own `UniqueName` rows and touches only those. Seed rows from
   `testdata/schema.sql` are never updated or deleted.
 
-`helpers.UniqueName(t, prefix)` returns `<prefix>_<8 hex>` (lowercase
+`helpers.UniqueName(t, prefix)` returns `<prefix>_<32 hex>` (lowercase
 `[a-z0-9_]`, at most 63 bytes, unique across goroutines and packages). Use it
 for row values, names, registry names and roles.
 `helpers.LoadTestConfig` is parallel-safe; clone slices/maps before mutating

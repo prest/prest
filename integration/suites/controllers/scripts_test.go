@@ -14,22 +14,28 @@ import (
 )
 
 // deleteScriptRows removes, when a test ends, the test7 rows it wrote under a
-// unique name through the delete_all script. Best effort; it only ever targets
-// the caller's own unique name.
-func deleteScriptRows(t *testing.T, base, name string) {
+// unique name through the given delete script (delete_all interpolates and so
+// screens the value; delete_bound binds it, for names the screen refuses). It
+// only ever targets the caller's own unique name, and fails the test when the
+// cleanup request does not succeed.
+func deleteScriptRows(t *testing.T, base, script, name string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodDelete,
-		base+"/_QUERIES/fulltable/delete_all?field1="+url.QueryEscape(name), nil)
+		base+"/_QUERIES/fulltable/"+script+"?field1="+url.QueryEscape(name), nil)
 	if err != nil {
-		t.Logf("cleanup of test7 rows %q: %v", name, err)
+		t.Errorf("cleanup of test7 rows %q: %v", name, err)
 		return
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Logf("cleanup of test7 rows %q: %v", name, err)
+		t.Errorf("cleanup of test7 rows %q: %v", name, err)
 		return
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Errorf("cleanup of test7 rows %q via %s: status %d: %s", name, script, resp.StatusCode, body)
+	}
 }
 
 func TestExecuteScriptQuery(t *testing.T) {
@@ -37,7 +43,7 @@ func TestExecuteScriptQuery(t *testing.T) {
 	base := helpers.ServerURL(t)
 	// The written row is this test's own (unique name); seed rows of test7 are never changed.
 	written := helpers.UniqueName(t, "script_query")
-	t.Cleanup(func() { deleteScriptRows(t, base, written) })
+	t.Cleanup(func() { deleteScriptRows(t, base, "delete_all", written) })
 
 	var testCases = []struct {
 		description string
@@ -68,7 +74,7 @@ func TestExecuteFromScripts(t *testing.T) {
 	d := helpers.UniqueName(t, "script_d")
 	t.Cleanup(func() {
 		for _, name := range []string{a, c, d} {
-			deleteScriptRows(t, base, name)
+			deleteScriptRows(t, base, "delete_all", name)
 		}
 	})
 
@@ -695,7 +701,7 @@ func TestExecuteFromScripts_BoundWriteVerbs(t *testing.T) {
 	// The name carries a unique suffix so this row is the test's own; the
 	// keyword "do" plus spaces is kept, since it is what the screen would refuse.
 	name := "bound do write " + helpers.UniqueName(t, "bound")
-	t.Cleanup(func() { deleteScriptRows(t, base, name) })
+	t.Cleanup(func() { deleteScriptRows(t, base, "delete_bound", name) })
 	const (
 		surname = "sobrenome do teste"
 		updated = "atualizado do teste"

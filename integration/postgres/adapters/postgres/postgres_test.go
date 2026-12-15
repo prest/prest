@@ -790,13 +790,14 @@ func TestUpdate(t *testing.T) {
 	// Expected: no error and a response body; seed rows stay untouched.
 	t.Log("Update data into a table")
 	own := seedOwnRow(t, testCfg, "adapter_update")
-	sc := testCfg.Adapter.Update(`UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, own+"_tester", own)
+	sc := testCfg.Adapter.Update(`UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, own, own+"_tester")
 	if sc.Err() != nil {
 		t.Errorf("expected no errors, but got: %s", sc.Err())
 	}
 
-	if len(sc.Bytes()) < 1 {
-		t.Errorf("expected a valid response body, but got %s", string(sc.Bytes()))
+	// Exactly the own row is renamed; a no-op UPDATE fails here.
+	if !strings.Contains(string(sc.Bytes()), `"rows_affected":1`) {
+		t.Errorf("expected rows_affected 1, but got %s", string(sc.Bytes()))
 	}
 
 	for _, tc := range testCases {
@@ -831,13 +832,14 @@ func TestUpdateCtx(t *testing.T) {
 	// Expected: no error and a response body; seed rows stay untouched.
 	t.Log("Update data into a table")
 	own := seedOwnRow(t, testCfg, "adapter_update_ctx")
-	sc := testCfg.Adapter.UpdateCtx(ctx, `UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, own+"_tester", own)
+	sc := testCfg.Adapter.UpdateCtx(ctx, `UPDATE "prest-test"."public"."test" SET "name"=$2 WHERE "name"=$1`, own, own+"_tester")
 	if sc.Err() != nil {
 		t.Errorf("expected no errors, but got: %s", sc.Err())
 	}
 
-	if len(sc.Bytes()) < 1 {
-		t.Errorf("expected a valid response body, but got %s", string(sc.Bytes()))
+	// Exactly the own row is renamed; a no-op UPDATE fails here.
+	if !strings.Contains(string(sc.Bytes()), `"rows_affected":1`) {
+		t.Errorf("expected rows_affected 1, but got %s", string(sc.Bytes()))
 	}
 
 	for _, tc := range testCases {

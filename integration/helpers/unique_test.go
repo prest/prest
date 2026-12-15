@@ -12,7 +12,7 @@ var uniqueRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 func TestUniqueNameFormat(t *testing.T) {
 	t.Parallel()
 	got := UniqueName(t, "crud_insert")
-	if !regexp.MustCompile(`^crud_insert_[0-9a-f]{8}$`).MatchString(got) {
+	if !regexp.MustCompile(`^crud_insert_[0-9a-f]{32}$`).MatchString(got) {
 		t.Fatalf("unexpected format: %q", got)
 	}
 }
@@ -31,7 +31,7 @@ func TestUniqueNameLengthCap(t *testing.T) {
 func TestUniqueNameSanitizes(t *testing.T) {
 	t.Parallel()
 	got := UniqueName(t, "A-b.c")
-	if !regexp.MustCompile(`^a_b_c_[0-9a-f]{8}$`).MatchString(got) {
+	if !regexp.MustCompile(`^a_b_c_[0-9a-f]{32}$`).MatchString(got) {
 		t.Fatalf("unexpected sanitization: %q", got)
 	}
 	if got := UniqueName(t, "é"); !uniqueRe.MatchString(got) {

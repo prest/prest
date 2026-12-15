@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
@@ -41,7 +40,7 @@ func TestMySQLSameHostAllowList_WritesAreIsolated(t *testing.T) {
 	// A row written through /other/other/tags is found there and cannot be
 	// reached through the shop entry.
 	base := helpers.ServerURL(t)
-	name := fmt.Sprintf("samehost-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "samehost")
 	q := base + "/other/other/tags?name=$eq." + url.QueryEscape(name)
 	t.Cleanup(func() {
 		testutils.DoRequest(t, q, nil, http.MethodDelete, http.StatusOK, "cleanup tag", "rows_affected")
@@ -120,7 +119,7 @@ func TestMySQLSameHostAllowList_AllWritesPinned(t *testing.T) {
 	// Update, delete and batch insert through the shop entry cannot touch
 	// other's rows; the seeded row is unchanged afterwards.
 	base := helpers.ServerURL(t)
-	name := fmt.Sprintf("samehost-w-%d", time.Now().UnixNano())
+	name := helpers.UniqueName(t, "samehost_w")
 	own := base + "/other/other/tags?name=$eq." + url.QueryEscape(name)
 	cross := base + "/shop/other/tags?name=$eq." + url.QueryEscape(name)
 	t.Cleanup(func() {

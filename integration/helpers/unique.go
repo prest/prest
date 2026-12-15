@@ -10,14 +10,14 @@ import (
 // uniqueMaxLen is the Postgres identifier limit; names stay within it.
 const uniqueMaxLen = 63
 
-// UniqueName returns "<sanitized prefix>_<8 lowercase hex>" for the row
+// UniqueName returns "<sanitized prefix>_<32 lowercase hex>" for the row
 // values, names, registry names and roles a test creates, so tests running in
 // parallel (and packages running at the same time) never collide.
 // The prefix is lowercased and every char outside [a-z0-9_] becomes '_'. The
 // result matches ^[a-z0-9_]+$ and is at most 63 bytes (the prefix is truncated).
 func UniqueName(t testing.TB, prefix string) string {
 	t.Helper()
-	var b [4]byte
+	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		t.Fatalf("unique name: %v", err)
 	}

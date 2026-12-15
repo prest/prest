@@ -36,6 +36,8 @@ func TestMySQLInsertUpdateDelete(t *testing.T) {
 	base := helpers.ServerURL(t)
 	// Unique name so parallel tests and other runs never share this row.
 	name := helpers.UniqueName(t, "bea")
+	// Removes the row even when a step below fails; the DELETE step stays the check.
+	cleanupItems(t, base, name)
 	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "qty": 4}, http.MethodPost, http.StatusCreated, "insert", name)
 	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, nil, http.MethodGet, http.StatusOK, "read inserted", name)
 	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, map[string]any{"qty": 9}, http.MethodPatch, http.StatusOK, "update", "rows_affected")
@@ -61,6 +63,8 @@ func TestMySQLJSONObjectInsertAndPatch(t *testing.T) {
 	base := helpers.ServerURL(t)
 	// Unique name so parallel tests and other runs never share this row.
 	name := helpers.UniqueName(t, "socks")
+	// Removes the row even when a step below fails; the DELETE step stays the check.
+	cleanupItems(t, base, name)
 	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "qty": 5, "meta": map[string]any{"kind": "apparel"}}, http.MethodPost, http.StatusCreated, "insert json", "apparel")
 	testutils.DoRequest(t, base+"/shop/shop/items?meta->>kind:jsonb=apparel", nil, http.MethodGet, http.StatusOK, "filter json", name)
 	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, map[string]any{"meta": map[string]any{"kind": "shoes"}}, http.MethodPatch, http.StatusOK, "patch json", "rows_affected")
@@ -160,14 +164,19 @@ func TestMySQLDateTimeRoundTrip(t *testing.T) {
 	// DATETIME is rendered without a zone and DATE without a time part, and the
 	// DATETIME string is accepted back unchanged by a PATCH.
 	base := helpers.ServerURL(t)
+	// The test writes its own row, so the shared seed row ada is never patched.
+	name := helpers.UniqueName(t, "datetime")
+	cleanupItems(t, base, name)
+	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "created_at": "2026-10-07 13:45:01.123", "day": "2026-10-07"}, http.MethodPost, http.StatusCreated, "insert datetime", name)
+
 	var rows []map[string]any
-	testutils.DoRequestJSON(t, base+"/shop/shop/items?name=ada&_select=created_at,day", nil, http.MethodGet, http.StatusOK, "read datetime", &rows)
+	testutils.DoRequestJSON(t, base+"/shop/shop/items?name=$eq."+name+"&_select=created_at,day", nil, http.MethodGet, http.StatusOK, "read datetime", &rows)
 	require.Len(t, rows, 1)
 	require.Equal(t, "2026-10-07T13:45:01.123", rows[0]["created_at"])
 	require.Equal(t, "2026-10-07", rows[0]["day"])
 
 	// Writing the returned value back must succeed (no 'Z' suffix MySQL rejects).
-	testutils.DoRequest(t, base+"/shop/shop/items?name=ada", map[string]any{"created_at": rows[0]["created_at"]}, http.MethodPatch, http.StatusOK, "patch datetime", "rows_affected")
+	testutils.DoRequest(t, base+"/shop/shop/items?name=$eq."+name, map[string]any{"created_at": rows[0]["created_at"]}, http.MethodPatch, http.StatusOK, "patch datetime", "rows_affected")
 }
 
 func TestMySQLNoAccessSchemaIs404(t *testing.T) {
@@ -220,4 +229,16 @@ func TestMySQLLargeIntegers(t *testing.T) {
 	})
 	testutils.DoRequest(t, base+"/shop/shop/items", map[string]any{"name": name, "big": int64(9007199254740993)}, http.MethodPost, http.StatusCreated, "insert big", "9007199254740993")
 	testutils.DoRequest(t, base+"/shop/shop/items?name="+name, nil, http.MethodGet, http.StatusOK, "read big", `"big":9007199254740993`)
+}
+
+// cleanupItems deletes, when the test ends, the shop.items rows named name (the
+// caller's own unique name). It runs even when the test failed half way.
+func cleanupItems(t *testing.T, base, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		status, body := rawRequest(t, http.MethodDelete, base+"/shop/shop/items?name=$eq."+name, nil)
+		if status != http.StatusOK {
+			t.Errorf("cleanup of items row %q: status %d: %s", name, status, body)
+		}
+	})
 }
