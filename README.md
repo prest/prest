@@ -16,10 +16,15 @@ It supports PostgreSQL 9.5+ (the default) and TimescaleDB. It also supports MySQ
 Run pREST against your Postgres database:
 
 ```sh
-docker run -p 3000:3000 \
+docker run -p 127.0.0.1:3000:3000 \
+  --add-host=host.docker.internal:host-gateway \
   -e PREST_PG_URL='postgres://user:pass@host.docker.internal:5432/mydb?sslmode=disable' \
   prest/prest
 ```
+
+On Linux, `--add-host` makes `host.docker.internal` reach the host. Docker Desktop doesn't need it but accepts it. Postgres must accept connections from the container: check `listen_addresses` and `pg_hba.conf`.
+
+Auth is off by default, so this example listens only on `127.0.0.1`. Before you expose pREST on a network, turn on [auth and ACLs](https://docs.prestd.com/get-started/configuring-prest).
 
 Then query any table:
 
@@ -37,6 +42,6 @@ The full documentation is at **[docs.prestd.com](https://docs.prestd.com/)**, in
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Development Guide](https://docs.prestd.com/get-prest/development-guide), and sign the [CLA](https://cla-assistant.io/prest/prest). Contributors run `make test-unit` for unit tests and `make test-integration` for the Docker integration suites.
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Development Guide](https://docs.prestd.com/get-prest/development-guide), and sign the [CLA](https://cla-assistant.io/prest/prest). Run the unit tests with `make test-unit`. The integration suites run in Docker, one target per engine: `make test-integration` (PostgreSQL only), `make test-integration-timescaledb` and `make test-integration-mysql`.
 
 Ask questions in [GitHub Discussions](https://github.com/prest/prest/discussions) or on [Discord](https://discord.gg/JnRjvu39w8).
