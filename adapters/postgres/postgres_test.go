@@ -708,6 +708,19 @@ func TestGroupByClause(t *testing.T) {
 			url:   "/?_groupby=pg_sleep(1)",
 			empty: true,
 		},
+		{
+			// GHSA-p3g9-5vc2-f2f9 variant 1: two fields with an odd quote count
+			// rejoin into one literal plus a predicate on a hidden column.
+			name: "split quote across two function fields rejected",
+			url: "/?_groupby=coalesce(%27a),coalesce(%27%20IS%20NOT%20NULL%20AND%20id%20BETWEEN%201%20AND%202" +
+				"%20AND%20ssn%20BETWEEN%20%27123%27%20AND%20%27124%27)",
+			empty: true,
+		},
+		{
+			name:  "unbalanced quote in function expression rejected",
+			url:   "/?_groupby=coalesce(%27a)",
+			empty: true,
+		},
 	}
 
 	for _, tc := range testCases {

@@ -71,7 +71,7 @@ func (adapter *postgres) SomeClause(r *http.Request) (string, error) {
 }
 ```
 
-`TimeBucketClause` is the older form: it is part of `RequestQueryBuilder`, the Postgres and MySQL adapters return an empty result, and TimescaleDB overrides it. When you override an existing port method like this, comment the no-op with the engine that implements it. Do not add new features this way, because that means adding a method to an existing port.
+`TimeBucketClause` is the older form: it is part of `RequestQueryBuilder`, the Postgres and MySQL adapters return an empty result, and TimescaleDB overrides it. Do not add new features this way, because that means adding a method to an existing port.
 
 Test both sides: the adapter with the feature and the one without it.
 
@@ -115,7 +115,7 @@ type TableHandler struct {
 - Use the standard library first, then dependencies already in `go.mod`. Justify a new one.
 - Wrap errors with `%w` and context. Log with `slog`.
 - Keep the runtime **stateless**: no mutable package-level state in `cmd/`, handlers or adapters. Pass config and dependencies through constructors, the Cobra command context or the request.
-- Comment only non-obvious logic.
+- Never add or edit code comments in non-test code. Explain a change in the commit message or PR, not in the source. Comments in `*_test.go` files and test fixtures are allowed (integration tests require them, see [prest-integration-tests](../skills/prest-integration-tests/SKILL.md)). Directive comments the toolchain reads (`//go:build`, `//go:generate`, `//nolint`) are not prose and stay allowed.
 - Close resources (`rows.Close`, response bodies), avoid needless allocations and repeated queries on hot paths, and preserve the thread-safety of cache, middleware and shared code.
 - When refactoring legacy code, move engine coupling behind an existing port; do not add a second access path.
 - Plugins load at runtime. Keep their surface compatible with existing middleware and route conventions.

@@ -18,10 +18,13 @@ CREATE TABLE testjson(name text, data jsonb);
 CREATE TABLE testarray(id serial, data character varying(250)[]);
 CREATE TABLE test_empty_table(id serial, data character varying(250)[]);
 CREATE TABLE test_group_by_table(id serial, name text, age integer, salary int);
+-- Read limited to id, name in prest.toml; ssn and salary stay hidden (GHSA-p3g9-5vc2-f2f9).
+CREATE TABLE groupby_restricted(id serial PRIMARY KEY, name text, ssn text, salary int);
 CREATE TABLE prest_users(id serial, username text, password text);
 
 -- Inserts
 INSERT INTO test (name) VALUES ('prest tester');
+INSERT INTO groupby_restricted(name, ssn, salary) VALUES ('alice', '123-45-6789', 1000), ('bob', '555-00-1111', 2000);
 INSERT INTO "Reply" (name) VALUES ('prest tester');
 INSERT INTO "TestCase" (name) VALUES ('prest tester');
 INSERT INTO test (name) VALUES ('tester02');

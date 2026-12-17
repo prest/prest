@@ -38,10 +38,25 @@ func TestIsSafeSQLExpression(t *testing.T) {
 		{"abs((SELECT 1 FROM pg_sleep(3)))", false},
 		{"upper(name) UNION SELECT current_user", false},
 		{"coalesce(nullif(name, ''), 'x')", false},
+
+		// GHSA-p3g9-5vc2-f2f9: groupByParts splits _groupby on "," and joins the
+		// validated fields back with ",", so a field with an odd number of quotes
+		// leaves a literal open that swallows the next field and turns it into a
+		// boolean predicate on a hidden column.
+		{"coalesce('a)", false},
+		{"coalesce(' IS NOT NULL AND id BETWEEN 1 AND 2 AND ssn BETWEEN '123' AND '124')", false},
+		{"coalesce('''a)", false},
+		{"coalesce('a''')", true},
+		{"upper('it''s')", true},
+		{`coalesce(E'\')`, false},
+		{"lower(name)", true},
+		{"date_trunc('day', created_at)", true},
+		{"extract(year FROM ts)", true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
+			t.Parallel()
 			result := isSafeSQLExpression(tt.expr)
 			require.Equal(t, tt.expected, result, "expr=%s", tt.expr)
 		})

@@ -27,6 +27,18 @@ func TestRequestColumns(t *testing.T) {
 	require.Equal(t, []adapters.JoinTarget{{Table: "tags"}}, got.JoinTargets)
 }
 
+// TestRequestColumns_GroupByArithmeticArg locks in that a column inside an
+// arithmetic function argument is listed for the ACL check
+// (GHSA-p3g9-5vc2-f2f9).
+func TestRequestColumns_GroupByArithmeticArg(t *testing.T) {
+	t.Parallel()
+
+	got, err := New(testCfg()).(*Adapter).RequestColumns(
+		httptest.NewRequest(http.MethodGet, "/shop/shop/items?_count=*&_groupby=abs(salary-1)", nil))
+	require.NoError(t, err)
+	require.Contains(t, got.Columns, "salary")
+}
+
 // TestRequestColumns_MatchesBuilders guards against drift between the lister
 // and the MySQL SQL builders.
 func TestRequestColumns_MatchesBuilders(t *testing.T) {

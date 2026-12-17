@@ -4,10 +4,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
+	"github.com/prest/prest/v2/internal/reqcols"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -700,6 +703,93 @@ func TestUnreadableJoin_NoScoperLeavesTargetsToACL(t *testing.T) {
 			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "db", "public", "ana")
 			require.NoError(t, err)
 			require.Empty(t, got)
+		})
+	}
+}
+
+// groupByRefs builds the refs a Postgres-style adapter would list, from the
+// real parser output for the request's query string.
+func groupByRefs(t *testing.T, groupBy string) (*http.Request, adapters.RequestColumns) {
+	t.Helper()
+	req := departmentRequest("?" + url.Values{"_groupby": {groupBy}}.Encode())
+	return req, adapters.RequestColumns{Columns: reqcols.Extract(req.URL.Query())}
+}
+
+// GHSA-p3g9-5vc2-f2f9: both _groupby variants reach the handler as refs that
+// are not readable, so Select answers 403 naming the column, before any query
+// (strict mocks: no SQL builder or executor call is expected).
+func TestCRUDHandler_Select_GroupByAdvisoryVariantsAre403(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		groupBy string
+		named   string
+	}{
+		{
+			"variant 1: odd quotes hide a predicate on ssn",
+			`coalesce('a),coalesce(' IS NOT NULL AND id BETWEEN 1 AND 2 AND ssn BETWEEN '123' AND '124')`,
+			`coalesce('a)`,
+		},
+		{"variant 2: numeric literal after the column", `abs(salary-1)`, `salary`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			perms := aclPerms2(ctrl, "prest-test", []string{"id", "name"})
+			req0, refs := groupByRefs(t, tc.groupBy)
+			builder := listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: refs}
+			h := NewCRUDHandler(Deps{Perms: perms, Builder: builder, SQL: mockgen.NewMockSQLBuilder(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl), DB: mockDatabaseRegistry(ctrl)})
+
+			req := crudRequest(http.MethodGet, "/prest-test/public/department?"+req0.URL.RawQuery, map[string]string{
+				"database": "prest-test", "schema": "public", "table": "department",
+			})
+			rec := httptest.NewRecorder()
+			h.Select(rec, req)
+
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			require.Contains(t, rec.Body.String(), tc.named)
+			require.Contains(t, rec.Body.String(), "is not readable on this table")
+		})
+	}
+}
+
+// aclPerms2 answers FieldsPermissions for table department in database db:
+// with _select=c it returns c only when c is in readable, otherwise nothing;
+// without _select it returns readable.
+func aclPerms2(ctrl *gomock.Controller, db string, readable []string) *mockgen.MockPermissionsChecker {
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), db, "public", "department", "read", "").
+		DoAndReturn(func(r *http.Request, _, _, _, _, _ string) ([]string, error) {
+			col := r.URL.Query().Get("_select")
+			if col == "" {
+				return readable, nil
+			}
+			if slices.Contains(readable, col) {
+				return []string{col}, nil
+			}
+			return nil, nil
+		}).AnyTimes()
+	return perms
+}
+
+// Permitted functions over readable columns are not refused: the check returns
+// "" and no error.
+func TestUnreadableColumn_GroupByPermittedFunctions(t *testing.T) {
+	t.Parallel()
+
+	for _, groupBy := range []string{"abs(id-1)", "lower(name)"} {
+		t.Run(groupBy, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			req, refs := groupByRefs(t, groupBy)
+			h := refsHandler(ctrl, aclPerms2(ctrl, "db", []string{"id", "name"}), refs)
+			col, err := h.unreadableColumn(req, "db", "public", "department", "", nil)
+			require.NoError(t, err)
+			require.Empty(t, col)
 		})
 	}
 }

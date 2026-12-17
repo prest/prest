@@ -2313,6 +2313,9 @@ func isSafeSQLExpression(expr string) bool {
 	if strings.ContainsAny(args, "()") {
 		return false
 	}
+	if strings.Count(args, "'")%2 != 0 {
+		return false
+	}
 
 	for _, ch := range args {
 		if !((ch >= 'a' && ch <= 'z') ||

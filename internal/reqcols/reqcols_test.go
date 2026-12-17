@@ -49,6 +49,16 @@ func TestExtract(t *testing.T) {
 		// What the parser cannot read is returned as written, so it is refused.
 		{"groupby function over a name starting with a digit", "_groupby=lower(2fa_secret)", []string{"lower(2fa_secret)"}},
 		{"groupby function with an unbalanced quote", "_groupby=abs('-ssn)", []string{"abs('-ssn)"}},
+		// GHSA-p3g9-5vc2-f2f9: numeric literals, signs and doubled quotes must not hide a column.
+		{"groupby function minus an integer", "_groupby=abs(salary-1)", []string{"salary"}},
+		{"groupby function minus a decimal", "_groupby=abs(salary - 1.5)", []string{"salary"}},
+		{"groupby function minus a leading-dot decimal", "_groupby=round(t.salary-.5)", []string{"t.salary"}},
+		{"groupby function with a doubled quote literal", "_groupby=upper('it''s' || ssn)", []string{"ssn"}},
+		{"groupby function with chained integers", "_groupby=abs(salary-2147483647-100000)", []string{"salary"}},
+		// Variant 1 of the advisory: odd quotes across two comma-split parts. Each
+		// part is returned as written, so the controller refuses it.
+		{"groupby odd-quote parts kept as written", "_groupby=coalesce('a),coalesce(' IS NOT NULL AND id BETWEEN 1 AND 2 AND ssn BETWEEN '123' AND '124')",
+			[]string{"coalesce('a)", "coalesce(' IS NOT NULL AND id BETWEEN 1 AND 2 AND ssn BETWEEN '123' AND '124')"}},
 		{"groupby extract", "_groupby=extract(year FROM ts)", []string{"ts"}},
 		{"order", "_order=-ssn,dept", []string{"ssn", "dept"}},
 		{"reserved params ignored", "_page=1&_select=x&_distinct=true", nil},

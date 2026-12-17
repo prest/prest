@@ -37,6 +37,18 @@ func TestRequestColumns(t *testing.T) {
 	require.Empty(t, empty.JoinTables)
 }
 
+// TestRequestColumns_GroupByArithmeticArg locks in that a column inside an
+// arithmetic function argument is listed for the ACL check
+// (GHSA-p3g9-5vc2-f2f9).
+func TestRequestColumns_GroupByArithmeticArg(t *testing.T) {
+	t.Parallel()
+
+	got, err := testAdapter().RequestColumns(
+		httptest.NewRequest(http.MethodGet, "/db/public/t?_count=*&_groupby=abs(salary-1)", nil))
+	require.NoError(t, err)
+	require.Contains(t, got.Columns, "salary")
+}
+
 // TestRequestColumns_MatchesBuilders guards against drift: every column the
 // lister reports must appear in the SQL the builders produce for the same
 // request, so the ACL check covers exactly what reaches the database.

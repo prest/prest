@@ -127,6 +127,13 @@ fields = ["id", "name"]
 name = "write_only_restricted"
 permissions = ["write", "delete"]
 
+# _groupby expression fixtures (GHSA-p3g9-5vc2-f2f9): read is limited to id and name;
+# ssn and salary are hidden columns an expression must not reach.
+[[access.tables]]
+name = "groupby_restricted"
+permissions = ["read"]
+fields = ["id", "name"]
+
 # delete without read: fields limits the columns a DELETE may filter by
 # (GHSA-85q4-xhmq-ghr6).
 [[access.tables]]

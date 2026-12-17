@@ -67,7 +67,7 @@ Other tools map these tiers to their own models.
 
 Write the failing test first ([testing.md](testing.md)), then follow the feature order in [architecture.md](architecture.md#adding-a-feature) and, for config keys, [config.md](config.md).
 
-Change docs and comments only when behavior or setup changes, keep examples in line with the README and Makefile, and leave out formatting-only churn.
+Change docs only when behavior or setup changes, never add code comments outside tests ([architecture.md](architecture.md#go-and-design-conventions)), keep examples in line with the README and Makefile, and leave out formatting-only churn.
 
 ## 5. Validate
 
