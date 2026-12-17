@@ -615,17 +615,19 @@ func (adapter *postgres) whereKeyAndValue(rawKey, v string, pid *int) (key strin
 				err = errors.Wrapf(ErrInvalidIdentifier, "%s", tsQueryField[0])
 				return
 			}
-			safeVal := strings.ReplaceAll(value, "'", "''")
-			tsQuery := fmt.Sprintf(`%s @@ to_tsquery('%s')`, tsQueryField[0], safeVal)
 			if len(tsQueryField) == 2 {
 				if !ident.IsValid(tsQueryField[1]) {
 					err = errors.Wrapf(ErrInvalidIdentifier, "%s", tsQueryField[1])
 					return
 				}
-				safeCfg := strings.ReplaceAll(tsQueryField[1], "'", "''")
-				tsQuery = fmt.Sprintf(`%s @@ to_tsquery('%s', '%s')`, tsQueryField[0], safeCfg, safeVal)
+				key = fmt.Sprintf(`%s @@ to_tsquery($%d::regconfig, $%d)`, tsQueryField[0], *pid, *pid+1)
+				values = append(values, tsQueryField[1], value)
+				*pid += 2
+			} else {
+				key = fmt.Sprintf(`%s @@ to_tsquery($%d)`, tsQueryField[0], *pid)
+				values = append(values, value)
+				*pid++
 			}
-			key = tsQuery
 		case "vecdist":
 			// pgvector distance-threshold filter:
 			// embedding:vecdist=<metric>:<comparison>:<vector>:<threshold>

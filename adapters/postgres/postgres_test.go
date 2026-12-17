@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -354,6 +356,24 @@ func TestWhereByRequest(t *testing.T) {
 			expectNoValues: true,
 			err:            ErrInvalidOperator,
 		},
+		{
+			name:           "tsquery between plain filters binds its value",
+			url:            "/public/test5?a=$eq.1&name:tsquery=tsval&b=$eq.2",
+			expectedSQL:    []string{`"a" = $`, `name @@ to_tsquery($`, `"b" = $`, " AND "},
+			expectedValues: []string{"1", "tsval", "2"},
+		},
+		{
+			name:           "tsquery inside _or binds its value",
+			url:            "/public/test5?_or=name:tsquery=tsval||id=$eq.5&b=$eq.2",
+			expectedSQL:    []string{`(name @@ to_tsquery($`, ` OR "id" = $`, `"b" = $`, " AND "},
+			expectedValues: []string{"tsval", "5", "2"},
+		},
+		{
+			name:           "tsquery with config inside _or binds config and value",
+			url:            "/public/test5?_or=name$english:tsquery=tsval||id=$eq.5&b=$eq.2",
+			expectedSQL:    []string{`(name @@ to_tsquery($`, `::regconfig, $`, ` OR "id" = $`, `"b" = $`},
+			expectedValues: []string{"english", "tsval", "5", "2"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -386,6 +406,98 @@ func TestWhereByRequest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestWhereByRequest_TsqueryPlaceholders checks that every $k in the WHERE
+// string points at the value of its own clause when a tsquery filter is mixed
+// with other filters. Query keys come from a map, so the clause order is
+// random: each URL is repeated to cover many orders, with two initial ids.
+func TestWhereByRequest_TsqueryPlaceholders(t *testing.T) {
+	t.Parallel()
+
+	adapter := testAdapter()
+	payload := `\') OR 1=1--`
+
+	cases := []struct {
+		name    string
+		url     string
+		tsValue string
+		wantLen int
+	}{
+		{
+			name:    "plain filters around tsquery",
+			url:     "/public/test5?a=$eq.1&name:tsquery=tsval&b=$eq.2",
+			tsValue: "tsval",
+			wantLen: 3,
+		},
+		{
+			name:    "plain filters around tsquery with config",
+			url:     "/public/test5?a=$eq.1&name$english:tsquery=tsval&b=$eq.2",
+			tsValue: "tsval",
+			wantLen: 4,
+		},
+		{
+			name:    "tsquery inside _or with a plain filter",
+			url:     "/public/test5?_or=name:tsquery=tsval||id=$eq.5&b=$eq.2",
+			tsValue: "tsval",
+			wantLen: 3,
+		},
+		{
+			name:    "tsquery with config inside _or with plain filters",
+			url:     "/public/test5?_or=name$english:tsquery=tsval||id=$eq.5&a=$eq.1&b=$eq.2",
+			tsValue: "tsval",
+			wantLen: 5,
+		},
+		{
+			name:    "advisory payload between plain filters",
+			url:     "/public/test5?a=$eq.1&name:tsquery=" + url.QueryEscape(payload) + "&b=$eq.2",
+			tsValue: payload,
+			wantLen: 3,
+		},
+	}
+
+	clauseRe := regexp.MustCompile(`"a" = \$(\d+)|"b" = \$(\d+)|"id" = \$(\d+)|to_tsquery\(\$(\d+)\)|to_tsquery\(\$(\d+)::regconfig, \$(\d+)\)`)
+	anyRe := regexp.MustCompile(`\$(\d+)`)
+
+	for _, tc := range cases {
+		for _, initial := range []int{1, 4} {
+			t.Run(fmt.Sprintf("%s/initial=%d", tc.name, initial), func(t *testing.T) {
+				t.Parallel()
+				for rep := 0; rep < 50; rep++ {
+					req, err := http.NewRequest(http.MethodGet, tc.url, nil)
+					require.NoError(t, err)
+
+					where, values, err := adapter.WhereByRequest(req, initial)
+					require.NoError(t, err)
+					require.Len(t, values, tc.wantLen, where)
+					require.NotContains(t, where, tc.tsValue)
+					require.NotContains(t, where, "1=1")
+
+					want := map[int]string{}
+					for _, m := range clauseRe.FindAllStringSubmatch(where, -1) {
+						for group, expected := range map[int]string{1: "1", 2: "2", 3: "5", 4: tc.tsValue, 5: "english", 6: tc.tsValue} {
+							if m[group] == "" {
+								continue
+							}
+							id, convErr := strconv.Atoi(m[group])
+							require.NoError(t, convErr)
+							_, dup := want[id]
+							require.False(t, dup, "placeholder $%d repeated in %q", id, where)
+							want[id] = expected
+						}
+					}
+
+					require.Len(t, anyRe.FindAllString(where, -1), len(want), "unrecognised placeholder in %q", where)
+					require.Len(t, want, len(values), where)
+					for id := initial; id < initial+len(values); id++ {
+						expected, ok := want[id]
+						require.True(t, ok, "missing $%d in %q", id, where)
+						require.Equal(t, expected, values[id-initial], "$%d in %q", id, where)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1970,10 +2082,54 @@ func Test_postgres_whereKeyAndValue(t *testing.T) {
 			wantVals: []interface{}{"testing"},
 		},
 		{
-			name:    "tsquery field",
-			rawKey:  "name:tsquery",
+			name:     "tsquery field",
+			rawKey:   "name:tsquery",
+			v:        "prest",
+			wantKey:  `name @@ to_tsquery($1)`,
+			wantVals: []interface{}{"prest"},
+		},
+		{
+			name:     "tsquery field with config",
+			rawKey:   "name$english:tsquery",
+			v:        "prest",
+			wantKey:  `name @@ to_tsquery($1::regconfig, $2)`,
+			wantVals: []interface{}{"english", "prest"},
+		},
+		{
+			// GHSA-cjh5-49mf-7224: a backslash before the quote breaks
+			// quote-doubling under standard_conforming_strings=off, so the
+			// value must only ever travel as a bound parameter.
+			name:     "tsquery backslash quote payload is bound",
+			rawKey:   "name:tsquery",
+			v:        `\' OR 1=1--`,
+			wantKey:  `name @@ to_tsquery($1)`,
+			wantVals: []interface{}{`\' OR 1=1--`},
+		},
+		{
+			name:     "tsquery backslash quote paren payload is bound",
+			rawKey:   "name:tsquery",
+			v:        `\') OR 1=1--`,
+			wantKey:  `name @@ to_tsquery($1)`,
+			wantVals: []interface{}{`\') OR 1=1--`},
+		},
+		{
+			name:     "tsquery payload with config is bound",
+			rawKey:   "name$simple:tsquery",
+			v:        `\') OR 1=1--`,
+			wantKey:  `name @@ to_tsquery($1::regconfig, $2)`,
+			wantVals: []interface{}{"simple", `\') OR 1=1--`},
+		},
+		{
+			name:    "tsquery invalid config identifier",
+			rawKey:  "name$eng'lish:tsquery",
 			v:       "prest",
-			wantKey: `name @@ to_tsquery('prest')`,
+			wantErr: ErrInvalidIdentifier,
+		},
+		{
+			name:    "tsquery invalid column identifier",
+			rawKey:  "na'me:tsquery",
+			v:       "prest",
+			wantErr: ErrInvalidIdentifier,
 		},
 		{
 			name:     "ltree left ancestor",
@@ -2126,6 +2282,73 @@ func Test_postgres_whereKeyAndValue(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.wantKey, gotKey)
 			require.Equal(t, tt.wantVals, gotVals)
+		})
+	}
+}
+
+func Test_postgres_whereKeyAndValue_tsqueryPlaceholderIDs(t *testing.T) {
+	t.Parallel()
+
+	adapter := testAdapter()
+
+	tests := []struct {
+		name     string
+		rawKey   string
+		startPID int
+		wantKey  string
+		wantVals []interface{}
+		wantErr  error
+	}{
+		{
+			name:     "value numbered from pid 1",
+			rawKey:   "name:tsquery",
+			startPID: 1,
+			wantKey:  `name @@ to_tsquery($1)`,
+			wantVals: []interface{}{"prest"},
+		},
+		{
+			name:     "value numbered from pid 7",
+			rawKey:   "name:tsquery",
+			startPID: 7,
+			wantKey:  `name @@ to_tsquery($7)`,
+			wantVals: []interface{}{"prest"},
+		},
+		{
+			name:     "config and value numbered from pid 7",
+			rawKey:   "name$english:tsquery",
+			startPID: 7,
+			wantKey:  `name @@ to_tsquery($7::regconfig, $8)`,
+			wantVals: []interface{}{"english", "prest"},
+		},
+		{
+			name:     "invalid config leaves pid unchanged",
+			rawKey:   "name$eng'lish:tsquery",
+			startPID: 7,
+			wantErr:  ErrInvalidIdentifier,
+		},
+		{
+			name:     "invalid column leaves pid unchanged",
+			rawKey:   "na'me$english:tsquery",
+			startPID: 7,
+			wantErr:  ErrInvalidIdentifier,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pid := tt.startPID
+			gotKey, gotVals, err := adapter.whereKeyAndValue(tt.rawKey, "prest", &pid)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				require.Empty(t, gotKey)
+				require.Nil(t, gotVals)
+				require.Equal(t, tt.startPID, pid, "pid must not move on error")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantKey, gotKey)
+			require.Equal(t, tt.wantVals, gotVals)
+			require.Equal(t, tt.startPID+len(gotVals), pid, "pid must advance by the number of bound values")
 		})
 	}
 }
