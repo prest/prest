@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/prest/prest/v2/integration/helpers"
@@ -383,6 +384,43 @@ func TestExecuteFromScripts_SurvivesMalformedDatabaseName(t *testing.T) {
 
 			// The next script on the default database is unaffected.
 			testutils.DoRequest(t, base+script, nil, "GET", http.StatusOK, "ExecuteFromScripts")
+		})
+	}
+}
+
+// TestExecuteFromScripts_MissingScriptHidesPath guards GHSA-xj6f-2f2c-c73g: the
+// error for a script that does not exist used to carry the os.Stat message, which
+// disclosed the absolute path of the queries directory to any caller.
+func TestExecuteFromScripts_MissingScriptHidesPath(t *testing.T) {
+	t.Parallel()
+	base := helpers.ServerURL(t)
+
+	var testCases = []struct {
+		description string
+		url         string
+		method      string
+	}{
+		{"GET missing script returns BadRequest without a path", "/_QUERIES/fulltable/nope", http.MethodGet},
+		{"GET missing script with a database segment returns BadRequest without a path", "/_QUERIES/prest-test/fulltable/nope", http.MethodGet},
+		{"POST missing script returns BadRequest without a path", "/_QUERIES/fulltable/nope", http.MethodPost},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			req, err := http.NewRequest(tc.method, base+tc.url, nil)
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(body))
+			require.Contains(t, string(body), "could not load script fulltable/nope")
+			require.NotContains(t, string(body), "no such file")
+			// The caller's own location/script is the only slash allowed.
+			require.NotContains(t, strings.ReplaceAll(string(body), "fulltable/nope", ""), "/")
 		})
 	}
 }

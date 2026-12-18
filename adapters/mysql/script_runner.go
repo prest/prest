@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/template"
 )
 
@@ -30,6 +32,19 @@ var scriptSuffixColumns = map[string]string{
 	".delete.sql": "delete_sql",
 }
 
+type scriptError struct {
+	public string
+	cause  error
+}
+
+func (e scriptError) Error() string { return e.public }
+func (e scriptError) Unwrap() error { return e.cause }
+
+func loadScriptError(location, name string, cause error) error {
+	slog.Error("could not load script", "location", location, "script", name, "err", logsafe.Error(cause))
+	return scriptError{public: fmt.Sprintf("could not load script %s/%s", location, name), cause: cause}
+}
+
 func (a *Adapter) ResolveScript(ctx context.Context, verb, location, name, database string) (adapters.ScriptSource, error) {
 	if a.cfg != nil && a.cfg.QueriesConf.Storage == config.QueriesStorageDatabase {
 		return a.resolveScriptDatabase(ctx, verb, location, name, database)
@@ -40,7 +55,7 @@ func (a *Adapter) ResolveScript(ctx context.Context, verb, location, name, datab
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return adapters.ScriptSource{}, fmt.Errorf("could not load script: %w", err)
+		return adapters.ScriptSource{}, loadScriptError(location, name, err)
 	}
 	return adapters.ScriptSource{Name: filepath.Base(path), Content: string(content)}, nil
 }
@@ -57,7 +72,7 @@ func (a *Adapter) resolveScriptDatabase(ctx context.Context, verb, location, nam
 	query := fmt.Sprintf("SELECT %s FROM %s WHERE database_alias = ? AND location = ? AND name = ?", col, qTable)
 	db, err := a.dbFromCtx(ctx)
 	if err != nil {
-		return adapters.ScriptSource{}, err
+		return adapters.ScriptSource{}, loadScriptError(location, name, err)
 	}
 	var content sql.NullString
 	var lastErr error
@@ -68,7 +83,7 @@ func (a *Adapter) resolveScriptDatabase(ctx context.Context, verb, location, nam
 			break
 		}
 		if err != sql.ErrNoRows {
-			return adapters.ScriptSource{}, fmt.Errorf("could not load script: %w", err)
+			return adapters.ScriptSource{}, loadScriptError(location, name, err)
 		}
 		lastErr = err
 	}
@@ -121,7 +136,11 @@ func (a *Adapter) GetScript(verb, folder, scriptName string) (string, error) {
 func (a *Adapter) ParseScript(scriptPath string, templateData map[string]interface{}) (string, []interface{}, error) {
 	content, err := os.ReadFile(scriptPath)
 	if err != nil {
-		return "", nil, fmt.Errorf("could not read script: %w", err)
+		slog.Error("could not read script", "script", scriptPath, "err", err)
+		return "", nil, scriptError{
+			public: fmt.Sprintf("could not read script %s", filepath.Base(scriptPath)),
+			cause:  err,
+		}
 	}
 	_, tplName := filepath.Split(scriptPath)
 	return a.ParseScriptTemplate(tplName, string(content), templateData)
@@ -138,7 +157,7 @@ func (a *Adapter) scriptPath(verb, folder, scriptName string) (string, error) {
 		return "", fmt.Errorf("invalid script path: %s/%s", folder, scriptName)
 	}
 	if _, err := os.Stat(script); os.IsNotExist(err) {
-		return "", fmt.Errorf("could not load script: %w", err)
+		return "", loadScriptError(folder, scriptName, err)
 	}
 	if !resolvedWithinBase(base, script) {
 		return "", fmt.Errorf("invalid script path: %s/%s", folder, scriptName)

@@ -118,8 +118,12 @@ func (h *ScriptHandler) ExecuteScriptQuery(rq *http.Request, queriesPath string,
 
 	source, err := h.scripts.ResolveScript(rq.Context(), rq.Method, queriesPath, script, database)
 	if err != nil {
-		err = fmt.Errorf("could not get script %s/%s, %v", queriesPath, script, err)
-		return nil, err
+		slog.Error("could not load script",
+			"location", queriesPath, "script", script, "err", logsafe.Error(err))
+		return nil, scriptError{
+			public: fmt.Sprintf("could not load script %s/%s, check your prest logs", queriesPath, script),
+			cause:  err,
+		}
 	}
 
 	templateData := make(map[string]interface{})

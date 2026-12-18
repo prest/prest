@@ -12,10 +12,24 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/template"
 
 	"log/slog"
 )
+
+type scriptError struct {
+	public string
+	cause  error
+}
+
+func (e scriptError) Error() string { return e.public }
+func (e scriptError) Unwrap() error { return e.cause }
+
+func loadScriptError(location, name string, cause error) error {
+	slog.Error("could not load script", "location", location, "script", name, "err", logsafe.Error(cause))
+	return scriptError{public: fmt.Sprintf("could not load script %s/%s", location, name), cause: cause}
+}
 
 func queriesBasePath(cfg *config.Prest) string {
 	base := cfg.QueriesPath
@@ -36,8 +50,7 @@ func (adapter *postgres) ResolveScript(ctx context.Context, verb, location, name
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		slog.Error("could not load script", "script", path, "err", err)
-		return adapters.ScriptSource{}, fmt.Errorf("could not load script: %w", err)
+		return adapters.ScriptSource{}, loadScriptError(location, name, err)
 	}
 	return adapters.ScriptSource{Name: filepath.Base(path), Content: string(content)}, nil
 }
@@ -58,7 +71,7 @@ func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, locati
 
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		return adapters.ScriptSource{}, err
+		return adapters.ScriptSource{}, loadScriptError(location, name, err)
 	}
 
 	var content sql.NullString
@@ -70,7 +83,7 @@ func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, locati
 			break
 		}
 		if err != sql.ErrNoRows {
-			return adapters.ScriptSource{}, fmt.Errorf("could not load script: %w", err)
+			return adapters.ScriptSource{}, loadScriptError(location, name, err)
 		}
 		lastErr = err
 	}
@@ -157,8 +170,7 @@ func (adapter *postgres) getScriptPath(verb, folder, scriptName string) (string,
 	}
 
 	if _, err := os.Stat(script); os.IsNotExist(err) {
-		slog.Error("could not load script", "script", script)
-		return "", fmt.Errorf("could not load script: %w", err)
+		return "", loadScriptError(folder, scriptName, err)
 	}
 
 	// The file exists, so links can now be resolved: a symlink inside the queries
@@ -173,7 +185,11 @@ func (adapter *postgres) getScriptPath(verb, folder, scriptName string) (string,
 func (adapter *postgres) ParseScript(scriptPath string, templateData map[string]interface{}) (sqlQuery string, values []interface{}, err error) {
 	content, err := os.ReadFile(scriptPath)
 	if err != nil {
-		return "", nil, fmt.Errorf("could not read script: %w", err)
+		slog.Error("could not read script", "script", scriptPath, "err", err)
+		return "", nil, scriptError{
+			public: fmt.Sprintf("could not read script %s", filepath.Base(scriptPath)),
+			cause:  err,
+		}
 	}
 	_, tplName := filepath.Split(scriptPath)
 	return adapter.ParseScriptTemplate(tplName, string(content), templateData)

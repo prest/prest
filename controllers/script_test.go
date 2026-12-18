@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -318,7 +319,49 @@ func TestScriptHandler_ExecuteScriptQuery_GetScriptError(t *testing.T) {
 
 	_, err := h.ExecuteScriptQuery(req, "queries", "missing")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "could not get script")
+	require.EqualError(t, err, "could not load script queries/missing, check your prest logs")
+}
+
+// GHSA-xj6f-2f2c-c73g: ResolveScript errors can embed the queries directory's
+// absolute path, and adapters outside this repository may still return one. The
+// caller gets a safe summary, the operator gets the cause.
+// Not parallel: swaps the default slog logger.
+func TestScriptHandler_Execute_ResolveErrorHidesPath(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	const path = "/root/queries/queries/missing.read.sql"
+	cause := &fs.PathError{Op: "stat", Path: path, Err: fs.ErrNotExist}
+	scripts := mockgen.NewMockScriptRunner(ctrl)
+	scripts.EXPECT().
+		ResolveScript(gomock.Any(), http.MethodGet, "queries", "missing", "prest-test").
+		Return(adapters.ScriptSource{}, fmt.Errorf("could not load script: %w", cause)).
+		Times(2)
+
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().IsRegistered("prest-test").Return(true)
+
+	h := NewScriptHandler(Deps{Scripts: scripts, Executor: mockgen.NewMockQueryExecutor(ctrl), DB: db})
+	req := httptest.NewRequest(http.MethodGet, "/_QUERIES/prest-test/queries/missing", nil)
+	req = mux.SetURLVars(req, map[string]string{"database": "prest-test", "queriesLocation": "queries", "script": "missing"})
+	req = req.WithContext(withTestTimeout(req.Context()))
+	rec := httptest.NewRecorder()
+
+	h.Execute(rec, req)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.JSONEq(t, `{"error":"could not load script queries/missing, check your prest logs"}`, rec.Body.String())
+	require.Contains(t, buf.String(), path, "the operator still sees which file is missing")
+
+	_, err := h.ExecuteScriptQuery(req, "queries", "missing")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	var pathErr *fs.PathError
+	require.ErrorAs(t, err, &pathErr)
 }
 
 func TestScriptHandler_ExecuteScriptQuery_ExecuteError(t *testing.T) {
