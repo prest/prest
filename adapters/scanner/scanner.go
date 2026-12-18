@@ -61,6 +61,7 @@ func (p *PrestScanner) scanQuery(ref reflect.Value, i interface{}) (l int, err e
 		l = ref.Elem().Len()
 		return
 	}
+	decoder.UseNumber()
 	ret := make([]map[string]interface{}, 0)
 	if err = decoder.Decode(&ret); err != nil {
 		return
