@@ -88,13 +88,13 @@ CREATE TABLE returning_errors(id serial PRIMARY KEY, code text UNIQUE, qty int C
 -- Write-field allowlist fixtures (GHSA-h25q-9rmj-646h). role is the privilege
 -- column a field-restricted caller must neither set nor see echoed back.
 -- write_fields_restricted: read+write limited to id, name.
--- write_only_restricted: write+delete, no read, no fields -> writes unrestricted,
--- but no column may appear in a write response.
+-- write_only_restricted: write+delete, no read, no fields -> any column may be
+-- written, none may appear in a write response or be named by a filter.
 CREATE TABLE write_fields_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
 INSERT INTO write_fields_restricted(name) VALUES ('alice');
 CREATE TABLE write_only_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
--- delete_fields_restricted: delete only, filters limited to id, name
--- (GHSA-85q4-xhmq-ghr6).
+-- delete_fields_restricted: delete only, so no filter may name a column, not
+-- even the listed id and name.
 CREATE TABLE delete_fields_restricted(id serial PRIMARY KEY, name text, role text NOT NULL DEFAULT 'user');
 
 -- pg.request_settings fixtures (integration/postgres/controllers/request_settings_test.go).

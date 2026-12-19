@@ -186,20 +186,17 @@ func (h *CRUDHandler) rejectUnreadable(w http.ResponseWriter, r *http.Request, d
 // reference check: it writes an error and returns true when the query string
 // names a column or table the caller cannot read. The number of affected rows
 // would otherwise tell whether a hidden value matched, and the write would pick
-// its rows by it (GHSA-85q4-xhmq-ghr6). op is the caller's permission on the
-// table, "write" or "delete".
-func (h *CRUDHandler) rejectUnreadableFilter(w http.ResponseWriter, r *http.Request, database, schema, table, op string) bool {
+// its rows by it (GHSA-85q4-xhmq-ghr6).
+func (h *CRUDHandler) rejectUnreadableFilter(w http.ResponseWriter, r *http.Request, database, schema, table string) bool {
 	userName := currentUserName(r)
-	column, err := h.unreadableFilterColumn(r, database, schema, table, op, userName)
+	column, err := h.unreadableFilterColumn(r, database, schema, table, userName)
 	return h.rejectUnreadable(w, r, database, schema, userName, column, err)
 }
 
 // unreadableFilterColumn returns the first column the write request references
-// that userName cannot read, or "". A caller who can read no column of the table
-// still has to name the rows to write, so the fields configured for op decide
-// instead. As in rejectUnwritableFields, no fields configured or "*" leaves the
-// write unrestricted.
-func (h *CRUDHandler) unreadableFilterColumn(r *http.Request, database, schema, table, op, userName string) (string, error) {
+// that userName cannot read, or "". Write and delete grants do not authorize a
+// filter: affected-row counts would reveal whether an unreadable value matched.
+func (h *CRUDHandler) unreadableFilterColumn(r *http.Request, database, schema, table, userName string) (string, error) {
 	refs, err := h.requestColumns(r)
 	if err != nil || len(refs.Columns) == 0 {
 		return "", err
@@ -211,19 +208,31 @@ func (h *CRUDHandler) unreadableFilterColumn(r *http.Request, database, schema, 
 	if all || len(readable) > 0 {
 		return h.unreadableColumn(r, database, schema, table, userName, nil)
 	}
-	allowed, err := h.perms.FieldsPermissions(permissionRequest(r), database, schema, table, op, userName)
+	return refs.Columns[0], nil
+}
+
+func (h *CRUDHandler) rejectUncheckedWriteFilter(w http.ResponseWriter, r *http.Request, database, schema, table, where string) bool {
+	if where == "" || h.perms == nil {
+		return false
+	}
+	refs, err := h.requestColumns(r)
 	if err != nil {
-		return "", err
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return true
 	}
-	if len(allowed) == 0 || containsString(allowed, "*") {
-		return "", nil
+	if len(refs.Columns) > 0 {
+		return false
 	}
-	for _, col := range refs.Columns {
-		if !containsString(allowed, col) {
-			return col, nil
-		}
+	_, all, err := h.readableColumns(r, database, schema, table)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return true
 	}
-	return "", nil
+	if !all {
+		jsonError(w, "filter columns could not be checked against read permissions", http.StatusForbidden)
+		return true
+	}
+	return false
 }
 
 // columnRequest clones r keeping only its _join clauses and, when col is set,

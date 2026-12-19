@@ -357,7 +357,7 @@ func (h *CRUDHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.rejectUnreadableFilter(w, r, database, schema, table, "delete") {
+	if h.rejectUnreadableFilter(w, r, database, schema, table) {
 		return
 	}
 
@@ -365,6 +365,9 @@ func (h *CRUDHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		err = fmt.Errorf("could not perform WhereByRequest: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if h.rejectUncheckedWriteFilter(w, r, database, schema, table, where) {
 		return
 	}
 	if h.rejectUnscopedWrite(w, r, where) {
@@ -430,7 +433,7 @@ func (h *CRUDHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if h.rejectUnwritableFields(w, r, database, schema, table, false) {
 		return
 	}
-	if h.rejectUnreadableFilter(w, r, database, schema, table, "write") {
+	if h.rejectUnreadableFilter(w, r, database, schema, table) {
 		return
 	}
 
@@ -448,6 +451,9 @@ func (h *CRUDHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		err = fmt.Errorf("could not perform WhereByRequest: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if h.rejectUncheckedWriteFilter(w, r, database, schema, table, where) {
 		return
 	}
 	if h.rejectUnscopedWrite(w, r, where) {

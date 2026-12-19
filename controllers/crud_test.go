@@ -2375,7 +2375,7 @@ func TestCRUDHandler_Update_ReturningFiltered(t *testing.T) {
 
 	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
 	builder.EXPECT().SetByRequest(gomock.Any(), 1).Return(`name=$1`, []interface{}{"y"}, nil)
-	builder.EXPECT().WhereByRequest(gomock.Any(), 2).Return("id=$2", []interface{}{1}, nil)
+	builder.EXPECT().WhereByRequest(gomock.Any(), 2).Return("name=$2", []interface{}{"x"}, nil)
 	builder.EXPECT().ReturningByRequest(gomock.Any()).Return(`*`, nil)
 	sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
 	sqlBuilder.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`UPDATE test SET name=$1`)
@@ -2386,24 +2386,24 @@ func TestCRUDHandler_Update_ReturningFiltered(t *testing.T) {
 	executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
 
 	h := NewCRUDHandler(Deps{
-		Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+		Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: adapters.RequestColumns{Columns: []string{"name"}}},
+		SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
 		Perms: permsFor(ctrl, []string{"name"}, []string{"name"}, true),
 	})
 	rec := httptest.NewRecorder()
-	h.Update(rec, crudRequestBody(http.MethodPatch, "/prest-test/public/test?id=1&_returning=*", `{"name":"y"}`, testTableVars))
+	h.Update(rec, crudRequestBody(http.MethodPatch, "/prest-test/public/test?name=x&_returning=*", `{"name":"y"}`, testTableVars))
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, `[{"name":"y"}]`, rec.Body.String())
 }
 
-// Without _returning the response is only a row count, so the read rule is not
-// consulted (strict mock: no read expectation).
-func TestCRUDHandler_Update_NoReturningSkipsReadCheck(t *testing.T) {
+// Without _returning the response is only a row count, so it needs no
+// response-column filtering. The WHERE column still requires read permission.
+func TestCRUDHandler_Update_NoReturningSkipsResponseFilter(t *testing.T) {
 	t.Parallel()
 	ctrl := gomock.NewController(t)
 
-	perms := mockgen.NewMockPermissionsChecker(ctrl)
-	perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "write", gomock.Any()).Return([]string{"name"}, nil)
+	perms := permsFor(ctrl, []string{"name"}, []string{"id"}, true)
 	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
 	builder.EXPECT().SetByRequest(gomock.Any(), 1).Return(`name=$1`, []interface{}{"y"}, nil)
 	builder.EXPECT().WhereByRequest(gomock.Any(), 2).Return("id=$2", []interface{}{1}, nil)
@@ -2416,7 +2416,10 @@ func TestCRUDHandler_Update_NoReturningSkipsReadCheck(t *testing.T) {
 	executor := mockgen.NewMockQueryExecutor(ctrl)
 	executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
 
-	h := NewCRUDHandler(Deps{Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl), Perms: perms})
+	h := NewCRUDHandler(Deps{
+		Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: adapters.RequestColumns{Columns: []string{"id"}}},
+		SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl), Perms: perms,
+	})
 	rec := httptest.NewRecorder()
 	h.Update(rec, crudRequestBody(http.MethodPatch, "/prest-test/public/test?id=1", `{"name":"y"}`, testTableVars))
 
@@ -2441,7 +2444,7 @@ func TestCRUDHandler_Delete_ReturningFiltered(t *testing.T) {
 			ctrl := gomock.NewController(t)
 
 			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
-			builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("id=$1", []interface{}{1}, nil)
+			builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("name=$1", []interface{}{"x"}, nil)
 			builder.EXPECT().ReturningByRequest(gomock.Any()).Return(`*`, nil)
 			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
 			sqlBuilder.EXPECT().DeleteSQL(gomock.Any(), gomock.Any(), gomock.Any()).Return(`DELETE FROM test`)
@@ -2452,11 +2455,12 @@ func TestCRUDHandler_Delete_ReturningFiltered(t *testing.T) {
 			executor.EXPECT().DeleteCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
 
 			h := NewCRUDHandler(Deps{
-				Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+				Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: adapters.RequestColumns{Columns: []string{"name"}}},
+				SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
 				Perms: permsFor(ctrl, []string{"*"}, []string{"name"}, true),
 			})
 			rec := httptest.NewRecorder()
-			h.Delete(rec, crudRequestBody(http.MethodDelete, "/prest-test/public/test?id=1&_returning=*", ``, testTableVars))
+			h.Delete(rec, crudRequestBody(http.MethodDelete, "/prest-test/public/test?name=x&_returning=*", ``, testTableVars))
 
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, tc.want, rec.Body.String())

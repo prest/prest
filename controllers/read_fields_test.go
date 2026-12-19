@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -537,12 +538,32 @@ func TestCRUDHandler_Write_UnreadableReferenceIs403(t *testing.T) {
 		{
 			"join to an unreadable table without read permission",
 			writeACL{},
-			adapters.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `table \"employee_secret\" is not readable`,
+			adapters.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `column \"id\" is not readable`,
 		},
 		{
 			"no read permission: filter outside the operation's allowlist",
 			writeACL{write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"id", "role"}}, `column \"role\" is not readable`,
+			adapters.RequestColumns{Columns: []string{"id", "role"}}, `not readable`,
+		},
+		{
+			"no read permission: write allowlist does not make a filter readable",
+			writeACL{write: idName, delete: idName},
+			adapters.RequestColumns{Columns: []string{"name"}}, `column \"name\" is not readable`,
+		},
+		{
+			"no read permission: wildcard write allowlist does not make a filter readable",
+			writeACL{write: []string{"*"}, delete: []string{"*"}},
+			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+		},
+		{
+			"no read permission: unrestricted write does not make a filter readable",
+			writeACL{read: []string{"*"}},
+			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+		},
+		{
+			"read permission that lists no fields makes no filter readable",
+			writeACL{canRead: true},
+			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
 		},
 	}
 	for _, tc := range testCases {
@@ -556,8 +577,7 @@ func TestCRUDHandler_Write_UnreadableReferenceIs403(t *testing.T) {
 	}
 }
 
-// Writes filtered by what the caller may read, and writes no field list
-// restricts, still run.
+// Writes filtered by what the caller may read still run.
 func TestCRUDHandler_Write_PermittedReferenceRuns(t *testing.T) {
 	t.Parallel()
 
@@ -572,10 +592,6 @@ func TestCRUDHandler_Write_PermittedReferenceRuns(t *testing.T) {
 		{"every column readable", writeACL{canRead: true, read: []string{"*"}, write: []string{"*"}, delete: []string{"*"}}, role},
 		{"join to a readable table", writeACL{canRead: true, read: []string{"*"}, write: []string{"*"}, delete: []string{"*"}},
 			adapters.RequestColumns{Columns: []string{"id"}, JoinTables: []string{"employee_badge"}, JoinTargets: []adapters.JoinTarget{{Table: "employee_badge"}}}},
-		{"no read permission, allowlisted column", writeACL{write: idName, delete: idName}, adapters.RequestColumns{Columns: []string{"name"}}},
-		{"no read permission, wildcard allowlist", writeACL{write: []string{"*"}, delete: []string{"*"}}, role},
-		{"no read permission, no fields configured", writeACL{}, role},
-		{"read permission, no fields configured", writeACL{canRead: true}, role},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
@@ -587,24 +603,77 @@ func TestCRUDHandler_Write_PermittedReferenceRuns(t *testing.T) {
 	}
 }
 
+// An adapter that builds a WHERE clause without listing referenced columns
+// cannot prove that a write-only caller is filtering on readable data.
+func TestCRUDHandler_Write_UnlistedFilterIs403(t *testing.T) {
+	t.Parallel()
+
+	vars := map[string]string{"database": "prest-test", "schema": "public", "table": "employee"}
+	for _, withLister := range []bool{false, true} {
+		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			t.Run(fmt.Sprintf("lister=%t %s", withLister, method), func(t *testing.T) {
+				t.Parallel()
+				ctrl := gomock.NewController(t)
+				builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+				sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+				builder.EXPECT().WhereByRequest(gomock.Any(), gomock.Any()).
+					Return("role=$1", []interface{}{"secret"}, nil)
+				if method != http.MethodDelete {
+					builder.EXPECT().SetByRequest(gomock.Any(), 1).
+						Return("name=$1", []interface{}{"x"}, nil)
+					sqlBuilder.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+						Return("UPDATE employee SET name=$1")
+				}
+				var queryBuilder adapters.RequestQueryBuilder = builder
+				if withLister {
+					queryBuilder = listerBuilder{MockRequestQueryBuilder: builder}
+				}
+				h := NewCRUDHandler(Deps{
+					Perms: writeACL{}.perms(ctrl), Builder: queryBuilder, SQL: sqlBuilder,
+					Executor: mockgen.NewMockQueryExecutor(ctrl), DB: mockDatabaseRegistry(ctrl),
+				})
+				req := crudRequestBody(method, "/prest-test/public/employee?role=$eq.secret", `{"name":"x"}`, vars)
+				rec := httptest.NewRecorder()
+				if method == http.MethodDelete {
+					h.Delete(rec, req)
+				} else {
+					h.Update(rec, req)
+				}
+				require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), "filter columns could not be checked")
+			})
+		}
+	}
+}
+
+func TestRejectUncheckedWriteFilter_FullReadGrant(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	h := NewCRUDHandler(Deps{
+		Perms:   writeACL{canRead: true, read: []string{"*"}}.perms(ctrl),
+		Builder: mockgen.NewMockRequestQueryBuilder(ctrl),
+	})
+	rec := httptest.NewRecorder()
+	req := crudRequestBody(http.MethodDelete, "/prest-test/public/employee?role=$eq.x", "", nil)
+	require.False(t, h.rejectUncheckedWriteFilter(rec, req, "prest-test", "public", "employee", "role=$1"))
+}
+
 // A permission lookup that fails refuses the write instead of letting an
 // unchecked filter through.
 func TestRejectUnreadableFilter_PermissionError(t *testing.T) {
 	t.Parallel()
 
-	for _, canRead := range []bool{true, false} {
-		ctrl := gomock.NewController(t)
-		perms := mockgen.NewMockPermissionsChecker(ctrl)
-		perms.EXPECT().TablePermissions(gomock.Any(), gomock.Any(), gomock.Any(), "read", "").Return(canRead)
-		perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "").
-			Return(nil, errors.New("lookup failed"))
-		h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"role"}})
-		rec := httptest.NewRecorder()
+	ctrl := gomock.NewController(t)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions(gomock.Any(), gomock.Any(), gomock.Any(), "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "").
+		Return(nil, errors.New("lookup failed"))
+	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"role"}})
+	rec := httptest.NewRecorder()
 
-		require.True(t, h.rejectUnreadableFilter(rec, departmentRequest("?role=1"), "db", "public", "department", "delete"))
-		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Contains(t, rec.Body.String(), "lookup failed")
-	}
+	require.True(t, h.rejectUnreadableFilter(rec, departmentRequest("?role=1"), "db", "public", "department"))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "lookup failed")
 }
 
 // scopedJoinHandler is a handler whose database serves only its own schema, as

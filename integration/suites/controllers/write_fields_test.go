@@ -131,6 +131,7 @@ func TestWriteFieldAllowlist_ResponsesEchoOnlyReadableColumns(t *testing.T) {
 	table := base + "/prest-test/public/write_fields_restricted"
 	batch := base + "/batch/prest-test/public/write_fields_restricted"
 	only := base + "/prest-test/public/write_only_restricted"
+	openOnly := helpers.ServerURL(t) + "/prest-test/public/write_only_restricted"
 	n := helpers.UniqueName(t, "wf")
 	w := n + "-wo"
 
@@ -138,7 +139,7 @@ func TestWriteFieldAllowlist_ResponsesEchoOnlyReadableColumns(t *testing.T) {
 		for _, s := range []string{n, n + "-b1", n + "-b2"} {
 			writeFieldsRaw(t, table+writeFieldsNameFilter(s), nil, http.MethodDelete, token)
 		}
-		writeFieldsRaw(t, only+writeFieldsNameFilter(w), nil, http.MethodDelete, token)
+		writeFieldsRaw(t, openOnly+writeFieldsNameFilter(w), nil, http.MethodDelete, token)
 	})
 
 	// POST an allowed column. Expected: 201 object with id and name, no role.
@@ -200,9 +201,9 @@ func TestWriteFieldAllowlist_ResponsesEchoOnlyReadableColumns(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status)
 	require.Equal(t, "{}", strings.TrimSpace(body))
 
-	// DELETE the write-only row. Expected: 200 with rows_affected.
+	// DELETE filtered by an unreadable name. Expected: 403, even for an inserted row.
 	helpers.DoAuthRequest(t, only+writeFieldsNameFilter(w), nil,
-		http.MethodDelete, token, http.StatusOK, "WFWriteOnlyCleanup", "rows_affected")
+		http.MethodDelete, token, http.StatusForbidden, "WFWriteOnlyDelete", "not readable")
 }
 
 // TestWriteFilterACL_RejectsUnreadableReferences: a PUT, PATCH or DELETE that
@@ -259,42 +260,35 @@ func TestWriteFilterACL_RejectsUnreadableReferences(t *testing.T) {
 		http.MethodGet, token, http.StatusOK, "WFACLRowKept", &rows)
 	require.Len(t, rows, 1)
 
-	// PATCH employee_secret (write only, fields emp_id and ssn) filtered by a
-	// column outside its fields. Expected: 403.
-	// Why: without read permission the write allowlist limits the filter.
+	// PATCH employee_secret (write only) filtered by role. Expected: 403.
+	// Why: a write grant does not permit filtering when no columns are readable.
 	helpers.DoAuthRequest(t, schema+"employee_secret?role=$eq.x", map[string]interface{}{"ssn": "x"},
 		http.MethodPatch, token, http.StatusForbidden, "WFACLWriteOnly", "role")
 
-	// DELETE from delete_fields_restricted (delete only, fields id and name)
-	// filtered by role. Expected: 403.
-	// Why: the allowlist also limits a caller who holds nothing but delete.
+	// DELETE from delete_fields_restricted (delete only) filtered by role.
+	// Expected: 403 because no columns are readable to this caller.
 	helpers.DoAuthRequest(t, schema+"delete_fields_restricted?role=$eq.user", nil,
 		http.MethodDelete, token, http.StatusForbidden, "WFACLDeleteOnly", "role")
 }
 
-// TestWriteFilterACL_PermittedFiltersStillWrite: the filter check must leave
-// writes that name only permitted columns, and tables without a field list,
-// as they were.
+// TestWriteFilterACL_PermittedFiltersStillWrite: filters on readable columns
+// continue to select rows for writes.
 func TestWriteFilterACL_PermittedFiltersStillWrite(t *testing.T) {
 	t.Parallel()
 	base := helpers.AuthServerURL(t)
 	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
 	schema := base + "/prest-test/public/"
 	table := schema + "write_fields_restricted"
-	only := schema + "write_only_restricted"
 	n := helpers.UniqueName(t, "wfacl_ok")
 	byName := writeFieldsNameFilter(n)
 
 	t.Cleanup(func() {
 		writeFieldsRaw(t, table+byName, nil, http.MethodDelete, token)
-		writeFieldsRaw(t, only+byName, nil, http.MethodDelete, token)
 	})
 
-	// POST one row into each table. Expected: 201.
-	for _, target := range []string{table, only} {
-		status, _ := writeFieldsRaw(t, target, map[string]interface{}{"name": n}, http.MethodPost, token)
-		require.Equal(t, http.StatusCreated, status)
-	}
+	// POST a row with readable name. Expected: 201.
+	status, _ := writeFieldsRaw(t, table, map[string]interface{}{"name": n}, http.MethodPost, token)
+	require.Equal(t, http.StatusCreated, status)
 
 	// PUT and PATCH filtered by readable columns, alone and in an _or group.
 	// Expected: 200 and one row affected.
@@ -310,15 +304,85 @@ func TestWriteFilterACL_PermittedFiltersStillWrite(t *testing.T) {
 	helpers.DoAuthRequest(t, table+byName, nil,
 		http.MethodDelete, token, http.StatusOK, "WFACLPermittedDelete", `"rows_affected":1`)
 
-	// PATCH, then DELETE, the write-only table filtered by role. Expected: 200.
-	// Why: it configures no fields, so no column of it is restricted.
-	helpers.DoAuthRequest(t, only+byName+"&role=$eq.user", map[string]interface{}{"name": n},
-		http.MethodPatch, token, http.StatusOK, "WFACLNoFieldsPatch", `"rows_affected":1`)
-	helpers.DoAuthRequest(t, only+byName+"&role=$eq.user", nil,
-		http.MethodDelete, token, http.StatusOK, "WFACLNoFieldsDelete", `"rows_affected":1`)
-
-	// DELETE the delete-only table filtered by an allowed column that matches
-	// nothing. Expected: 200 and zero rows affected.
+	// DELETE on a delete-only table filtered by an unreadable but delete-allowed
+	// name. Expected: 403 before matching rows are checked.
 	helpers.DoAuthRequest(t, schema+"delete_fields_restricted"+byName, nil,
-		http.MethodDelete, token, http.StatusOK, "WFACLDeleteOnlyPermitted", `"rows_affected":0`)
+		http.MethodDelete, token, http.StatusForbidden, "WFACLDeleteOnlyFilter", "not readable")
+}
+
+// TestWriteFilterACL_WriteOnlyGuessesDenied: a write-only caller must get the
+// same rejection for matching and nonmatching guesses, with or without RETURNING.
+func TestWriteFilterACL_WriteOnlyGuessesDenied(t *testing.T) {
+	t.Parallel()
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+	only := base + "/prest-test/public/write_only_restricted"
+	openOnly := helpers.ServerURL(t) + "/prest-test/public/write_only_restricted"
+	name := helpers.UniqueName(t, "oracle")
+	secret := helpers.UniqueName(t, "secret")
+	t.Cleanup(func() {
+		writeFieldsRaw(t, openOnly+writeFieldsNameFilter(name), nil, http.MethodDelete, token)
+	})
+
+	// POST one test-owned row with a unique hidden role. Expected: 201.
+	status, _ := writeFieldsRaw(t, only, map[string]string{"name": name, "role": secret}, http.MethodPost, token)
+	require.Equal(t, http.StatusCreated, status)
+
+	// Direct GET must remain denied. Expected: 401.
+	status, _ = writeFieldsRaw(t, only+writeFieldsNameFilter(name), nil, http.MethodGet, token)
+	require.Equal(t, http.StatusUnauthorized, status)
+
+	for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		for _, returning := range []string{"", "&_returning=*"} {
+			for _, match := range []string{"$eq." + secret, "$like." + secret + "%"} {
+				query := "?role=" + url.QueryEscape(match) + returning
+				miss := "?role=" + url.QueryEscape("$eq.wrong") + returning
+				body := interface{}(map[string]string{"name": name})
+				if method == http.MethodDelete {
+					body = nil
+				}
+				t.Run(method+" "+returning+" "+match, func(t *testing.T) {
+					// Miss and hit must both fail before SQL runs, exposing no row count.
+					missStatus, missBody := writeFieldsRaw(t, only+miss, body, method, token)
+					hitStatus, hitBody := writeFieldsRaw(t, only+query, body, method, token)
+					require.Equal(t, http.StatusForbidden, missStatus, missBody)
+					require.Equal(t, missStatus, hitStatus)
+					require.Equal(t, missBody, hitBody)
+				})
+			}
+		}
+	}
+
+	// Every other way to name a column in a write filter. Expected: 403.
+	filters := []struct {
+		description string
+		query       string
+	}{
+		{"primary key, id", "?id=$eq.1"},
+		{"role inside an _or group", "?_or=" + url.QueryEscape("id=$eq.0 OR role=$eq."+secret)},
+		{"role behind the :jsonb key suffix", "?" + url.QueryEscape("role->>a:jsonb") + "=$eq.1"},
+		{"role behind the :tsquery key suffix", "?" + url.QueryEscape("role:tsquery") + "=secret"},
+	}
+	for _, tc := range filters {
+		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			t.Run(method+" "+tc.description, func(t *testing.T) {
+				helpers.DoAuthRequest(t, only+tc.query, map[string]interface{}{"name": name},
+					method, token, http.StatusForbidden, "WFACLWriteOnlyFilter"+method, "is not readable on this table")
+			})
+		}
+	}
+
+	// PUT and PATCH employee_secret (write only, fields emp_id and ssn) filtered
+	// by the listed ssn, with a value no row has. Expected: 403.
+	// Why: fields says ssn may be written, which must not let a caller guess it.
+	listed := base + "/prest-test/public/employee_secret?ssn=$eq.no-such-ssn"
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		helpers.DoAuthRequest(t, listed, map[string]interface{}{"ssn": "x"},
+			method, token, http.StatusForbidden, "WFACLListedFilter"+method, "is not readable on this table")
+	}
+
+	// Read through the unrestricted test server. Expected: the row still exists.
+	status, body := writeFieldsRaw(t, openOnly+writeFieldsNameFilter(name), nil, http.MethodGet, token)
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, body, secret)
 }
