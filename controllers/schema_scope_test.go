@@ -122,7 +122,7 @@ func TestHandlers_RejectSchemaOutsideAlias(t *testing.T) {
 			NewCRUDHandler(Deps{}).Delete(w, r)
 		}},
 		{"table show", func(c *gomock.Controller, w http.ResponseWriter, r *http.Request) {
-			NewTableHandler(nil, nil).Show(w, r)
+			NewTableHandler(nil, nil, nil).Show(w, r)
 		}},
 		{"list tables by schema", func(c *gomock.Controller, w http.ResponseWriter, r *http.Request) {
 			NewCatalogHandler(Deps{}).ListTablesByDatabaseAndSchema(w, r)
@@ -156,13 +156,14 @@ func TestTableHandler_Show_AllowedSchemaProceeds(t *testing.T) {
 	scanner := mockgen.NewMockScanner(ctrl)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id"}]`))
+	a.EXPECT().FieldsPermissions(gomock.Any(), "shop", "shop", "items", "read", "").Return([]string{"*"}, nil)
 	a.EXPECT().ShowTableCtx(gomock.Any(), "shop", "items").Return(scanner)
 
 	req := withAdapter(crudRequest(http.MethodGet, "/shop/shop/items", map[string]string{
 		"database": "shop", "schema": "shop", "table": "items",
 	}), a)
 	rec := httptest.NewRecorder()
-	NewTableHandler(nil, nil).Show(rec, req)
+	NewTableHandler(nil, nil, nil).Show(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), "column_name")

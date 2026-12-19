@@ -122,7 +122,7 @@ func NewHandlers(deps Deps, cfg *config.Prest) *Handlers {
 	checks := DefaultCheckList(deps.Pinger)
 	health := NewHealthHandler(checks)
 	health.adapterName = deps.AdapterName
-	table := NewTableHandler(deps.Executor, deps.DB)
+	table := NewTableHandler(deps.Executor, deps.Perms, deps.DB)
 	table.expose = deps.Expose
 	h := &Handlers{
 		Auth:    NewAuthHandler(deps.Executor, deps.Dialect, deps.Auth),

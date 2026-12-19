@@ -94,8 +94,7 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(cols) == 0 {
-		err := errors.New("you don't have permission for this action, please check the permitted fields for this table")
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		jsonError(w, errNoPermittedFields.Error(), http.StatusBadRequest)
 		return
 	}
 
