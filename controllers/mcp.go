@@ -1181,10 +1181,14 @@ func filterSchemaForColumn(col mcpColumn) map[string]any {
 }
 
 func valueSchemaForColumn(col mcpColumn) map[string]any {
+	// Postgres and MySQL report different data_type names for the same kinds
+	// of column (MySQL: int, tinyint, double, datetime, ...), so map both.
 	switch strings.ToLower(col.DataType) {
-	case "smallint", "integer", "bigint", "serial", "bigserial":
+	case "smallint", "integer", "bigint", "serial", "bigserial",
+		"tinyint", "mediumint", "int":
 		return map[string]any{"type": "integer"}
-	case "numeric", "decimal", "real", "double precision":
+	case "numeric", "decimal", "real", "double precision",
+		"float", "double":
 		return map[string]any{"type": "number"}
 	case "boolean":
 		return map[string]any{"type": "boolean"}
@@ -1192,9 +1196,10 @@ func valueSchemaForColumn(col mcpColumn) map[string]any {
 		return map[string]any{"type": "object"}
 	case "date":
 		return map[string]any{"type": "string", "format": "date"}
-	case "timestamp without time zone", "timestamp with time zone":
+	case "timestamp without time zone", "timestamp with time zone",
+		"datetime", "timestamp":
 		return map[string]any{"type": "string", "format": "date-time"}
-	case "time without time zone", "time with time zone":
+	case "time without time zone", "time with time zone", "time":
 		return map[string]any{"type": "string", "format": "time"}
 	default:
 		return map[string]any{"type": "string"}
