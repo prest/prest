@@ -143,7 +143,7 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	joinValues, err := h.builder.JoinByRequest(r)
+	joinValues, err := adapters.JoinFromRequest(h.builder, r, schema)
 	if err != nil {
 		err = fmt.Errorf("could not perform JoinByRequest: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)

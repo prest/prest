@@ -72,6 +72,26 @@ INSERT INTO department (dept, emp_id) VALUES ('Computer', 1), ('Maths', 2);
 INSERT INTO employee_secret (emp_id, ssn) VALUES (1, 'ssn-top-secret-1'), (2, 'ssn-top-secret-2');
 INSERT INTO employee_badge (emp_id, badge) VALUES (1, 'badge-001'), (2, 'badge-002');
 
+-- Same table names in two schemas (GHSA-69h6-wm35-gwfh): join_api and join-api
+-- expose views without ssn over the public tables, which prest.toml never
+-- grants. A bare _join target must stay in the routed schema instead of
+-- reaching public through search_path. join_public_only exists only in public.
+CREATE TABLE join_customers(id int primary key, name text, ssn text);
+CREATE TABLE join_orders(id int primary key, customer_id int, item text);
+CREATE TABLE join_public_only(id int primary key, note text);
+INSERT INTO join_customers (id, name, ssn) VALUES (1, 'carol', 'ssn-canary-carol');
+INSERT INTO join_orders (id, customer_id, item) VALUES (1, 1, 'book');
+INSERT INTO join_public_only (id, note) VALUES (1, 'note-canary-public');
+-- One table whose name has dots, which Postgres also finds through search_path.
+CREATE TABLE public."join_api.dotted.note"(id int primary key, note text);
+INSERT INTO public."join_api.dotted.note" (id, note) VALUES (1, 'note-canary-dotted');
+CREATE SCHEMA join_api;
+CREATE VIEW join_api.join_customers AS SELECT id, name FROM public.join_customers;
+CREATE VIEW join_api.join_orders AS SELECT id, customer_id, item FROM public.join_orders;
+CREATE SCHEMA "join-api";
+CREATE VIEW "join-api".join_customers AS SELECT id, name FROM public.join_customers;
+CREATE VIEW "join-api".join_orders AS SELECT id, customer_id, item FROM public.join_orders;
+
 -- Batch/number fixtures (integration/postgres/controllers/batch_numbers_test.go):
 -- heterogeneous batch records prove an omitted key falls back to the column
 -- DEFAULT, including a NOT NULL column (c); big and nums cover UseNumber

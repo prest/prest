@@ -49,6 +49,30 @@ type groupByStringOnly struct {
 
 func (g groupByStringOnly) GroupByClause(*http.Request) string { return g.clause }
 
+// The embedded adapters.Adapter does not promote optional ports, so without an
+// explicit delegate a bare _join target would go through search_path
+// (GHSA-69h6-wm35-gwfh).
+func TestJoinByRequestInSchema(t *testing.T) {
+	t.Parallel()
+
+	req, err := http.NewRequest(http.MethodGet, "/?_join=inner:customers:customers.id:$eq:orders.customer_id", nil)
+	require.NoError(t, err)
+
+	joins, err := adapters.JoinFromRequest(testAdapter(), req, "api")
+	require.NoError(t, err)
+	require.Equal(t, []string{` INNER JOIN "api"."customers" ON "customers"."id" = "orders"."customer_id" `}, joins)
+
+	fallback := &Adapter{Adapter: joinStringOnly{}}
+	joins, err = fallback.JoinByRequestInSchema(req, "api")
+	require.NoError(t, err)
+	require.Equal(t, []string{"legacy"}, joins)
+}
+
+// joinStringOnly implements JoinByRequest and not SchemaJoinBuilder.
+type joinStringOnly struct{ adapters.Adapter }
+
+func (joinStringOnly) JoinByRequest(*http.Request) ([]string, error) { return []string{"legacy"}, nil }
+
 func TestTimeBucketClause(t *testing.T) {
 	t.Parallel()
 

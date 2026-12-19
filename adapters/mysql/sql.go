@@ -531,13 +531,17 @@ func (a *Adapter) CountByRequest(req *http.Request) (string, error) {
 func (a *Adapter) TimeBucketClause(*http.Request) (string, error) { return "", nil }
 
 func (a *Adapter) JoinByRequest(r *http.Request) ([]string, error) {
+	return a.JoinByRequestInSchema(r, "")
+}
+
+func (a *Adapter) JoinByRequestInSchema(r *http.Request, schema string) ([]string, error) {
 	joined := map[string]bool{}
 	var values []string
 	for _, clause := range r.URL.Query()["_join"] {
 		if clause == "" {
 			continue
 		}
-		joinQuery, exposed, err := joinClauseSQL(clause)
+		joinQuery, exposed, err := joinClauseSQL(clause, schema)
 		if err != nil {
 			return nil, err
 		}
@@ -550,7 +554,7 @@ func (a *Adapter) JoinByRequest(r *http.Request) ([]string, error) {
 	return values, nil
 }
 
-func joinClauseSQL(clause string) (string, string, error) {
+func joinClauseSQL(clause, schema string) (string, string, error) {
 	joinArgs := strings.Split(clause, ":")
 	if len(joinArgs) != 5 {
 		return "", "", errJoinArgs
@@ -592,6 +596,16 @@ func joinClauseSQL(clause string) (string, string, error) {
 			return "", "", err
 		}
 		target = q
+		if schema != "" {
+			if len(parts) != 1 {
+				return "", "", errInvalidIdentifier
+			}
+			qualifier, err := quoteIdent(schema)
+			if err != nil {
+				return "", "", err
+			}
+			target = qualifier + "." + q
+		}
 	}
 	left := strings.Split(joinArgs[2], ".")
 	right := strings.Split(joinArgs[4], ".")

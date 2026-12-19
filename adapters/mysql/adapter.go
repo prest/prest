@@ -31,6 +31,7 @@ var (
 	_ adapters.SystemTableEnsurer       = (*Adapter)(nil)
 	_ adapters.DatabaseSchemaScoper     = (*Adapter)(nil)
 	_ adapters.RequestColumnsLister     = (*Adapter)(nil)
+	_ adapters.SchemaJoinBuilder        = (*Adapter)(nil)
 )
 
 // New creates a MySQL adapter without connecting.

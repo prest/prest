@@ -1007,6 +1007,57 @@ func TestJoinByRequest_Repeated(t *testing.T) {
 	require.Contains(t, joins[0], "INNER JOIN")
 }
 
+// TestJoinByRequestInSchema pins that a bare target is read from the routed
+// schema, the one the ACL checks, and never through search_path
+// (GHSA-69h6-wm35-gwfh).
+func TestJoinByRequestInSchema(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		schema string
+		query  string
+		want   []string
+		err    error
+	}{
+		{"bare target takes the routed schema", "api",
+			"_join=inner:customers:customers.id:$eq:orders.customer_id",
+			[]string{` INNER JOIN "api"."customers" ON "customers"."id" = "orders"."customer_id" `}, nil},
+		{"qualified target keeps its own schema", "api",
+			"_join=inner:other.customers:customers.id:$eq:orders.customer_id",
+			[]string{` INNER JOIN "other"."customers" ON "customers"."id" = "orders"."customer_id" `}, nil},
+		{"routed schema with a hyphen", "my-api",
+			"_join=left:customers:customers.id:$eq:orders.customer_id",
+			[]string{` LEFT JOIN "my-api"."customers" ON "customers"."id" = "orders"."customer_id" `}, nil},
+		{"every clause is qualified", "api",
+			"_join=inner:customers:customers.id:$eq:orders.customer_id&_join=left:items:items.id:$eq:orders.item_id",
+			[]string{
+				` INNER JOIN "api"."customers" ON "customers"."id" = "orders"."customer_id" `,
+				` LEFT JOIN "api"."items" ON "items"."id" = "orders"."item_id" `,
+			}, nil},
+		{"bare and qualified spellings of one table collide", "api",
+			"_join=inner:customers:customers.id:$eq:orders.customer_id&_join=left:api.customers:customers.id:$eq:orders.customer_id",
+			nil, ErrInvalidJoinClause},
+		{"a dotted target is refused, not quoted as one bare name", "api",
+			"_join=inner:a.b.c:customers.id:$eq:orders.customer_id",
+			nil, ErrInvalidIdentifier},
+		{"unsafe schema is refused", `api"."x`,
+			"_join=inner:customers:customers.id:$eq:orders.customer_id",
+			nil, ErrInvalidIdentifier},
+		{"no join", "api", "", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req, err := http.NewRequest(http.MethodGet, "/db/api/orders?"+tc.query, nil)
+			require.NoError(t, err)
+			joins, err := testAdapter().JoinByRequestInSchema(req, tc.schema)
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, tc.want, joins)
+		})
+	}
+}
+
 func TestJoinByRequest_Branches(t *testing.T) {
 	t.Parallel()
 

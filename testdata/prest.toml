@@ -116,6 +116,27 @@ name = "test_jsonb_bug"
 permissions = ["read"]
 fields = ["id", "name"]
 
+# Schema-scoped grants (GHSA-69h6-wm35-gwfh): only the join_api views are
+# readable. The public tables of the same names are not listed on purpose, and
+# join_api.join_public_only is granted but does not exist.
+[[access.tables]]
+schema = "join_api"
+name = "join_orders"
+permissions = ["read"]
+fields = ["*"]
+
+[[access.tables]]
+schema = "join_api"
+name = "join_customers"
+permissions = ["read"]
+fields = ["*"]
+
+[[access.tables]]
+schema = "join_api"
+name = "join_public_only"
+permissions = ["read"]
+fields = ["*"]
+
 # Write-field allowlist fixtures (GHSA-h25q-9rmj-646h): fields limits writes and
 # what write responses echo; a write-only grant echoes no column at all.
 [[access.tables]]

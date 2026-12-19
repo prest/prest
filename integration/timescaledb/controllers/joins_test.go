@@ -6,6 +6,7 @@ import (
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTimescaleSensorDataAccess(t *testing.T) {
@@ -53,4 +54,26 @@ func TestTimescaleOrderByAndLimit(t *testing.T) {
 		"TimescaleOrderByAndLimit",
 		"temperature",
 	)
+}
+
+// GHSA-69h6-wm35-gwfh on the TimescaleDB adapter, which forwards optional ports
+// by hand: a bare _join target is read from the routed schema. The join_api
+// view has no ssn column; public.join_customers, which search_path finds, does.
+func TestTimescaleJoinBareTargetReadsTheRoutedSchema(t *testing.T) {
+	t.Parallel()
+	base := helpers.ServerURL(t)
+	var rows []map[string]any
+	testutils.DoRequestJSON(
+		t,
+		base+"/prest-test/join_api/join_orders"+
+			"?_join=inner:join_customers:join_customers.id:$eq:join_orders.customer_id",
+		nil,
+		http.MethodGet,
+		http.StatusOK,
+		"TimescaleJoinBareTarget",
+		&rows,
+	)
+	require.Len(t, rows, 1)
+	require.Equal(t, "carol", rows[0]["name"])
+	require.NotContains(t, rows[0], "ssn")
 }

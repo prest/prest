@@ -50,6 +50,10 @@ func (a *Adapter) GroupByClauseValues(r *http.Request, initialPlaceholderID int)
 	return a.GroupByClause(r), nil
 }
 
+func (a *Adapter) JoinByRequestInSchema(r *http.Request, schema string) ([]string, error) {
+	return adapters.JoinFromRequest(a.Adapter, r, schema)
+}
+
 // TimeBucketClause generates a GROUP BY clause for TimescaleDB time_bucket aggregations.
 // Parses _time_bucket=interval[,column] where interval is 5m, 1h, 1d, etc.
 // This is a TimescaleDB-specific operator; the base postgres adapter does not support it.

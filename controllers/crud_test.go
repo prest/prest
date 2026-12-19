@@ -292,6 +292,65 @@ func TestCRUDHandler_Select_TimeBucketClauseSuccess(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "ok")
 }
 
+type schemaJoinBuilder struct {
+	*mockgen.MockRequestQueryBuilder
+	schema string
+}
+
+func (b *schemaJoinBuilder) JoinByRequestInSchema(_ *http.Request, schema string) ([]string, error) {
+	b.schema = schema
+	return []string{` INNER JOIN "api"."customers" ON true`}, nil
+}
+
+// Select hands the routed schema to the join builder, so the SQL names the
+// table the ACL checked (GHSA-69h6-wm35-gwfh).
+func TestCRUDHandler_Select_JoinsInRoutedSchema(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "api", "orders", "read", "").Return([]string{"id"}, nil)
+
+	sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+	sqlBuilder.EXPECT().SelectFields([]string{"id"}).Return(`"id"`, nil)
+	sqlBuilder.EXPECT().SelectSQL(`"id"`, "prest-test", "api", "orders").Return(`SELECT "id" FROM "api"."orders"`)
+
+	inner := mockgen.NewMockRequestQueryBuilder(ctrl)
+	inner.EXPECT().DistinctClause(gomock.Any()).Return("", nil)
+	inner.EXPECT().CountByRequest(gomock.Any()).Return("", nil)
+	inner.EXPECT().JoinByRequest(gomock.Any()).Times(0)
+	inner.EXPECT().WhereByRequest(gomock.Any(), 1).Return("", nil, nil)
+	inner.EXPECT().GroupByClause(gomock.Any()).Return("")
+	inner.EXPECT().TimeBucketClause(gomock.Any()).Return("", nil)
+	inner.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
+	inner.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
+	builder := &schemaJoinBuilder{MockRequestQueryBuilder: inner}
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	scanner.EXPECT().Err().Return(nil)
+	scanner.EXPECT().Bytes().Return([]byte(`[]`))
+
+	var ran string
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, sql string, _ ...interface{}) adapters.Scanner {
+			ran = sql
+			return scanner
+		},
+	)
+
+	h := NewCRUDHandler(Deps{Perms: perms, SQL: sqlBuilder, Builder: builder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+	req := crudRequest(http.MethodGet, "/prest-test/api/orders?_join=inner:customers:customers.id:$eq:orders.customer_id", map[string]string{
+		"database": "prest-test", "schema": "api", "table": "orders",
+	})
+	rec := httptest.NewRecorder()
+	h.Select(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "api", builder.schema)
+	require.Contains(t, ran, `INNER JOIN "api"."customers"`)
+}
+
 type groupByBinderBuilder struct {
 	*mockgen.MockRequestQueryBuilder
 	placeholderID int

@@ -69,6 +69,7 @@ var (
 	_ adapters.QueryRegistry            = (*postgres)(nil)
 	_ adapters.ScriptPermissionsChecker = (*postgres)(nil)
 	_ adapters.RequestColumnsLister     = (*postgres)(nil)
+	_ adapters.SchemaJoinBuilder        = (*postgres)(nil)
 )
 
 // New creates a Postgres adapter without connecting.
@@ -961,13 +962,17 @@ func (adapter *postgres) SchemaClause(req *http.Request) (query string, hasCount
 // of collision but needs to know which table that is, so it is rejected by
 // FieldsPermissions instead, which already receives it.
 func (adapter *postgres) JoinByRequest(r *http.Request) (values []string, err error) {
+	return adapter.JoinByRequestInSchema(r, "")
+}
+
+func (adapter *postgres) JoinByRequestInSchema(r *http.Request, schema string) (values []string, err error) {
 	joined := make(map[string]bool)
 	for _, clause := range r.URL.Query()["_join"] {
 		if clause == "" {
 			continue
 		}
 		var joinQuery, exposed string
-		joinQuery, exposed, err = joinClauseSQL(clause)
+		joinQuery, exposed, err = joinClauseSQL(clause, schema)
 		if err != nil {
 			// One bad clause rejects the whole request; a partial join list
 			// would silently widen the result set.
@@ -1003,7 +1008,7 @@ func joinExposedTable(target string) string {
 
 // joinClauseSQL turns a single _join value into its JOIN ... ON ... fragment,
 // along with the table name that fragment exposes.
-func joinClauseSQL(clause string) (query, exposed string, err error) {
+func joinClauseSQL(clause, schema string) (query, exposed string, err error) {
 	joinArgs := strings.Split(clause, ":")
 
 	if len(joinArgs) != 5 {
@@ -1029,6 +1034,11 @@ func joinClauseSQL(clause string) (query, exposed string, err error) {
 	exposed = joinExposedTable(joinArgs[1])
 	if joinWith := strings.Split(joinArgs[1], "."); len(joinWith) == 2 {
 		joinArgs[1] = fmt.Sprintf(`%s"."%s`, joinWith[0], joinWith[1])
+	} else if schema != "" {
+		if len(joinWith) != 1 || !ident.IsSafeSegment(schema) {
+			return "", "", ErrInvalidIdentifier
+		}
+		joinArgs[1] = fmt.Sprintf(`%s"."%s`, schema, joinArgs[1])
 	}
 	spl := strings.Split(joinArgs[2], ".")
 	if len(spl) != 2 {
