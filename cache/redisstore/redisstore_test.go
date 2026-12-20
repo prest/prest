@@ -72,8 +72,8 @@ func TestIncrErrors(t *testing.T) {
 	s := New(db, "")
 	mock.ExpectTxPipeline()
 	mock.ExpectSetNX("k", 0, time.Second).SetErr(errors.New("boom"))
-	if _, _, err := s.Incr(context.Background(), "k", time.Second); err == nil {
-		t.Fatal("expected transaction error")
+	if _, _, err := s.Incr(context.Background(), "k", time.Second); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected the injected transaction error, got %v", err)
 	}
 	mock.ExpectTxPipeline()
 	mock.ExpectSetNX("k", 0, time.Second).SetVal(false)
@@ -81,8 +81,8 @@ func TestIncrErrors(t *testing.T) {
 	mock.ExpectPTTL("k").SetVal(-1)
 	mock.ExpectTxPipelineExec()
 	mock.ExpectPExpire("k", time.Second).SetErr(errors.New("noperm"))
-	if _, _, err := s.Incr(context.Background(), "k", time.Second); err == nil {
-		t.Fatal("expected repair error")
+	if _, _, err := s.Incr(context.Background(), "k", time.Second); err == nil || !strings.Contains(err.Error(), "noperm") {
+		t.Fatalf("expected the injected repair error, got %v", err)
 	}
 }
 
@@ -134,5 +134,25 @@ func TestOpenInvalidURLDoesNotLeakSecret(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("error leaks password: %v", err)
+	}
+}
+
+// TestRejectsNonPositiveTTL verifies a zero or negative TTL is refused before
+// any command reaches Redis: SET with no expiry would create a key that
+// lives forever, and the memory backend refuses the same input.
+func TestRejectsNonPositiveTTL(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "p")
+	for _, ttl := range []time.Duration{0, -time.Second} {
+		if _, _, err := s.Incr(context.Background(), "k", ttl); !errors.Is(err, cache.ErrInvalidTTL) {
+			t.Fatalf("Incr ttl %v: got %v, want ErrInvalidTTL", ttl, err)
+		}
+		if err := s.Set(context.Background(), "k", ttl); !errors.Is(err, cache.ErrInvalidTTL) {
+			t.Fatalf("Set ttl %v: got %v, want ErrInvalidTTL", ttl, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

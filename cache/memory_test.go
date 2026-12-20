@@ -214,3 +214,49 @@ func TestMemoryCapNeverEvictsLiveSetEntries(t *testing.T) {
 		t.Fatalf("expired ban slot not reused: %v", err)
 	}
 }
+
+// TestMemoryCapCanEvictTheEmptyKey verifies the empty key is an eviction
+// candidate like any other: with no prefix it is a valid stored key, and
+// mistaking it for "no candidate" would answer ErrFull while room exists.
+func TestMemoryCapCanEvictTheEmptyKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// A live counter under the empty key is the only evictable entry.
+	m, _ := newTestMemory("")
+	m.maxEntries = 2
+	_ = m.Set(ctx, "ban", time.Hour)
+	_, _, _ = m.Incr(ctx, "", time.Minute)
+	if _, _, err := m.Incr(ctx, "new", time.Minute); err != nil {
+		t.Fatalf("live empty-key counter not evicted: %v", err)
+	}
+
+	// An expired entry under the empty key, before the next sweep.
+	m, clock := newTestMemory("")
+	m.maxEntries = 2
+	_ = m.Set(ctx, "ban", time.Hour)
+	_ = m.Set(ctx, "", time.Second)
+	clock.Advance(2 * time.Second)
+	if err := m.Set(ctx, "other", time.Hour); err != nil {
+		t.Fatalf("expired empty-key entry not evicted: %v", err)
+	}
+}
+
+// TestMemoryRejectsNonPositiveTTL verifies a zero or negative TTL is refused
+// before anything is stored, the same way the Redis backend refuses it.
+func TestMemoryRejectsNonPositiveTTL(t *testing.T) {
+	t.Parallel()
+	m, _ := newTestMemory("p")
+	ctx := context.Background()
+	for _, ttl := range []time.Duration{0, -time.Second} {
+		if _, _, err := m.Incr(ctx, "counter", ttl); !errors.Is(err, ErrInvalidTTL) {
+			t.Fatalf("Incr ttl %v: got %v, want ErrInvalidTTL", ttl, err)
+		}
+		if err := m.Set(ctx, "flag", ttl); !errors.Is(err, ErrInvalidTTL) {
+			t.Fatalf("Set ttl %v: got %v, want ErrInvalidTTL", ttl, err)
+		}
+	}
+	if len(m.entries) != 0 {
+		t.Fatalf("rejected calls stored %d entries", len(m.entries))
+	}
+}

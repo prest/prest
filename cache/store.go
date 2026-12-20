@@ -22,6 +22,8 @@ const MemoryScheme = "memory"
 
 var ErrFull = errors.New("cache: store is full")
 
+var ErrInvalidTTL = errors.New("cache: ttl must be positive")
+
 var (
 	openersMu sync.RWMutex
 	openers   = map[string]Opener{}

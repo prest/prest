@@ -67,16 +67,17 @@ func (m *memoryStore) makeRoomLocked(k string, now time.Time) error {
 	}
 	var victim string
 	var soonest time.Time
+	found := false
 	for key, e := range m.entries {
 		if !now.Before(e.expires) {
-			victim = key
+			victim, found = key, true
 			break
 		}
-		if !e.pinned && (victim == "" || e.expires.Before(soonest)) {
-			victim, soonest = key, e.expires
+		if !e.pinned && (!found || e.expires.Before(soonest)) {
+			victim, soonest, found = key, e.expires, true
 		}
 	}
-	if victim == "" {
+	if !found {
 		return ErrFull
 	}
 	delete(m.entries, victim)
@@ -84,6 +85,9 @@ func (m *memoryStore) makeRoomLocked(k string, now time.Time) error {
 }
 
 func (m *memoryStore) Incr(_ context.Context, key string, ttl time.Duration) (int64, time.Duration, error) {
+	if ttl <= 0 {
+		return 0, 0, ErrInvalidTTL
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
@@ -119,6 +123,9 @@ func (m *memoryStore) Exists(_ context.Context, key string) (bool, error) {
 }
 
 func (m *memoryStore) Set(_ context.Context, key string, ttl time.Duration) error {
+	if ttl <= 0 {
+		return ErrInvalidTTL
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()

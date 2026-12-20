@@ -44,6 +44,9 @@ func (s *store) key(k string) string {
 }
 
 func (s *store) Incr(ctx context.Context, key string, ttl time.Duration) (int64, time.Duration, error) {
+	if ttl <= 0 {
+		return 0, 0, cache.ErrInvalidTTL
+	}
 	k := s.key(key)
 	var count *redis.IntCmd
 	var pttl *redis.DurationCmd
@@ -78,6 +81,9 @@ func (s *store) Exists(ctx context.Context, key string) (bool, error) {
 }
 
 func (s *store) Set(ctx context.Context, key string, ttl time.Duration) error {
+	if ttl <= 0 {
+		return cache.ErrInvalidTTL
+	}
 	if err := s.rdb.Set(ctx, s.key(key), 1, ttl).Err(); err != nil {
 		return fmt.Errorf("redisstore: set: %w", err)
 	}

@@ -24,6 +24,17 @@ func openRedisStore(t *testing.T) (cache.Store, string) {
 	return store, prefix
 }
 
+// rawRedis opens a plain go-redis client on the same Redis, as the same
+// restricted user, to inspect or adjust keys behind the store's back.
+func rawRedis(t *testing.T) *redis.Client {
+	t.Helper()
+	opts, err := redis.ParseURL(helpers.CacheRedisURL(t))
+	require.NoError(t, err)
+	raw := redis.NewClient(opts)
+	t.Cleanup(func() { _ = raw.Close() })
+	return raw
+}
+
 // The Redis user in the compose stack is denied scripting, so every call
 // below proves the store works with plain commands (MULTI/EXEC, SET, INCR,
 // PTTL, PEXPIRE, EXISTS) and needs no Lua permission.
@@ -48,15 +59,19 @@ func TestRedisStore_CounterCountsUpAndKeepsItsExpiry(t *testing.T) {
 // A counter's expiry is enforced by Redis itself: once it passes, the next
 // Incr starts again from 1.
 func TestRedisStore_CounterExpires(t *testing.T) {
-	store, _ := openRedisStore(t)
+	store, prefix := openRedisStore(t)
 	ctx := context.Background()
 
-	// Short-lived counter at 1, then 2.
-	_, _, err := store.Incr(ctx, "detections:198.51.100.2", 300*time.Millisecond)
+	// Counter at 1, then 2, under a TTL long enough that it cannot expire
+	// between the two calls.
+	_, _, err := store.Incr(ctx, "detections:198.51.100.2", time.Minute)
 	require.NoError(t, err)
-	count, _, err := store.Incr(ctx, "detections:198.51.100.2", 300*time.Millisecond)
+	count, _, err := store.Incr(ctx, "detections:198.51.100.2", time.Minute)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
+
+	// Shorten the expiry directly in Redis, so Redis itself expires the key.
+	require.NoError(t, rawRedis(t).PExpire(ctx, prefix+":detections:198.51.100.2", 200*time.Millisecond).Err())
 
 	// After the expiry the counter is gone: expect a fresh 1.
 	require.Eventually(t, func() bool {
@@ -93,10 +108,7 @@ func TestRedisStore_KeysArePrefixedAndExpire(t *testing.T) {
 	require.NoError(t, err)
 
 	// Read Redis directly, as the same restricted user.
-	opts, err := redis.ParseURL(helpers.CacheRedisURL(t))
-	require.NoError(t, err)
-	raw := redis.NewClient(opts)
-	t.Cleanup(func() { _ = raw.Close() })
+	raw := rawRedis(t)
 
 	for _, key := range []string{prefix + ":banned_ips:198.51.100.4", prefix + ":rate_limit:198.51.100.4"} {
 		ttl, err := raw.PTTL(ctx, key).Result()
