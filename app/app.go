@@ -15,6 +15,7 @@ import (
 	"github.com/prest/prest/v2/adapters/mysql"
 	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/adapters/timescaledb"
+	_ "github.com/prest/prest/v2/cache/redisstore"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers"

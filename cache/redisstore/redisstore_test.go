@@ -1,0 +1,138 @@
+package redisstore
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-redis/redismock/v9"
+	"github.com/prest/prest/v2/cache"
+)
+
+func TestIncr(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "pre")
+	// One MULTI/EXEC, no scripting: create with TTL if absent, INCR, PTTL.
+	mock.ExpectTxPipeline()
+	mock.ExpectSetNX("pre:k", 0, 5*time.Second).SetVal(true)
+	mock.ExpectIncr("pre:k").SetVal(3)
+	mock.ExpectPTTL("pre:k").SetVal(4200 * time.Millisecond)
+	mock.ExpectTxPipelineExec()
+	n, exp, err := s.Incr(context.Background(), "k", 5*time.Second)
+	if err != nil || n != 3 || exp != 4200*time.Millisecond {
+		t.Fatalf("got %d %v %v", n, exp, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIncrRepairsKeyWithoutExpiry(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "")
+	// A counter left without a TTL (PTTL -1) gets one, so it cannot deny forever.
+	mock.ExpectTxPipeline()
+	mock.ExpectSetNX("k", 0, time.Second).SetVal(false)
+	mock.ExpectIncr("k").SetVal(40)
+	mock.ExpectPTTL("k").SetVal(-1)
+	mock.ExpectTxPipelineExec()
+	mock.ExpectPExpire("k", time.Second).SetVal(true)
+	n, exp, err := s.Incr(context.Background(), "k", time.Second)
+	if err != nil || n != 40 || exp != time.Second {
+		t.Fatalf("got %d %v %v", n, exp, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIncrNoPrefixAndMissingKeyPTTL(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "")
+	// PTTL -2 (key gone between INCR and PTTL) reports zero, never negative.
+	mock.ExpectTxPipeline()
+	mock.ExpectSetNX("k", 0, time.Second).SetVal(true)
+	mock.ExpectIncr("k").SetVal(1)
+	mock.ExpectPTTL("k").SetVal(-2)
+	mock.ExpectTxPipelineExec()
+	n, exp, err := s.Incr(context.Background(), "k", time.Second)
+	if err != nil || n != 1 || exp != 0 {
+		t.Fatalf("got %d %v %v", n, exp, err)
+	}
+}
+
+func TestIncrErrors(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "")
+	mock.ExpectTxPipeline()
+	mock.ExpectSetNX("k", 0, time.Second).SetErr(errors.New("boom"))
+	if _, _, err := s.Incr(context.Background(), "k", time.Second); err == nil {
+		t.Fatal("expected transaction error")
+	}
+	mock.ExpectTxPipeline()
+	mock.ExpectSetNX("k", 0, time.Second).SetVal(false)
+	mock.ExpectIncr("k").SetVal(2)
+	mock.ExpectPTTL("k").SetVal(-1)
+	mock.ExpectTxPipelineExec()
+	mock.ExpectPExpire("k", time.Second).SetErr(errors.New("noperm"))
+	if _, _, err := s.Incr(context.Background(), "k", time.Second); err == nil {
+		t.Fatal("expected repair error")
+	}
+}
+
+func TestExists(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "p")
+	mock.ExpectExists("p:a").SetVal(1)
+	mock.ExpectExists("p:b").SetVal(0)
+	mock.ExpectExists("p:c").SetErr(errors.New("down"))
+	if ok, err := s.Exists(context.Background(), "a"); !ok || err != nil {
+		t.Fatal("a should exist")
+	}
+	if ok, err := s.Exists(context.Background(), "b"); ok || err != nil {
+		t.Fatal("b should not exist")
+	}
+	if _, err := s.Exists(context.Background(), "c"); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestSet(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "p")
+	mock.ExpectSet("p:a", 1, 2*time.Second).SetVal("OK")
+	mock.ExpectSet("p:b", 1, time.Second).SetErr(errors.New("down"))
+	if err := s.Set(context.Background(), "a", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set(context.Background(), "b", time.Second); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestOpenSchemes(t *testing.T) {
+	for _, u := range []string{"redis://localhost:6379/0", "rediss://localhost:6380/1"} {
+		s, err := cache.Open(u, "p")
+		if err != nil || s == nil {
+			t.Fatalf("%s: %v", u, err)
+		}
+	}
+}
+
+func TestOpenInvalidURLDoesNotLeakSecret(t *testing.T) {
+	_, err := cache.Open("redis://:s3cret@host:notaport/0", "")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("error leaks password: %v", err)
+	}
+}
