@@ -6,21 +6,22 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
-	guardcore "github.com/rennf93/guard-core-go/v4/guardcore"
-	nethttpguard "github.com/rennf93/nethttp-guard"
+	"github.com/corazawaf/coraza/v3"
 	"github.com/urfave/negroni/v3"
 
 	"github.com/prest/prest/v2/config"
 )
 
-// GuardMiddleware wraps the request chain with the guard-core engine
-// (per-client rate limits, request payload inspection, IP policy). The
-// middleware sits after CORS so blocked responses keep CORS headers, and
-// before JWT auth so the auth endpoint is covered by rate limits.
+// GuardMiddleware wraps the request chain with the guard: IP policy and
+// auto-bans, per-client rate limits and request payload
+// inspection (Coraza with the OWASP Core Rule Set). The middleware sits after
+// CORS so blocked responses keep CORS headers, and before JWT auth so the auth
+// endpoint is covered by rate limits.
 //
 // Opt-in via [guard] config (PREST_GUARD_* env vars); DisabledByDefault means
-// New() never builds an engine unless guard.enabled is true.
+// New() never builds a guard unless guard.enabled is true.
 func GuardMiddleware(conf config.GuardConf) (negroni.Handler, error) {
 	// An invalid config (e.g. a non-boolean guard.enabled) must fail closed
 	// here so New() mounts invalidGuardConfigMiddleware instead of serving
@@ -28,88 +29,206 @@ func GuardMiddleware(conf config.GuardConf) (negroni.Handler, error) {
 	if conf.Invalid != nil {
 		return nil, fmt.Errorf("guard config invalid: %w", conf.Invalid)
 	}
+	cloud, err := newGuardCloudBlocker(conf.BlockCloudProviders, guardCloudDefaultSources, &http.Client{}, time.Now)
+	if err != nil {
+		return nil, fmt.Errorf("guard config invalid: %w", err)
+	}
 
 	trustedProxies, err := newTrustedProxySet(conf.TrustedProxies)
 	if err != nil {
 		return nil, fmt.Errorf("guard config invalid: %w", err)
 	}
-
-	// MaxBodyBytes comes from config (default 8 KiB via parseGuardConfig),
-	// but fall back to the shim default so a zero value never silently
-	// disables the body pre-scan.
-	maxBodyBytes := conf.MaxBodyBytes
-	if maxBodyBytes <= 0 {
-		maxBodyBytes = nethttpguard.DefaultMaxBodyBytes
+	whitelist, err := parseGuardIPList("whitelist", conf.Whitelist)
+	if err != nil {
+		return nil, fmt.Errorf("guard config invalid: %w", err)
 	}
-
-	engineCfg, err := guardcore.NewSecurityConfig(func(c *guardcore.SecurityConfig) {
-		c.EnableRedis = conf.RedisURL != ""
-		c.RedisURL = conf.RedisURL
-		c.RedisPrefix = conf.RedisPrefix
-		// Default keeps pREST serving through a Redis outage (shared limits
-		// degrade to per-instance local state); redis_fail_open = false opts
-		// into failing requests closed while Redis is unreachable.
-		c.RedisFailOpen = conf.RedisFailOpen
-		// Records what the guard blocks (and, in passive mode, what it would
-		// block) for rate_limit and suspicious_activity checks.
-		c.OnBlock = logOnBlock
-
-		c.PassiveMode = conf.Passive
-		c.EnableRateLimiting = conf.RateLimit > 0
-		if conf.RateLimit > 0 {
-			c.RateLimit = conf.RateLimit
-			c.RateLimitWindow = conf.RateLimitWindow
-		}
-		c.EnablePenetrationDetection = conf.PenetrationDetection
-		// Auto-banning is opt-in: with no trusted_proxies configured, a load
-		// balancer's address would absorb every client's bans.
-		c.EnableIPBanning = conf.AutoBan && !conf.Passive
-
-		c.Whitelist = conf.Whitelist
-		c.Blacklist = conf.Blacklist
-		c.BlockCloudProviders = conf.BlockCloudProviders
-		if len(conf.ExcludePaths) > 0 {
-			c.ExcludePaths = conf.ExcludePaths
-		}
-	})
+	blacklist, err := parseGuardIPList("blacklist", conf.Blacklist)
 	if err != nil {
 		return nil, fmt.Errorf("guard config invalid: %w", err)
 	}
 
-	engine, err := guardcore.NewEngine(engineCfg)
+	store, err := openGuardStore(conf)
 	if err != nil {
-		return nil, fmt.Errorf("guard engine init failed: %w", err)
-	}
-	if err = engine.Initialize(); err != nil {
-		return nil, fmt.Errorf("guard engine startup failed: %w", err)
+		return nil, err
 	}
 
-	wrap, err := nethttpguard.New(engine, nethttpguard.WithMaxBodyBytes(maxBodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("guard middleware init failed: %w", err)
+	// MaxBodyBytes comes from config (default 8 KiB via parseGuardConfig),
+	// but fall back to a default so a zero value never silently disables
+	// the body pre-scan.
+	maxBodyBytes := conf.MaxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = guardDefaultMaxBodyBytes
 	}
 
-	exclusions := newPathExclusions(conf.ExcludePaths)
+	h := &guardHandler{
+		passive:      conf.Passive,
+		exclusions:   newPathExclusions(conf.ExcludePaths),
+		trusted:      trustedProxies,
+		whitelist:    whitelist,
+		blacklist:    blacklist,
+		maxBodyBytes: maxBodyBytes,
+		cloud:        cloud,
+	}
+	if conf.RateLimit > 0 {
+		h.limiter = newGuardLimiter(conf, store)
+	}
+	if conf.AutoBan && !conf.Passive {
+		h.bans = newGuardAutoBan(store, trustedProxies)
+	}
+	if conf.PenetrationDetection {
+		waf, err := guardCRS(conf.ExcludedRules)
+		if err != nil {
+			return nil, fmt.Errorf("guard waf init failed: %w", err)
+		}
+		h.waf = waf
+	}
+	return h, nil
+}
 
-	return negroni.HandlerFunc(func(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
-		// The engine still enforces some checks (rate limits, IP policy) on
-		// excluded paths; exclude_paths promises "skips guard checks", so
-		// short-circuit before the engine entirely.
-		if exclusions.matches(r.URL.Path) {
-			next(w, r)
+type guardHandler struct {
+	passive      bool
+	exclusions   *pathExclusions
+	trusted      *trustedProxySet
+	whitelist    guardIPList
+	blacklist    guardIPList
+	limiter      *guardRateLimiter
+	bans         *guardAutoBan
+	waf          coraza.WAF
+	maxBodyBytes int64
+	cloud        *guardCloudBlocker
+}
+
+var guardSecurityHeaders = [][2]string{
+	{"X-Content-Type-Options", "nosniff"},
+	{"X-Frame-Options", "SAMEORIGIN"},
+	{"X-XSS-Protection", "1; mode=block"},
+	{"Referrer-Policy", "strict-origin-when-cross-origin"},
+	{"Permissions-Policy", "geolocation=(), microphone=(), camera=()"},
+	{"X-Permitted-Cross-Domain-Policies", "none"},
+	{"X-Download-Options", "noopen"},
+	{"Cross-Origin-Embedder-Policy", "require-corp"},
+	{"Cross-Origin-Opener-Policy", "same-origin"},
+	{"Cross-Origin-Resource-Policy", "same-origin"},
+	{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
+}
+
+func (h *guardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	if h.exclusions.matches(r.URL.Path) {
+		next(w, r)
+		return
+	}
+
+	for _, header := range guardSecurityHeaders {
+		w.Header().Set(header[0], header[1])
+	}
+
+	applyTrustedProxy(r, h.trusted)
+	clientIP := requestClientHost(r)
+	addr := parseGuardClientAddr(clientIP)
+	if addr.IsValid() {
+		clientIP = addr.String()
+	}
+	ctx := r.Context()
+
+	if h.bans != nil {
+		banned, err := h.bans.isBanned(ctx, clientIP)
+		if err != nil {
+			writeGuardResponse(w, http.StatusServiceUnavailable, guardMsgUnavailable)
 			return
 		}
+		if banned {
+			logGuardRequestBlock(r, false, "ip_security", "Banned IP attempted access", "")
+			writeGuardResponse(w, http.StatusForbidden, guardMsgIPBanned)
+			return
+		}
+	}
 
-		applyTrustedProxy(r, trustedProxies)
+	whitelisted := false
+	if !h.whitelist.empty() {
+		whitelisted = h.whitelist.contains(addr)
+		if !whitelisted && h.block(w, r, "ip_security", "IP not in whitelist", "", http.StatusForbidden, guardMsgForbidden) {
+			return
+		}
+	} else if h.blacklist.contains(addr) && h.block(w, r, "ip_security", "IP in blacklist", "", http.StatusForbidden, guardMsgForbidden) {
+		return
+	}
+	if whitelisted {
+		next(w, r)
+		return
+	}
 
-		// Payload inspection is the engine pipeline's job end to end at
-		// guard-core-go v4.3.2+: the shim buffers up to maxBodyBytes and the
-		// detection pass scans the buffered body with the engine's
-		// request_body contexts, so body findings land in the same verdict
-		// (and ban accounting) as every other check, and whitelisted clients
-		// skip the whole pass natively.
-		wrap(next).ServeHTTP(w, r)
-	}), nil
+	if h.cloud != nil {
+		if provider, ok := h.cloud.blocked(addr); ok && h.block(w, r, "cloud_provider", "Blocked cloud provider IP", provider, http.StatusForbidden, guardMsgCloudBlocked) {
+			return
+		}
+	}
+
+	if h.limiter != nil {
+		res, err := h.limiter.check(ctx, clientIP)
+		if err != nil && !h.passive {
+			writeGuardResponse(w, http.StatusServiceUnavailable, guardMsgUnavailable)
+			return
+		}
+		if err == nil && res.exceeded {
+			if !h.passive {
+				w.Header().Set("Retry-After", guardRetryAfter(res.retryAfter))
+			}
+			if h.block(w, r, "rate_limit", fmt.Sprintf("Rate limit exceeded (%d requests)", res.limit), "", http.StatusTooManyRequests, guardMsgTooManyRequests) {
+				return
+			}
+		}
+	}
+
+	if h.waf != nil {
+		verdict, err := h.inspect(r)
+		switch {
+		case err != nil && h.passive:
+			slog.Error("guard request inspection failed", "passive", true, "err", err)
+		case err != nil:
+			slog.Error("guard request inspection failed, failing closed", "passive", false, "err", err)
+			writeGuardResponse(w, http.StatusInternalServerError, guardMsgCheckFailed)
+			return
+		case verdict.rules == "":
+		case h.passive:
+			logGuardRequestBlock(r, true, "suspicious_activity", "Suspicious activity detected", verdict.rules)
+		default:
+			h.rejectSuspicious(w, r, clientIP, verdict)
+			return
+		}
+	}
+
+	next(w, r)
+}
+
+func (h *guardHandler) block(w http.ResponseWriter, r *http.Request, check, reason, trigger string, status int, message string) bool {
+	logGuardRequestBlock(r, h.passive, check, reason, trigger)
+	if h.passive {
+		return false
+	}
+	writeGuardResponse(w, status, message)
+	return true
+}
+
+func (h *guardHandler) rejectSuspicious(w http.ResponseWriter, r *http.Request, clientIP string, verdict guardVerdict) {
+	logGuardRequestBlock(r, false, "suspicious_activity", "Suspicious activity detected", verdict.rules)
+	if h.bans != nil && verdict.attack {
+		banned, err := h.bans.record(r.Context(), clientIP)
+		if err != nil {
+			writeGuardResponse(w, http.StatusServiceUnavailable, guardMsgUnavailable)
+			return
+		}
+		if banned {
+			writeGuardResponse(w, http.StatusForbidden, guardMsgIPBannedNow)
+			return
+		}
+	}
+	writeGuardResponse(w, http.StatusBadRequest, guardMsgSuspicious)
+}
+
+func writeGuardResponse(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(message))
 }
 
 // invalidGuardConfigMiddleware responds 500 to every request when the guard
@@ -128,20 +247,8 @@ func invalidGuardConfigMiddleware(err error) negroni.Handler {
 	})
 }
 
-// logOnBlock adapts the guard-core OnBlock hook to slog. The engine-provided
-// payload carries only metadata (check name, reason, client IP, method, path);
-// request secrets such as headers, query strings, or body content never reach
-// this logger.
-func logOnBlock(_ guardcore.Request, payload map[string]any) {
-	logGuardBlockEvent(
-		boolVal(payload["passive_mode"]),
-		strVal(payload["check_name"]),
-		strVal(payload["reason"]),
-		strVal(payload["trigger_info"]),
-		strVal(payload["client_ip"]),
-		strVal(payload["method"]),
-		strVal(payload["path"]),
-	)
+func logGuardRequestBlock(r *http.Request, passive bool, check, reason, trigger string) {
+	logGuardBlockEvent(passive, check, reason, trigger, requestClientHost(r), r.Method, r.URL.Path)
 }
 
 // logGuardBlockEvent emits one structured log line for a blocked (or, in
@@ -156,16 +263,6 @@ func logGuardBlockEvent(passive bool, check, reason, trigger, clientIP, method, 
 		"method", method,
 		"path", path,
 	)
-}
-
-func strVal(v any) string {
-	s, _ := v.(string)
-	return s
-}
-
-func boolVal(v any) bool {
-	b, _ := v.(bool)
-	return b
 }
 
 // trustedProxySet holds pre-parsed trusted proxy IPs and CIDRs.
@@ -304,8 +401,8 @@ func newPathExclusions(entries []string) *pathExclusions {
 }
 
 // matches reports whether path falls inside one of the exclusion subtrees,
-// using the same subtree-or-equal semantics as the engine's exclude path
-// matcher: an entry "/health" covers "/health" and anything under "/health/".
+// using subtree-or-equal semantics: an entry "/health" covers "/health" and
+// anything under "/health/".
 func (p *pathExclusions) matches(path string) bool {
 	for _, entry := range p.entries {
 		if entry == "/" || path == entry || strings.HasPrefix(path, entry+"/") {

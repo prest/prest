@@ -26,6 +26,21 @@ x-go-volumes: &go-volumes
 
 # golang image plus psql (integration/toolbox.Dockerfile), so db-init and tests
 # install nothing at start.
+x-guard-env: &guard-env
+  PREST_CONF: /workspace/testdata/prest.toml
+  PREST_DEBUG: "true"
+  PREST_JWT_DEFAULT: "false"
+  PREST_CACHE_ENABLED: "false"
+  PREST_ACCESS_RESTRICT: "false"
+  PREST_GUARD_ENABLED: "true"
+  PREST_GUARD_RATE_LIMIT: "15"
+  PREST_GUARD_RATE_LIMIT_WINDOW: "60"
+  PREST_GUARD_AUTO_BAN: "true"
+  PREST_GUARD_PENETRATION_DETECTION: "true"
+  PREST_GUARD_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+  PREST_GUARD_BLACKLIST: "203.0.113.66"
+  PREST_GUARD_EXCLUDE_PATHS: "/_health"
+
 x-toolbox-service: &toolbox-service
   image: prest-it-toolbox:local
   build:
@@ -328,6 +343,129 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3006/_health || exit 1"]
       <<: *prestd-healthcheck
 
+  # Guard: trusted_proxies covers the Docker networks, so each test picks its
+  # own public client IP through X-Forwarded-For and cases never share counters.
+  prestd-guard:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_HTTP_PORT: "3009"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3009/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  # Passive guard: same checks, nothing is blocked, everything is logged.
+  prestd-guard-passive:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_GUARD_PASSIVE: "true"
+      PREST_HTTP_PORT: "3012"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3012/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  # Cache store unreachable (nothing listens on 127.0.0.1:1) and no memory
+  # fallback: the enforcing instance must fail closed, the passive one must not.
+  prestd-guard-store-down:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_GUARD_CACHE_URL: "redis://127.0.0.1:1/0"
+      PREST_GUARD_CACHE_FAIL_OPEN: "false"
+      PREST_HTTP_PORT: "3013"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3013/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  prestd-guard-passive-store-down:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_GUARD_PASSIVE: "true"
+      PREST_GUARD_CACHE_URL: "redis://127.0.0.1:1/0"
+      PREST_GUARD_CACHE_FAIL_OPEN: "false"
+      PREST_HTTP_PORT: "3014"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3014/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  # Operator tuning: CRS rules excluded for content the app stores, and AWS
+  # clients refused. AWS ranges are fetched from AWS at the first request.
+  prestd-guard-policy:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_GUARD_EXCLUDED_RULES: "920420,930100,930110,930120,932160"
+      PREST_GUARD_BLOCK_CLOUD_PROVIDERS: "AWS"
+      PREST_HTTP_PORT: "3015"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3015/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  # Two instances on one Redis: rate limits and bans must be shared, without
+  # the scripting permission.
+  prestd-guard-redis-a:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_GUARD_CACHE_URL: redis://prest_guard:guardpass@redis:6379/0
+      PREST_GUARD_CACHE_PREFIX: prest_guard_it
+      PREST_HTTP_PORT: "3010"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3010/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  prestd-guard-redis-b:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: [*prest-env, *guard-env]
+      PREST_GUARD_CACHE_URL: redis://prest_guard:guardpass@redis:6379/0
+      PREST_GUARD_CACHE_PREFIX: prest_guard_it
+      PREST_HTTP_PORT: "3011"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3011/_health || exit 1"]
+      <<: *prestd-healthcheck
+
   # Cache store backend. Its user is denied scripting (EVAL, EVALSHA,
   # FUNCTION): the store must work with plain commands.
   redis:
@@ -369,6 +507,20 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      prestd-guard:
+        condition: service_healthy
+      prestd-guard-redis-a:
+        condition: service_healthy
+      prestd-guard-redis-b:
+        condition: service_healthy
+      prestd-guard-passive:
+        condition: service_healthy
+      prestd-guard-store-down:
+        condition: service_healthy
+      prestd-guard-passive-store-down:
+        condition: service_healthy
+      prestd-guard-policy:
+        condition: service_healthy
     environment:
       <<: *prest-env
       PREST_CONF: /workspace/testdata/prest.toml
@@ -386,6 +538,13 @@ services:
       PREST_CACHE_SETTINGS_TEST_URL: http://prestd-cache-settings:3007
       PREST_EXPOSE_TEST_URL: http://prestd-expose:3008
       PREST_CACHE_REDIS_TEST_URL: redis://prest_guard:guardpass@redis:6379/0
+      PREST_GUARD_TEST_URL: http://prestd-guard:3009
+      PREST_GUARD_REDIS_A_TEST_URL: http://prestd-guard-redis-a:3010
+      PREST_GUARD_REDIS_B_TEST_URL: http://prestd-guard-redis-b:3011
+      PREST_GUARD_PASSIVE_TEST_URL: http://prestd-guard-passive:3012
+      PREST_GUARD_STORE_DOWN_TEST_URL: http://prestd-guard-store-down:3013
+      PREST_GUARD_PASSIVE_STORE_DOWN_TEST_URL: http://prestd-guard-passive-store-down:3014
+      PREST_GUARD_POLICY_TEST_URL: http://prestd-guard-policy:3015
     command: ["bash", "-x", "./testdata/runtest.sh", "./integration/suites/...", "./integration/postgres/..."]
 
 volumes:
