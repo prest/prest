@@ -54,6 +54,7 @@ func TestRedisStore_CounterCountsUpAndKeepsItsExpiry(t *testing.T) {
 	count, again, err := store.Incr(ctx, "rate_limit:198.51.100.1", time.Hour)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
+	require.Greater(t, again, time.Duration(0))
 	require.LessOrEqual(t, again, expiresIn)
 }
 
@@ -64,22 +65,29 @@ func TestRedisStore_CounterExpires(t *testing.T) {
 	store, prefix := openRedisStore(t)
 	ctx := context.Background()
 
-	// Counter at 1, then 2, under a TTL long enough that it cannot expire
-	// between the two calls.
-	_, _, err := store.Incr(ctx, "detections:198.51.100.2", time.Minute)
-	require.NoError(t, err)
-	count, _, err := store.Incr(ctx, "detections:198.51.100.2", time.Minute)
-	require.NoError(t, err)
-	require.EqualValues(t, 2, count)
+	key := "detections:198.51.100.2"
+	raw := rawRedis(t)
 
-	// Shorten the expiry directly in Redis, so Redis itself expires the key.
-	require.NoError(t, rawRedis(t).PExpire(ctx, prefix+":detections:198.51.100.2", 200*time.Millisecond).Err())
+	// Counter at 1, 2, then 3 under a TTL long enough that it cannot expire
+	// between the calls: a live counter keeps counting.
+	for want := int64(1); want <= 3; want++ {
+		count, _, err := store.Incr(ctx, key, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, want, count)
+	}
 
-	// After the expiry the counter is gone: expect a fresh 1.
+	// Shorten the expiry directly in Redis, then wait until Redis itself has
+	// removed the key, without touching it through the store.
+	require.NoError(t, raw.PExpire(ctx, prefix+":"+key, 200*time.Millisecond).Err())
 	require.Eventually(t, func() bool {
-		count, _, err := store.Incr(ctx, "detections:198.51.100.2", time.Hour)
-		return err == nil && count == 1
-	}, 5*time.Second, 100*time.Millisecond)
+		n, err := raw.Exists(ctx, prefix+":"+key).Result()
+		return err == nil && n == 0
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// The counter is gone: the next Incr starts again from 1.
+	count, _, err := store.Incr(ctx, key, time.Minute)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
 }
 
 // Set marks a key for its TTL and Exists reports it; a key never set does

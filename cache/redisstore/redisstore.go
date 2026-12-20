@@ -61,10 +61,14 @@ func (s *store) Incr(ctx context.Context, key string, ttl time.Duration) (int64,
 	}
 	expiresIn := pttl.Val()
 	if expiresIn == -1 {
-		if err := s.rdb.PExpire(ctx, k, ttl).Err(); err != nil {
+		repaired, err := s.rdb.PExpire(ctx, k, ttl).Result()
+		if err != nil {
 			return 0, 0, fmt.Errorf("redisstore: incr: %w", err)
 		}
-		expiresIn = ttl
+		expiresIn = 0
+		if repaired {
+			expiresIn = ttl
+		}
 	}
 	if expiresIn < 0 {
 		expiresIn = 0

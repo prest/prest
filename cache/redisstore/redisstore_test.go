@@ -156,3 +156,25 @@ func TestRejectsNonPositiveTTL(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestIncrRepairOnVanishedKey verifies Incr reports no remaining time when
+// the key disappeared between the transaction and the expiry repair:
+// PEXPIRE answers false and nothing in Redis carries the requested TTL.
+func TestIncrRepairOnVanishedKey(t *testing.T) {
+	t.Parallel()
+	db, mock := redismock.NewClientMock()
+	s := New(db, "")
+	mock.ExpectTxPipeline()
+	mock.ExpectSetNX("k", 0, time.Second).SetVal(false)
+	mock.ExpectIncr("k").SetVal(5)
+	mock.ExpectPTTL("k").SetVal(-1)
+	mock.ExpectTxPipelineExec()
+	mock.ExpectPExpire("k", time.Second).SetVal(false)
+	n, exp, err := s.Incr(context.Background(), "k", time.Second)
+	if err != nil || n != 5 || exp != 0 {
+		t.Fatalf("got %d %v %v, want 5 0 <nil>", n, exp, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
