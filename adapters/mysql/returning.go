@@ -11,6 +11,8 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql/statements"
+	"github.com/prest/prest/v2/batchvalues"
+	"github.com/prest/prest/v2/dberr"
 )
 
 type pkColumn struct {
@@ -159,7 +161,7 @@ func (a *Adapter) primaryKeys(ctx context.Context, tx *sql.Tx, schema, table str
 		var one int64
 		err = tx.QueryRowContext(ctx, statements.TableExists, schema, table).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: %s.%s", adapters.ErrRelationNotFound, schema, table)
+			return nil, fmt.Errorf("%w: %s.%s", dberr.ErrRelationNotFound, schema, table)
 		}
 		if err != nil {
 			return nil, err
@@ -544,7 +546,7 @@ func (a *Adapter) batchImages(ctx context.Context, tx *sql.Tx, schema, table str
 	if idx >= 0 {
 		for row := 0; row < n; row++ {
 			v := params[row*len(cols)+idx]
-			if _, ok := v.(adapters.DefaultValue); ok {
+			if _, ok := v.(batchvalues.DefaultValue); ok {
 				// The key came from the column default; it cannot be selected back.
 				return nil, fmt.Errorf("primary key omitted in a batch record")
 			}
@@ -592,7 +594,7 @@ func batchFallback(cols []string, params []any, res sql.Result, inc int64) ([]by
 		obj := map[string]any{}
 		for i, col := range cols {
 			v := params[row*len(cols)+i]
-			if _, ok := v.(adapters.DefaultValue); ok {
+			if _, ok := v.(batchvalues.DefaultValue); ok {
 				continue
 			}
 			obj[col] = v

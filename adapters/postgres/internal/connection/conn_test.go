@@ -15,8 +15,8 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -115,7 +115,7 @@ func TestAddDatabaseToPool_appliesPoolLimits(t *testing.T) {
 }
 
 // Once maxPools distinct pools exist, a new name is refused with
-// adapters.ErrUnavailable (HTTP 503) and no connection is attempted. Names
+// dberr.ErrUnavailable (HTTP 503) and no connection is attempted. Names
 // already pooled keep working.
 func TestAddDatabaseToPool_CapsDistinctPools(t *testing.T) {
 	m := testManager(t)
@@ -145,8 +145,8 @@ func TestAddDatabaseToPool_CapsDistinctPools(t *testing.T) {
 
 	_, err := m.AddDatabaseToPool("one-too-many")
 	require.Error(t, err)
-	require.ErrorIs(t, err, adapters.ErrUnavailable)
-	require.True(t, adapters.IsUnavailable(err))
+	require.ErrorIs(t, err, dberr.ErrUnavailable)
+	require.True(t, dberr.IsUnavailable(err))
 	require.Equal(t, int32(maxPools), connectCalls)
 	require.Len(t, m.GetPool().DB, maxPools)
 
@@ -184,7 +184,7 @@ func TestAddDatabaseToPool_CapRecheckedAfterConnect(t *testing.T) {
 	})
 
 	_, err := m.AddDatabaseToPool("late")
-	require.ErrorIs(t, err, adapters.ErrUnavailable)
+	require.ErrorIs(t, err, dberr.ErrUnavailable)
 	require.Len(t, m.GetPool().DB, maxPools)
 }
 

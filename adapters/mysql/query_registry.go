@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/querystore"
 )
 
 func (a *Adapter) queriesTable() (string, string) {
@@ -40,7 +40,7 @@ func (a *Adapter) qualifiedQueriesTable() (string, error) {
 	return schemaQ + "." + tableQ, nil
 }
 
-func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location string) ([]adapters.StoredQuery, error) {
+func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location string) ([]querystore.StoredQuery, error) {
 	db, err := a.dbFromCtx(ctx)
 	if err != nil {
 		return nil, err
@@ -69,14 +69,14 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 	return scanStoredQueries(rows)
 }
 
-func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name string) (adapters.StoredQuery, error) {
+func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name string) (querystore.StoredQuery, error) {
 	db, err := a.dbFromCtx(ctx)
 	if err != nil {
-		return adapters.StoredQuery{}, err
+		return querystore.StoredQuery{}, err
 	}
 	qTable, err := a.qualifiedQueriesTable()
 	if err != nil {
-		return adapters.StoredQuery{}, err
+		return querystore.StoredQuery{}, err
 	}
 	query := fmt.Sprintf(`SELECT id, database_alias, location, name, read_sql, write_sql, update_sql, delete_sql,
 		description, created_by, CAST(created_at AS CHAR), CAST(updated_at AS CHAR)
@@ -85,12 +85,12 @@ func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name st
 	for _, alias := range queryLookupAliases(databaseAlias) {
 		rows, err := db.QueryContext(ctx, query, alias, location, name)
 		if err != nil {
-			return adapters.StoredQuery{}, fmt.Errorf("get query: %w", err)
+			return querystore.StoredQuery{}, fmt.Errorf("get query: %w", err)
 		}
 		list, scanErr := scanStoredQueries(rows)
 		rows.Close()
 		if scanErr != nil {
-			return adapters.StoredQuery{}, scanErr
+			return querystore.StoredQuery{}, scanErr
 		}
 		if len(list) > 0 {
 			return list[0], nil
@@ -98,15 +98,15 @@ func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name st
 		lastErr = sql.ErrNoRows
 	}
 	if lastErr != nil {
-		return adapters.StoredQuery{}, fmt.Errorf("query not found: %w", lastErr)
+		return querystore.StoredQuery{}, fmt.Errorf("query not found: %w", lastErr)
 	}
-	return adapters.StoredQuery{}, fmt.Errorf("query not found")
+	return querystore.StoredQuery{}, fmt.Errorf("query not found")
 }
 
-func scanStoredQueries(rows *sql.Rows) ([]adapters.StoredQuery, error) {
-	var out []adapters.StoredQuery
+func scanStoredQueries(rows *sql.Rows) ([]querystore.StoredQuery, error) {
+	var out []querystore.StoredQuery
 	for rows.Next() {
-		var q adapters.StoredQuery
+		var q querystore.StoredQuery
 		var readSQL, writeSQL, updateSQL, deleteSQL, description, createdBy sql.NullString
 		if err := rows.Scan(
 			&q.ID, &q.DatabaseAlias, &q.Location, &q.Name,
@@ -129,7 +129,7 @@ func scanStoredQueries(rows *sql.Rows) ([]adapters.StoredQuery, error) {
 	return out, nil
 }
 
-func (a *Adapter) UpsertQuery(ctx context.Context, query adapters.StoredQuery) error {
+func (a *Adapter) UpsertQuery(ctx context.Context, query querystore.StoredQuery) error {
 	if err := validateQueryIdentity(query.DatabaseAlias, query.Location, query.Name); err != nil {
 		return err
 	}
@@ -196,12 +196,12 @@ func (a *Adapter) DeleteQuery(ctx context.Context, databaseAlias, location, name
 	return nil
 }
 
-func (a *Adapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (adapters.ImportReport, error) {
+func (a *Adapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (querystore.ImportReport, error) {
 	scanned, err := scanFilesystemQueries(queriesPath)
 	if err != nil {
-		return adapters.ImportReport{}, err
+		return querystore.ImportReport{}, err
 	}
-	var report adapters.ImportReport
+	var report querystore.ImportReport
 	for _, sq := range scanned {
 		existing, getErr := a.GetQuery(ctx, sq.DatabaseAlias, sq.Location, sq.Name)
 		if getErr != nil {
@@ -249,7 +249,7 @@ func (a *Adapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy 
 	return report, nil
 }
 
-func diffQuery(existing, incoming adapters.StoredQuery) (changed, conflict bool) {
+func diffQuery(existing, incoming querystore.StoredQuery) (changed, conflict bool) {
 	pairs := [][2]string{
 		{existing.ReadSQL, incoming.ReadSQL},
 		{existing.WriteSQL, incoming.WriteSQL},
@@ -288,7 +288,7 @@ func validateQueryIdentity(databaseAlias, location, name string) error {
 	return nil
 }
 
-func scanFilesystemQueries(queriesPath string) ([]adapters.StoredQuery, error) {
+func scanFilesystemQueries(queriesPath string) ([]querystore.StoredQuery, error) {
 	info, err := os.Stat(queriesPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -299,7 +299,7 @@ func scanFilesystemQueries(queriesPath string) ([]adapters.StoredQuery, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("queries path is not a directory")
 	}
-	grouped := map[string]*adapters.StoredQuery{}
+	grouped := map[string]*querystore.StoredQuery{}
 	err = filepath.WalkDir(queriesPath, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -341,7 +341,7 @@ func scanFilesystemQueries(queriesPath string) ([]adapters.StoredQuery, error) {
 		key := location + "\x00" + name
 		sq, ok := grouped[key]
 		if !ok {
-			sq = &adapters.StoredQuery{Location: location, Name: name, CreatedBy: "filesystem-import"}
+			sq = &querystore.StoredQuery{Location: location, Name: name, CreatedBy: "filesystem-import"}
 			grouped[key] = sq
 		}
 		switch scriptSuffixColumns[matched] {
@@ -359,7 +359,7 @@ func scanFilesystemQueries(queriesPath string) ([]adapters.StoredQuery, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]adapters.StoredQuery, 0, len(grouped))
+	out := make([]querystore.StoredQuery, 0, len(grouped))
 	for _, sq := range grouped {
 		out = append(out, *sq)
 	}

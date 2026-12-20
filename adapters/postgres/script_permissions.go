@@ -3,7 +3,7 @@ package postgres
 import (
 	"context"
 
-	"github.com/prest/prest/v2/adapters/access"
+	"github.com/prest/prest/v2/access"
 )
 
 // ScriptPermissions checks whether a user may execute a stored query script.

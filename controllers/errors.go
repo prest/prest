@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
 	"log/slog"
 	"net/http"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/internal/logsafe"
 )
 
@@ -48,7 +48,7 @@ func statusFor(err error, schema, table string) (int, string) {
 	switch {
 	case err == nil:
 		return http.StatusOK, ""
-	case adapters.IsUnavailable(err):
+	case dberr.IsUnavailable(err):
 		return http.StatusServiceUnavailable, unavailableMsg
 	case isRelationNotFound(err, schema, table):
 		return http.StatusNotFound, err.Error()
@@ -60,7 +60,7 @@ func statusFor(err error, schema, table string) (int, string) {
 // publicError returns the client-safe message for err: connection failures
 // become unavailableMsg (cause logged redacted), anything else is unchanged.
 func publicError(err error) (msg string, unavailable bool) {
-	if adapters.IsUnavailable(err) {
+	if dberr.IsUnavailable(err) {
 		slog.Error(unavailableMsg, "err", logsafe.Error(err))
 		return unavailableMsg, true
 	}

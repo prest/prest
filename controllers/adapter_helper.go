@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"github.com/prest/prest/v2/registry"
 	"net/http"
 
 	"github.com/prest/prest/v2/adapters"
@@ -22,9 +23,9 @@ func GetAdapterForRequest(r *http.Request, defaultAdapter adapters.Adapter) adap
 
 // GetAdapterFromRegistry retrieves an adapter from the registry for a specific database.
 // Returns an error if the database is not registered.
-func GetAdapterFromRegistry(registry adapters.Registry, database string) (adapters.Adapter, error) {
-	if registry == nil {
-		return nil, adapters.ErrAdapterNotFound
+func GetAdapterFromRegistry(reg adapters.Registry, database string) (adapters.Adapter, error) {
+	if reg == nil {
+		return nil, registry.ErrAdapterNotFound
 	}
-	return registry.Get(database)
+	return reg.Get(database)
 }

@@ -3,6 +3,8 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/querystore"
 	"io"
 	"net/http"
 
@@ -94,7 +96,7 @@ func (h *QueryRegistryHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	q, err := h.registry.GetQuery(ctx, database, vars["location"], vars["name"])
 	if err != nil {
-		if adapters.IsUnavailable(err) {
+		if dberr.IsUnavailable(err) {
 			writeStatementError(w, err, "", "", "", "")
 			return
 		}
@@ -172,7 +174,7 @@ func (h *QueryRegistryHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := h.registry.DeleteQuery(ctx, database, vars["location"], vars["name"]); err != nil {
-		if adapters.IsUnavailable(err) {
+		if dberr.IsUnavailable(err) {
 			writeStatementError(w, err, "", "", "", "")
 			return
 		}
@@ -182,17 +184,17 @@ func (h *QueryRegistryHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *QueryRegistryHandler) decodeBody(w http.ResponseWriter, r *http.Request) (adapters.StoredQuery, error) {
+func (h *QueryRegistryHandler) decodeBody(w http.ResponseWriter, r *http.Request) (querystore.StoredQuery, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxQueryRegistryBody)
 	defer r.Body.Close()
 
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		return adapters.StoredQuery{}, fmt.Errorf("invalid request body")
+		return querystore.StoredQuery{}, fmt.Errorf("invalid request body")
 	}
-	var q adapters.StoredQuery
+	var q querystore.StoredQuery
 	if err := json.Unmarshal(body, &q); err != nil {
-		return adapters.StoredQuery{}, fmt.Errorf("invalid json body")
+		return querystore.StoredQuery{}, fmt.Errorf("invalid json body")
 	}
 	return q, nil
 }

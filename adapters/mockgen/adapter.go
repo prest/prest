@@ -16,6 +16,7 @@ import (
 	reflect "reflect"
 
 	adapters "github.com/prest/prest/v2/adapters"
+	scriptsource "github.com/prest/prest/v2/scriptsource"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -708,10 +709,10 @@ func (mr *MockAdapterMockRecorder) QueryCtx(ctx, SQL any, params ...any) *gomock
 }
 
 // ResolveScript mocks base method.
-func (m *MockAdapter) ResolveScript(ctx context.Context, verb, location, name, database string) (adapters.ScriptSource, error) {
+func (m *MockAdapter) ResolveScript(ctx context.Context, verb, location, name, database string) (scriptsource.ScriptSource, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ResolveScript", ctx, verb, location, name, database)
-	ret0, _ := ret[0].(adapters.ScriptSource)
+	ret0, _ := ret[0].(scriptsource.ScriptSource)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mock"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/registry"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -66,7 +67,7 @@ func TestEnsureSchemaMigrated_SkipsUnreachable(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	// A nil *sqlx.DB on "down" would make the migration fail if it were tried.
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("down", &migrateDBAdapter{}))
 	require.NoError(t, registry.Register("live", &migrateDBAdapter{db: sqlxDB}))
 
@@ -87,7 +88,7 @@ func TestDefaultAdapter(t *testing.T) {
 	t.Parallel()
 
 	a, b := &migrateDBAdapter{}, &migrateDBAdapter{}
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("a", a))
 	require.NoError(t, registry.Register("b", b))
 	cfg := &config.Prest{Databases: []config.DatabaseConf{{Alias: "a"}, {Alias: "b"}}}
@@ -151,7 +152,7 @@ func TestRegisterServedAliases(t *testing.T) {
 	t.Parallel()
 
 	a := mock.New(t)
-	reg := adapters.NewRegistry()
+	reg := registry.NewRegistry()
 	cfg := &config.Prest{PGDatabase: "shop", AllowedDatabases: []string{"other", "", "shop"}}
 	require.NoError(t, registerServedAliases(reg, cfg, a))
 	require.Equal(t, []string{"other", "shop"}, reg.GetAll())
@@ -159,7 +160,7 @@ func TestRegisterServedAliases(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, a, got)
 
-	reg = adapters.NewRegistry()
+	reg = registry.NewRegistry()
 	require.NoError(t, registerServedAliases(reg, &config.Prest{}, a))
 	require.Equal(t, []string{"prest"}, reg.GetAll())
 }
@@ -177,7 +178,7 @@ func TestEnsureSchemaMigrated_NoRegistryMigratesPrimaryOnly(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	// A nil *sqlx.DB on "other" would make the migration fail if it were tried.
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("other", &migrateDBAdapter{}))
 	require.NoError(t, registry.Register("shop", &migrateDBAdapter{db: sqlx.NewDb(db, "postgres")}))
 

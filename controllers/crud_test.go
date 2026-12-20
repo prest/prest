@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/requestcolumns"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/access"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
@@ -617,7 +619,7 @@ func TestCRUDHandler_Select_ErrRelationNotFound(t *testing.T) {
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
 
 	scanner := mockgen.NewMockScanner(ctrl)
-	scanner.EXPECT().Err().Return(fmt.Errorf("missing: %w", adapters.ErrRelationNotFound))
+	scanner.EXPECT().Err().Return(fmt.Errorf("missing: %w", dberr.ErrRelationNotFound))
 
 	executor := mockgen.NewMockQueryExecutor(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
@@ -2445,7 +2447,7 @@ func TestCRUDHandler_Update_ReturningFiltered(t *testing.T) {
 	executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
 
 	h := NewCRUDHandler(Deps{
-		Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: adapters.RequestColumns{Columns: []string{"name"}}},
+		Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: requestcolumns.RequestColumns{Columns: []string{"name"}}},
 		SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
 		Perms: permsFor(ctrl, []string{"name"}, []string{"name"}, true),
 	})
@@ -2476,7 +2478,7 @@ func TestCRUDHandler_Update_NoReturningSkipsResponseFilter(t *testing.T) {
 	executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
 
 	h := NewCRUDHandler(Deps{
-		Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: adapters.RequestColumns{Columns: []string{"id"}}},
+		Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: requestcolumns.RequestColumns{Columns: []string{"id"}}},
 		SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl), Perms: perms,
 	})
 	rec := httptest.NewRecorder()
@@ -2514,7 +2516,7 @@ func TestCRUDHandler_Delete_ReturningFiltered(t *testing.T) {
 			executor.EXPECT().DeleteCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
 
 			h := NewCRUDHandler(Deps{
-				Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: adapters.RequestColumns{Columns: []string{"name"}}},
+				Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: requestcolumns.RequestColumns{Columns: []string{"name"}}},
 				SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
 				Perms: permsFor(ctrl, []string{"*"}, []string{"name"}, true),
 			})

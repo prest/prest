@@ -6,7 +6,7 @@ pREST uses **ports and adapters**. HTTP code sits at the edge, databases sit beh
 |---|---|---|
 | Driving adapters | `controllers/`, `middlewares/`, `router/`, `cmd/` | HTTP transport, auth, routing, CLI |
 | Core | Handler structs and `controllers.Deps` | Orchestrate requests using ports only |
-| Ports | `adapters/*.go` | What the core needs from the outside, one file per concern |
+| Ports | `adapters/*.go` | What the core needs from the outside: interfaces only, one file per concern. The value types they name live in `querystore/`, `scriptsource/`, `requestcolumns/` |
 | Driven adapters | `adapters/<engine>/`, `cache/`, `plugins/` | SQL engines, cache, plugins |
 | Composition root | `app/`, called from `cmd/` | Configuration → adapters → registry |
 

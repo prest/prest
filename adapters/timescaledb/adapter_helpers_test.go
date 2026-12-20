@@ -9,6 +9,7 @@ import (
 	"github.com/prest/prest/v2/adapters/mock"
 	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/querystore"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -327,25 +328,25 @@ var (
 type registryAdapter struct {
 	adapters.Adapter
 	gotAlias, gotLocation, gotName, gotOp, gotUser, gotPath, gotPolicy string
-	gotQuery                                                           adapters.StoredQuery
-	list                                                               []adapters.StoredQuery
-	query                                                              adapters.StoredQuery
-	report                                                             adapters.ImportReport
+	gotQuery                                                           querystore.StoredQuery
+	list                                                               []querystore.StoredQuery
+	query                                                              querystore.StoredQuery
+	report                                                             querystore.ImportReport
 	allow                                                              bool
 	err                                                                error
 }
 
-func (r *registryAdapter) ListQueries(_ context.Context, alias, location string) ([]adapters.StoredQuery, error) {
+func (r *registryAdapter) ListQueries(_ context.Context, alias, location string) ([]querystore.StoredQuery, error) {
 	r.gotAlias, r.gotLocation = alias, location
 	return r.list, r.err
 }
 
-func (r *registryAdapter) GetQuery(_ context.Context, alias, location, name string) (adapters.StoredQuery, error) {
+func (r *registryAdapter) GetQuery(_ context.Context, alias, location, name string) (querystore.StoredQuery, error) {
 	r.gotAlias, r.gotLocation, r.gotName = alias, location, name
 	return r.query, r.err
 }
 
-func (r *registryAdapter) UpsertQuery(_ context.Context, q adapters.StoredQuery) error {
+func (r *registryAdapter) UpsertQuery(_ context.Context, q querystore.StoredQuery) error {
 	r.gotQuery = q
 	return r.err
 }
@@ -355,7 +356,7 @@ func (r *registryAdapter) DeleteQuery(_ context.Context, alias, location, name s
 	return r.err
 }
 
-func (r *registryAdapter) ImportFromFilesystem(_ context.Context, path, policy string) (adapters.ImportReport, error) {
+func (r *registryAdapter) ImportFromFilesystem(_ context.Context, path, policy string) (querystore.ImportReport, error) {
 	r.gotPath, r.gotPolicy = path, policy
 	return r.report, r.err
 }
@@ -367,11 +368,11 @@ func (r *registryAdapter) ScriptPermissions(_ context.Context, alias, location, 
 
 func TestQueryRegistryForwards(t *testing.T) {
 	ctx := context.Background()
-	stored := adapters.StoredQuery{DatabaseAlias: "prest-test", Location: "itest", Name: "q", ReadSQL: "SELECT 1"}
+	stored := querystore.StoredQuery{DatabaseAlias: "prest-test", Location: "itest", Name: "q", ReadSQL: "SELECT 1"}
 	stub := &registryAdapter{
-		list:   []adapters.StoredQuery{stored},
+		list:   []querystore.StoredQuery{stored},
 		query:  stored,
-		report: adapters.ImportReport{Inserted: 2, Updated: 1, Skipped: 3},
+		report: querystore.ImportReport{Inserted: 2, Updated: 1, Skipped: 3},
 	}
 	a := &Adapter{Adapter: stub}
 
@@ -406,7 +407,7 @@ func TestQueryRegistryForwardsErrors(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 	_, err = a.GetQuery(ctx, "", "l", "n")
 	require.ErrorIs(t, err, boom)
-	require.ErrorIs(t, a.UpsertQuery(ctx, adapters.StoredQuery{}), boom)
+	require.ErrorIs(t, a.UpsertQuery(ctx, querystore.StoredQuery{}), boom)
 	require.ErrorIs(t, a.DeleteQuery(ctx, "", "l", "n"), boom)
 	_, err = a.ImportFromFilesystem(ctx, "/q", "skip")
 	require.ErrorIs(t, err, boom)
@@ -440,7 +441,7 @@ func TestQueryRegistryUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotTimescaleDBAdapter)
 	_, err = a.GetQuery(ctx, "", "l", "n")
 	require.ErrorIs(t, err, ErrNotTimescaleDBAdapter)
-	require.ErrorIs(t, a.UpsertQuery(ctx, adapters.StoredQuery{}), ErrNotTimescaleDBAdapter)
+	require.ErrorIs(t, a.UpsertQuery(ctx, querystore.StoredQuery{}), ErrNotTimescaleDBAdapter)
 	require.ErrorIs(t, a.DeleteQuery(ctx, "", "l", "n"), ErrNotTimescaleDBAdapter)
 	_, err = a.ImportFromFilesystem(ctx, "/q", "skip")
 	require.ErrorIs(t, err, ErrNotTimescaleDBAdapter)

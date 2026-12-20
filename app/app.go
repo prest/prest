@@ -18,9 +18,11 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/middlewares"
 	"github.com/prest/prest/v2/plugins"
+	"github.com/prest/prest/v2/registry"
 	"github.com/prest/prest/v2/router"
 
 	"github.com/gorilla/mux"
@@ -50,7 +52,7 @@ type App struct {
 // no-registry mode on any failure, in registry mode on configuration
 // errors or when no entry is reachable.
 func New(cfg *config.Prest) (*App, error) {
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	var unreachable map[string]struct{}
 
 	// Multi-database mode: create adapter for each configured database
@@ -134,7 +136,7 @@ func registerDatabases(cfg *config.Prest, registry adapters.Registry) (map[strin
 		adapter, err := connectAdapter(&dbCfg, &dbConf)
 		if err != nil {
 			// Auth failures, unknown engines and bad URLs are config mistakes, not outages.
-			if !adapters.IsUnavailable(err) {
+			if !dberr.IsUnavailable(err) {
 				return nil, err
 			}
 			slog.Warn("database unreachable at startup; serving lazily", "alias", dbConf.Alias, "err", logsafe.Error(err))
@@ -147,7 +149,7 @@ func registerDatabases(cfg *config.Prest, registry adapters.Registry) (map[strin
 		slog.Info("registered adapter for database", "alias", dbConf.Alias)
 	}
 	if len(unreachable) == len(cfg.Databases) {
-		return nil, fmt.Errorf("no configured database reachable: %w", adapters.ErrUnavailable)
+		return nil, fmt.Errorf("no configured database reachable: %w", dberr.ErrUnavailable)
 	}
 	return unreachable, nil
 }
@@ -421,7 +423,7 @@ func detectAndCreateAdapter(cfg *config.Prest) (adapters.Adapter, error) {
 		slog.Info("detected TimescaleDB; using timescaledb adapter")
 		return tsAdapter, nil
 	}
-	if adapters.IsUnavailable(err) {
+	if dberr.IsUnavailable(err) {
 		// Unreachable host: a Postgres retry would only wait for a second timeout.
 		return nil, err
 	}
@@ -497,7 +499,7 @@ func connectAdapterForDatabase(dbCfg *config.Prest, dbConf *config.DatabaseConf)
 		slog.Info("detected TimescaleDB for database", "alias", dbConf.Alias)
 		return tsAdapter, nil
 	}
-	if adapters.IsUnavailable(err) {
+	if dberr.IsUnavailable(err) {
 		return nil, fmt.Errorf("failed to connect to database %s: %w", dbConf.Alias, err)
 	}
 

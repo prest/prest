@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/scriptsource"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/middlewares"
@@ -27,7 +27,7 @@ func TestScriptHandler_Execute_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	scripts := mockgen.NewMockScriptRunner(ctrl)
-	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(adapters.ScriptSource{
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(scriptsource.ScriptSource{
 		Name: "list.read.sql", Content: "SELECT 1",
 	}, nil)
 	scripts.EXPECT().ParseScriptTemplate("list.read.sql", "SELECT 1", gomock.Any()).Return(`SELECT 1`, nil, nil)
@@ -62,7 +62,7 @@ func TestScriptHandler_Execute_UsesContextAdapter(t *testing.T) {
 
 	selected := mockgen.NewMockAdapter(ctrl)
 	selected.EXPECT().IsRegistered("prest-test").Return(true)
-	selected.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(adapters.ScriptSource{
+	selected.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(scriptsource.ScriptSource{
 		Name: "list.read.sql", Content: "SELECT 1",
 	}, nil)
 	selected.EXPECT().ParseScriptTemplate("list.read.sql", "SELECT 1", gomock.Any()).Return(`SELECT 1`, nil, nil)
@@ -97,7 +97,7 @@ func TestScriptHandler_Execute_DefaultDatabase(t *testing.T) {
 	defer ctrl.Finish()
 
 	scripts := mockgen.NewMockScriptRunner(ctrl)
-	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "ping", "").Return(adapters.ScriptSource{
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "ping", "").Return(scriptsource.ScriptSource{
 		Name: "ping.read.sql", Content: "SELECT 1",
 	}, nil)
 	scripts.EXPECT().ParseScriptTemplate(gomock.Any(), gomock.Any(), gomock.Any()).Return(`SELECT 1`, nil, nil)
@@ -131,7 +131,7 @@ func TestScriptHandler_Execute_WithCache(t *testing.T) {
 	defer ctrl.Finish()
 
 	scripts := mockgen.NewMockScriptRunner(ctrl)
-	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(adapters.ScriptSource{
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(scriptsource.ScriptSource{
 		Name: "list.read.sql", Content: "SELECT 1",
 	}, nil)
 	scripts.EXPECT().ParseScriptTemplate(gomock.Any(), gomock.Any(), gomock.Any()).Return(`SELECT 1`, nil, nil)
@@ -174,7 +174,7 @@ func TestScriptHandler_Execute_RejectsInterpolatedRejectedParam(t *testing.T) {
 	scripts := mockgen.NewMockScriptRunner(ctrl)
 	scripts.EXPECT().
 		ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").
-		Return(adapters.ScriptSource{Name: "list.read.sql", Content: `SELECT '{{.slug}}'`}, nil)
+		Return(scriptsource.ScriptSource{Name: "list.read.sql", Content: `SELECT '{{.slug}}'`}, nil)
 	// The template renders the marker, which is what makes the request fail. The
 	// executor must never be reached.
 	scripts.EXPECT().
@@ -214,7 +214,7 @@ func TestScriptHandler_Execute_AllowsRejectedParamWhenOnlyBound(t *testing.T) {
 	scripts := mockgen.NewMockScriptRunner(ctrl)
 	scripts.EXPECT().
 		ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").
-		Return(adapters.ScriptSource{Name: "list.read.sql", Content: `SELECT {{sqlVal "slug"}}`}, nil)
+		Return(scriptsource.ScriptSource{Name: "list.read.sql", Content: `SELECT {{sqlVal "slug"}}`}, nil)
 	// Stands in for the real registry: binds the raw value, never renders the marker.
 	scripts.EXPECT().
 		ParseScriptTemplate("list.read.sql", gomock.Any(), gomock.Any()).
@@ -310,7 +310,7 @@ func TestScriptHandler_ExecuteScriptQuery_GetScriptError(t *testing.T) {
 	defer ctrl.Finish()
 
 	scripts := mockgen.NewMockScriptRunner(ctrl)
-	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "missing", "").Return(adapters.ScriptSource{}, errors.New("not found"))
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "missing", "").Return(scriptsource.ScriptSource{}, errors.New("not found"))
 
 	db := mockgen.NewMockDatabaseRegistry(ctrl)
 
@@ -340,7 +340,7 @@ func TestScriptHandler_Execute_ResolveErrorHidesPath(t *testing.T) {
 	scripts := mockgen.NewMockScriptRunner(ctrl)
 	scripts.EXPECT().
 		ResolveScript(gomock.Any(), http.MethodGet, "queries", "missing", "prest-test").
-		Return(adapters.ScriptSource{}, fmt.Errorf("could not load script: %w", cause)).
+		Return(scriptsource.ScriptSource{}, fmt.Errorf("could not load script: %w", cause)).
 		Times(2)
 
 	db := mockgen.NewMockDatabaseRegistry(ctrl)
@@ -371,7 +371,7 @@ func TestScriptHandler_ExecuteScriptQuery_ExecuteError(t *testing.T) {
 	defer ctrl.Finish()
 
 	scripts := mockgen.NewMockScriptRunner(ctrl)
-	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "bad", "").Return(adapters.ScriptSource{
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "bad", "").Return(scriptsource.ScriptSource{
 		Name: "bad.read.sql", Content: "SELECT bad",
 	}, nil)
 	scripts.EXPECT().ParseScriptTemplate("bad.read.sql", "SELECT bad", gomock.Any()).Return(`SELECT bad`, nil, nil)
@@ -696,7 +696,7 @@ func TestScriptHandler_ExecuteScriptQuery_ExecuteErrorIsLogged(t *testing.T) {
 	defer ctrl.Finish()
 
 	scripts := mockgen.NewMockScriptRunner(ctrl)
-	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "bad", "").Return(adapters.ScriptSource{
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "bad", "").Return(scriptsource.ScriptSource{
 		Name: "bad.read.sql", Content: "SELECT bad",
 	}, nil)
 	scripts.EXPECT().ParseScriptTemplate("bad.read.sql", "SELECT bad", gomock.Any()).Return(`SELECT bad`, nil, nil)

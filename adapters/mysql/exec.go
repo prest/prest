@@ -12,7 +12,9 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql/statements"
-	"github.com/prest/prest/v2/adapters/scanner"
+	"github.com/prest/prest/v2/batchvalues"
+	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/scanner"
 )
 
 func scanErr(err error) adapters.Scanner {
@@ -30,21 +32,21 @@ func wrapDriver(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, adapters.ErrUnavailable) {
+	if errors.Is(err, dberr.ErrUnavailable) {
 		return err
 	}
-	if errors.Is(err, mysql.ErrInvalidConn) || adapters.IsUnavailable(err) {
+	if errors.Is(err, mysql.ErrInvalidConn) || dberr.IsUnavailable(err) {
 		// Type name only: dial errors carry host and port.
-		return fmt.Errorf("%w (%T)", adapters.ErrUnavailable, err)
+		return fmt.Errorf("%w (%T)", dberr.ErrUnavailable, err)
 	}
 	var me *mysql.MySQLError
 	if errors.As(err, &me) {
 		switch me.Number {
 		case 1146:
-			return fmt.Errorf("%w: %s", adapters.ErrRelationNotFound, me.Message)
+			return fmt.Errorf("%w: %s", dberr.ErrRelationNotFound, me.Message)
 		case 1142, 1044, 1049:
 			// Access denied / unknown database: the message names user@host.
-			return fmt.Errorf("%w", adapters.ErrRelationNotFound)
+			return fmt.Errorf("%w", dberr.ErrRelationNotFound)
 		}
 	}
 	return err
@@ -155,7 +157,7 @@ func (a *Adapter) BatchInsertCopyCtx(ctx context.Context, dbname, schema, table 
 	for i := 0; i < rows; i++ {
 		for j := range keys {
 			slots[j] = "?"
-			if _, ok := params[i*len(keys)+j].(adapters.DefaultValue); ok {
+			if _, ok := params[i*len(keys)+j].(batchvalues.DefaultValue); ok {
 				slots[j] = "DEFAULT"
 			}
 		}
@@ -236,10 +238,10 @@ func execQueryRow(ctx context.Context, q queryer, query string, args ...any) *sq
 	return q.QueryRowContext(ctx, query, args...)
 }
 
-// execStmt drops adapters.DefaultValue markers: the SQL text already has
+// execStmt drops batchvalues.DefaultValue markers: the SQL text already has
 // DEFAULT in those slots, so only real values are bound.
 func execStmt(ctx context.Context, q queryer, query string, args ...any) (sql.Result, error) {
 	// Adapter-built SQL: identifiers are quoted, values are bound arguments.
 	// codeql[go/sql-injection]
-	return q.ExecContext(ctx, query, adapters.BoundValues(args)...)
+	return q.ExecContext(ctx, query, batchvalues.BoundValues(args)...)
 }

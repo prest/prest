@@ -13,8 +13,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/requestcolumns"
 )
 
 // Extract returns every column named by WHERE keys, _or, _join (both ON
@@ -99,16 +99,16 @@ func whereColumn(key string) string {
 // JoinTargets returns the table each _join clause brings into the query. A
 // target with more than two parts keeps its whole name, as Postgres quotes it.
 // A clause whose shape or target joinClauseSQL rejects names no table.
-func JoinTargets(q url.Values) []adapters.JoinTarget {
-	var targets []adapters.JoinTarget
+func JoinTargets(q url.Values) []requestcolumns.JoinTarget {
+	var targets []requestcolumns.JoinTarget
 	for _, clause := range q["_join"] {
 		args := strings.Split(clause, ":")
 		if len(args) != 5 || !ident.IsValid(args[1]) {
 			continue
 		}
-		target := adapters.JoinTarget{Table: args[1]}
+		target := requestcolumns.JoinTarget{Table: args[1]}
 		if schema, table, ok := strings.Cut(args[1], "."); ok && !strings.Contains(table, ".") {
-			target = adapters.JoinTarget{Schema: schema, Table: table}
+			target = requestcolumns.JoinTarget{Schema: schema, Table: table}
 		}
 		targets = append(targets, target)
 	}

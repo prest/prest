@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/requestcolumns"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,7 +110,7 @@ func TestJoinTargets(t *testing.T) {
 		"inner:short",
 		"",
 	}}
-	require.Equal(t, []adapters.JoinTarget{
+	require.Equal(t, []requestcolumns.JoinTarget{
 		{Table: "u"}, {Schema: "s", Table: "v"}, {Table: "a.b.c"},
 	}, JoinTargets(q))
 	require.Empty(t, JoinTargets(url.Values{}))

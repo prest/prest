@@ -12,6 +12,7 @@ import (
 	"github.com/prest/prest/v2/adapters/mock"
 	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/querystore"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -38,18 +39,18 @@ func (a *failingDBAdapter) DB() (*sqlx.DB, error) {
 
 type queryRegistryAdapter struct {
 	*dbAdapter
-	importFn func(ctx context.Context, queriesPath, policy string) (adapters.ImportReport, error)
+	importFn func(ctx context.Context, queriesPath, policy string) (querystore.ImportReport, error)
 }
 
-func (a *queryRegistryAdapter) ListQueries(context.Context, string, string) ([]adapters.StoredQuery, error) {
+func (a *queryRegistryAdapter) ListQueries(context.Context, string, string) ([]querystore.StoredQuery, error) {
 	return nil, nil
 }
 
-func (a *queryRegistryAdapter) GetQuery(context.Context, string, string, string) (adapters.StoredQuery, error) {
-	return adapters.StoredQuery{}, nil
+func (a *queryRegistryAdapter) GetQuery(context.Context, string, string, string) (querystore.StoredQuery, error) {
+	return querystore.StoredQuery{}, nil
 }
 
-func (a *queryRegistryAdapter) UpsertQuery(context.Context, adapters.StoredQuery) error {
+func (a *queryRegistryAdapter) UpsertQuery(context.Context, querystore.StoredQuery) error {
 	return nil
 }
 
@@ -57,11 +58,11 @@ func (a *queryRegistryAdapter) DeleteQuery(context.Context, string, string, stri
 	return nil
 }
 
-func (a *queryRegistryAdapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (adapters.ImportReport, error) {
+func (a *queryRegistryAdapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (querystore.ImportReport, error) {
 	if a.importFn != nil {
 		return a.importFn(ctx, queriesPath, policy)
 	}
-	return adapters.ImportReport{}, nil
+	return querystore.ImportReport{}, nil
 }
 
 var _ adapters.QueryRegistry = (*queryRegistryAdapter)(nil)

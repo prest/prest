@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"syscall"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,10 +78,10 @@ func TestStatusFor(t *testing.T) {
 		msg    string
 	}{
 		{"nil", nil, http.StatusOK, ""},
-		{"sentinel unavailable", adapters.ErrUnavailable, http.StatusServiceUnavailable, "database unavailable"},
-		{"wrapped unavailable", fmt.Errorf("query: %w", adapters.ErrUnavailable), http.StatusServiceUnavailable, "database unavailable"},
+		{"sentinel unavailable", dberr.ErrUnavailable, http.StatusServiceUnavailable, "database unavailable"},
+		{"wrapped unavailable", fmt.Errorf("query: %w", dberr.ErrUnavailable), http.StatusServiceUnavailable, "database unavailable"},
 		{"net op error", dialError(), http.StatusServiceUnavailable, "database unavailable"},
-		{"relation sentinel", fmt.Errorf("x: %w", adapters.ErrRelationNotFound), http.StatusNotFound, "x: relation not found"},
+		{"relation sentinel", fmt.Errorf("x: %w", dberr.ErrRelationNotFound), http.StatusNotFound, "x: relation not found"},
 		{"pq relation", errors.New(`pq: relation "public.users" does not exist`), http.StatusNotFound, `pq: relation "public.users" does not exist`},
 		{"plain", errors.New("syntax error"), http.StatusBadRequest, "syntax error"},
 	} {

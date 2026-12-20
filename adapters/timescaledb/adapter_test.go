@@ -6,6 +6,7 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/requestquery"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,7 +59,7 @@ func TestJoinByRequestInSchema(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "/?_join=inner:customers:customers.id:$eq:orders.customer_id", nil)
 	require.NoError(t, err)
 
-	joins, err := adapters.JoinFromRequest(testAdapter(), req, "api")
+	joins, err := requestquery.JoinFromRequest(testAdapter(), req, "api")
 	require.NoError(t, err)
 	require.Equal(t, []string{` INNER JOIN "api"."customers" ON "customers"."id" = "orders"."customer_id" `}, joins)
 

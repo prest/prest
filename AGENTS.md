@@ -72,9 +72,13 @@ Integration targets need Docker.
 | `middlewares/` | Auth, ACL, cache, exposure, adapter selection and other cross-cutting HTTP concerns |
 | `router/` | Route registration and middleware stacks |
 | `config/` | TOML and environment loading |
-| `adapters/*.go` | Port interfaces and the adapter registry |
+| `adapters/*.go` | Port interfaces only, one port family per file |
 | `adapters/postgres/`, `adapters/timescaledb/`, `adapters/mysql/` | Engine implementations |
-| `adapters/mockgen/` | Generated port mocks |
+| `adapters/mock/`, `adapters/mockgen/` | Hand-written adapter mock and generated port mocks |
+| `registry/` | Adapter registry implementation |
+| `querystore/`, `scriptsource/`, `requestcolumns/` | Value types the ports name |
+| `dberr/`, `batchvalues/`, `requestquery/` | Shared adapter helpers: database errors, batch default values, `_join` and `_groupby` request parsing |
+| `scanner/`, `access/` | Result scanning and table access rules used by the engines |
 | `cache/`, `plugins/` | Response cache and runtime plugins |
 | `integration/` | Docker and network end-to-end tests |
 | `studio/` | Web UI source; built into `internal/studio/dist` |

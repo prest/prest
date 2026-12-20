@@ -17,10 +17,10 @@ import (
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/adapters/postgres/statements"
-	"github.com/prest/prest/v2/adapters/scanner"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/integration/helpers"
+	"github.com/prest/prest/v2/scanner"
 
 	"github.com/stretchr/testify/require"
 )

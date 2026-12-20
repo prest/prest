@@ -12,10 +12,10 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql/statements"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -198,7 +198,7 @@ func TestQueryRelationNotFound(t *testing.T) {
 	a, mock := withMock(t)
 	mock.ExpectQuery("SELECT 1").WillReturnError(&mysql.MySQLError{Number: 1146, Message: "Table 'shop.missing' doesn't exist"})
 	sc := a.Query("SELECT 1")
-	require.ErrorIs(t, sc.Err(), adapters.ErrRelationNotFound)
+	require.ErrorIs(t, sc.Err(), dberr.ErrRelationNotFound)
 }
 
 func TestInsertUpdateDelete(t *testing.T) {
@@ -406,7 +406,7 @@ func TestUpdateReturningNoPrimaryKey(t *testing.T) {
 	sc := a.UpdateCtx(ctx, "UPDATE `shop`.`items` SET `name`=? WHERE `id`=? RETURNING `id`", "bea", int64(4))
 	require.Error(t, sc.Err())
 	require.Contains(t, sc.Err().Error(), "no primary key")
-	require.False(t, errors.Is(sc.Err(), adapters.ErrRelationNotFound))
+	require.False(t, errors.Is(sc.Err(), dberr.ErrRelationNotFound))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -424,7 +424,7 @@ func TestUpdateReturningMissingTable(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"1"}))
 		mock.ExpectRollback()
 		sc := a.UpdateCtx(ctx, "UPDATE `shop`.`missing` SET `name`=? WHERE `id`=? RETURNING `id`", "bea", int64(4))
-		require.ErrorIs(t, sc.Err(), adapters.ErrRelationNotFound)
+		require.ErrorIs(t, sc.Err(), dberr.ErrRelationNotFound)
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }

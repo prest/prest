@@ -16,7 +16,7 @@ import (
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
-	"github.com/prest/prest/v2/adapters/access"
+	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/adapters/postgres/internal/connection"
 	"github.com/prest/prest/v2/adapters/postgres/statements"
 	"github.com/prest/prest/v2/config"

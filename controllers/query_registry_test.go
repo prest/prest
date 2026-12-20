@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/prest/prest/v2/querystore"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -59,7 +60,7 @@ func TestQueryRegistryHandler_List_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	h, registry, _ := testQueryRegistryHandler(t, ctrl)
-	queries := []adapters.StoredQuery{
+	queries := []querystore.StoredQuery{
 		{Location: "fulltable", Name: "get_all", ReadSQL: "SELECT 1"},
 	}
 	registry.EXPECT().
@@ -72,7 +73,7 @@ func TestQueryRegistryHandler_List_Success(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 
-	var got []adapters.StoredQuery
+	var got []querystore.StoredQuery
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Equal(t, queries, got)
 }
@@ -86,7 +87,7 @@ func TestQueryRegistryHandler_List_WithFilters(t *testing.T) {
 	h, registry, _ := testQueryRegistryHandler(t, ctrl)
 	registry.EXPECT().
 		ListQueries(gomock.Any(), "other-db", "itest").
-		Return([]adapters.StoredQuery{}, nil)
+		Return([]querystore.StoredQuery{}, nil)
 
 	rec := httptest.NewRecorder()
 	h.List(rec, queryRegistryRequest(http.MethodGet, "/_QUERIES/registry?database=other-db&location=itest", nil, nil))
@@ -106,7 +107,7 @@ func TestQueryRegistryHandler_List_UsesContextRegistryForAlias(t *testing.T) {
 	selectedDB.EXPECT().GetDatabase().Return("shop")
 	selectedReg.EXPECT().
 		ListQueries(gomock.Any(), "shop", "itest").
-		Return([]adapters.StoredQuery{{DatabaseAlias: "shop", Location: "itest", Name: "sample"}}, nil)
+		Return([]querystore.StoredQuery{{DatabaseAlias: "shop", Location: "itest", Name: "sample"}}, nil)
 
 	selected := struct {
 		adapters.Adapter
@@ -164,7 +165,7 @@ func TestQueryRegistryHandler_Unavailable(t *testing.T) {
 			h.List(w, queryRegistryRequest(http.MethodGet, "/_QUERIES/registry", nil, nil))
 		}},
 		{"get", func(r *mockgen.MockQueryRegistry) {
-			r.EXPECT().GetQuery(gomock.Any(), gomock.Any(), "itest", "sample").Return(adapters.StoredQuery{}, dialError())
+			r.EXPECT().GetQuery(gomock.Any(), gomock.Any(), "itest", "sample").Return(querystore.StoredQuery{}, dialError())
 		}, func(h *QueryRegistryHandler, w http.ResponseWriter) {
 			h.Get(w, queryRegistryRequest(http.MethodGet, "/_QUERIES/registry/itest/sample", nil, vars))
 		}},
@@ -227,7 +228,7 @@ func TestQueryRegistryHandler_Get_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	h, registry, _ := testQueryRegistryHandler(t, ctrl)
-	q := adapters.StoredQuery{Location: "fulltable", Name: "get_all", ReadSQL: "SELECT 1"}
+	q := querystore.StoredQuery{Location: "fulltable", Name: "get_all", ReadSQL: "SELECT 1"}
 	registry.EXPECT().
 		GetQuery(gomock.Any(), "", "fulltable", "get_all").
 		Return(q, nil)
@@ -241,7 +242,7 @@ func TestQueryRegistryHandler_Get_Success(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 
-	var got adapters.StoredQuery
+	var got querystore.StoredQuery
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Equal(t, q, got)
 }
@@ -255,7 +256,7 @@ func TestQueryRegistryHandler_Get_UsesContextAdapter(t *testing.T) {
 	selectedDB := mockgen.NewMockAdapter(ctrl)
 	selectedReg := mockgen.NewMockQueryRegistry(ctrl)
 	selectedDB.EXPECT().GetDatabase().Return("prest-test")
-	q := adapters.StoredQuery{DatabaseAlias: "shop", Location: "fulltable", Name: "get_all", ReadSQL: "SELECT 1"}
+	q := querystore.StoredQuery{DatabaseAlias: "shop", Location: "fulltable", Name: "get_all", ReadSQL: "SELECT 1"}
 	selectedReg.EXPECT().GetQuery(gomock.Any(), "shop", "fulltable", "get_all").Return(q, nil)
 
 	selected := struct {
@@ -288,7 +289,7 @@ func TestQueryRegistryHandler_Get_DatabaseFromQuery(t *testing.T) {
 	defer ctrl.Finish()
 
 	h, registry, _ := testQueryRegistryHandler(t, ctrl)
-	q := adapters.StoredQuery{DatabaseAlias: "other-db", Location: "itest", Name: "sample"}
+	q := querystore.StoredQuery{DatabaseAlias: "other-db", Location: "itest", Name: "sample"}
 	registry.EXPECT().
 		GetQuery(gomock.Any(), "other-db", "itest", "sample").
 		Return(q, nil)
@@ -309,7 +310,7 @@ func TestQueryRegistryHandler_Get_DatabaseFromPath(t *testing.T) {
 	defer ctrl.Finish()
 
 	h, registry, _ := testQueryRegistryHandler(t, ctrl)
-	q := adapters.StoredQuery{DatabaseAlias: "prest-test", Location: "fulltable", Name: "get_all"}
+	q := querystore.StoredQuery{DatabaseAlias: "prest-test", Location: "fulltable", Name: "get_all"}
 	registry.EXPECT().
 		GetQuery(gomock.Any(), "prest-test", "fulltable", "get_all").
 		Return(q, nil)
@@ -333,7 +334,7 @@ func TestQueryRegistryHandler_Get_NotFound(t *testing.T) {
 	h, registry, _ := testQueryRegistryHandler(t, ctrl)
 	registry.EXPECT().
 		GetQuery(gomock.Any(), gomock.Any(), "missing", "nope").
-		Return(adapters.StoredQuery{}, errors.New("not found"))
+		Return(querystore.StoredQuery{}, errors.New("not found"))
 
 	rec := httptest.NewRecorder()
 	h.Get(rec, queryRegistryRequest(http.MethodGet, "/_QUERIES/registry/missing/nope", nil, map[string]string{
@@ -355,7 +356,7 @@ func TestQueryRegistryHandler_Create_Success(t *testing.T) {
 	body := []byte(`{"location":"itest","name":"sample","read_sql":"SELECT 1"}`)
 	registry.EXPECT().
 		UpsertQuery(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, q adapters.StoredQuery) error {
+		DoAndReturn(func(_ context.Context, q querystore.StoredQuery) error {
 			require.Equal(t, "itest", q.Location)
 			require.Equal(t, "sample", q.Name)
 			require.Equal(t, "SELECT 1", q.ReadSQL)
@@ -369,7 +370,7 @@ func TestQueryRegistryHandler_Create_Success(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 
-	var got adapters.StoredQuery
+	var got querystore.StoredQuery
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Equal(t, "itest", got.Location)
 	require.Equal(t, "sample", got.Name)
@@ -388,7 +389,7 @@ func TestQueryRegistryHandler_Create_UsesContextRegistryForAlias(t *testing.T) {
 	selectedDB.EXPECT().GetDatabase().Return("shop")
 	selectedReg.EXPECT().
 		UpsertQuery(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, q adapters.StoredQuery) error {
+		DoAndReturn(func(_ context.Context, q querystore.StoredQuery) error {
 			require.Equal(t, "shop", q.DatabaseAlias)
 			require.Equal(t, "itest", q.Location)
 			require.Equal(t, "sample", q.Name)
@@ -415,7 +416,7 @@ func TestQueryRegistryHandler_Create_UsesContextRegistryForAlias(t *testing.T) {
 	h.Create(rec, req)
 
 	require.Equal(t, http.StatusCreated, rec.Code)
-	var got adapters.StoredQuery
+	var got querystore.StoredQuery
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Equal(t, "shop", got.DatabaseAlias)
 }
@@ -483,7 +484,7 @@ func TestQueryRegistryHandler_Update_Success(t *testing.T) {
 	body := []byte(`{"read_sql":"SELECT 2"}`)
 	registry.EXPECT().
 		UpsertQuery(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, q adapters.StoredQuery) error {
+		DoAndReturn(func(_ context.Context, q querystore.StoredQuery) error {
 			require.Equal(t, "itest", q.Location)
 			require.Equal(t, "sample", q.Name)
 			require.Equal(t, "SELECT 2", q.ReadSQL)
@@ -499,7 +500,7 @@ func TestQueryRegistryHandler_Update_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	var got adapters.StoredQuery
+	var got querystore.StoredQuery
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Equal(t, "itest", got.Location)
 	require.Equal(t, "sample", got.Name)
@@ -516,7 +517,7 @@ func TestQueryRegistryHandler_Update_OverridesPathVars(t *testing.T) {
 	body := []byte(`{"location":"ignored","name":"ignored","read_sql":"SELECT 3"}`)
 	registry.EXPECT().
 		UpsertQuery(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, q adapters.StoredQuery) error {
+		DoAndReturn(func(_ context.Context, q querystore.StoredQuery) error {
 			require.Equal(t, "itest", q.Location)
 			require.Equal(t, "sample", q.Name)
 			return nil
@@ -541,7 +542,7 @@ func TestQueryRegistryHandler_Update_DatabaseFromPath(t *testing.T) {
 	body := []byte(`{"read_sql":"SELECT 4"}`)
 	registry.EXPECT().
 		UpsertQuery(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, q adapters.StoredQuery) error {
+		DoAndReturn(func(_ context.Context, q querystore.StoredQuery) error {
 			require.Equal(t, "other-db", q.DatabaseAlias)
 			return nil
 		})

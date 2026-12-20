@@ -10,9 +10,9 @@ import (
 	"strings"
 	gotemplate "text/template"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/scriptsource"
 	"github.com/prest/prest/v2/template"
 
 	"log/slog"
@@ -40,30 +40,30 @@ func queriesBasePath(cfg *config.Prest) string {
 }
 
 // ResolveScript loads SQL template content from the configured storage backend.
-func (adapter *postgres) ResolveScript(ctx context.Context, verb, location, name, database string) (adapters.ScriptSource, error) {
+func (adapter *postgres) ResolveScript(ctx context.Context, verb, location, name, database string) (scriptsource.ScriptSource, error) {
 	if adapter.cfg.QueriesConf.Storage == config.QueriesStorageDatabase {
 		return adapter.resolveScriptDatabase(ctx, verb, location, name, database)
 	}
 	path, err := adapter.getScriptPath(verb, location, name)
 	if err != nil {
-		return adapters.ScriptSource{}, err
+		return scriptsource.ScriptSource{}, err
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return adapters.ScriptSource{}, loadScriptError(location, name, err)
+		return scriptsource.ScriptSource{}, loadScriptError(location, name, err)
 	}
-	return adapters.ScriptSource{Name: filepath.Base(path), Content: string(content)}, nil
+	return scriptsource.ScriptSource{Name: filepath.Base(path), Content: string(content)}, nil
 }
 
-func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, location, name, database string) (adapters.ScriptSource, error) {
+func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, location, name, database string) (scriptsource.ScriptSource, error) {
 	col, err := scriptVerbColumn(verb)
 	if err != nil {
-		return adapters.ScriptSource{}, err
+		return scriptsource.ScriptSource{}, err
 	}
 
 	qTable, err := adapter.qualifiedQueriesTable()
 	if err != nil {
-		return adapters.ScriptSource{}, err
+		return scriptsource.ScriptSource{}, err
 	}
 
 	query := fmt.Sprintf(
@@ -71,7 +71,7 @@ func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, locati
 
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
-		return adapters.ScriptSource{}, loadScriptError(location, name, err)
+		return scriptsource.ScriptSource{}, loadScriptError(location, name, err)
 	}
 
 	var content sql.NullString
@@ -83,17 +83,17 @@ func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, locati
 			break
 		}
 		if err != sql.ErrNoRows {
-			return adapters.ScriptSource{}, loadScriptError(location, name, err)
+			return scriptsource.ScriptSource{}, loadScriptError(location, name, err)
 		}
 		lastErr = err
 	}
 	if lastErr != nil {
-		return adapters.ScriptSource{}, fmt.Errorf("could not load script: query not found")
+		return scriptsource.ScriptSource{}, fmt.Errorf("could not load script: query not found")
 	}
 	if !content.Valid || content.String == "" {
-		return adapters.ScriptSource{}, fmt.Errorf("could not load script: no %s template", verb)
+		return scriptsource.ScriptSource{}, fmt.Errorf("could not load script: no %s template", verb)
 	}
-	return adapters.ScriptSource{
+	return scriptsource.ScriptSource{
 		Name:    fmt.Sprintf("%s/%s", location, name),
 		Content: content.String,
 	}, nil

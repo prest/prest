@@ -14,7 +14,7 @@ import (
 	"unicode"
 
 	"github.com/pkg/errors"
-	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/internal/ident"
 )
 
@@ -317,7 +317,7 @@ func (a *Adapter) ParseBatchInsertRequest(r *http.Request) (string, string, []in
 		for i, key := range keys {
 			v, ok := record[key]
 			if !ok {
-				values = append(values, adapters.DefaultValue{})
+				values = append(values, batchvalues.DefaultValue{})
 				slots[i] = "DEFAULT"
 				continue
 			}

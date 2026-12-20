@@ -1,4 +1,4 @@
-package adapters
+package dberr
 
 import (
 	"database/sql/driver"

@@ -9,6 +9,7 @@ import (
 	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/requestquery"
 )
 
 // Adapter wraps the postgres adapter and adds TimescaleDB-specific enhancements.
@@ -51,7 +52,7 @@ func (a *Adapter) GroupByClauseValues(r *http.Request, initialPlaceholderID int)
 }
 
 func (a *Adapter) JoinByRequestInSchema(r *http.Request, schema string) ([]string, error) {
-	return adapters.JoinFromRequest(a.Adapter, r, schema)
+	return requestquery.JoinFromRequest(a.Adapter, r, schema)
 }
 
 // TimeBucketClause generates a GROUP BY clause for TimescaleDB time_bucket aggregations.

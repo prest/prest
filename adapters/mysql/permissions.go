@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
-	"github.com/prest/prest/v2/adapters/access"
+	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/internal/ident"
 )
 
