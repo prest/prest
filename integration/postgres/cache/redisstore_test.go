@@ -2,7 +2,6 @@ package cache_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -15,10 +14,11 @@ import (
 )
 
 // openRedisStore opens the Redis cache store under a prefix unique to this
-// run, so reruns against the same Redis never see each other's keys.
+// test, so parallel tests and reruns against the same Redis never see each
+// other's keys.
 func openRedisStore(t *testing.T) (cache.Store, string) {
 	t.Helper()
-	prefix := fmt.Sprintf("it_cache_%d", time.Now().UnixNano())
+	prefix := helpers.UniqueName(t, "it_cache")
 	store, err := cache.Open(helpers.CacheRedisURL(t), prefix)
 	require.NoError(t, err)
 	return store, prefix
@@ -39,6 +39,7 @@ func rawRedis(t *testing.T) *redis.Client {
 // below proves the store works with plain commands (MULTI/EXEC, SET, INCR,
 // PTTL, PEXPIRE, EXISTS) and needs no Lua permission.
 func TestRedisStore_CounterCountsUpAndKeepsItsExpiry(t *testing.T) {
+	t.Parallel()
 	store, _ := openRedisStore(t)
 	ctx := context.Background()
 
@@ -59,6 +60,7 @@ func TestRedisStore_CounterCountsUpAndKeepsItsExpiry(t *testing.T) {
 // A counter's expiry is enforced by Redis itself: once it passes, the next
 // Incr starts again from 1.
 func TestRedisStore_CounterExpires(t *testing.T) {
+	t.Parallel()
 	store, prefix := openRedisStore(t)
 	ctx := context.Background()
 
@@ -83,6 +85,7 @@ func TestRedisStore_CounterExpires(t *testing.T) {
 // Set marks a key for its TTL and Exists reports it; a key never set does
 // not exist.
 func TestRedisStore_SetAndExists(t *testing.T) {
+	t.Parallel()
 	store, _ := openRedisStore(t)
 	ctx := context.Background()
 
@@ -101,6 +104,7 @@ func TestRedisStore_SetAndExists(t *testing.T) {
 // Keys are namespaced as "<prefix>:<key>" and always carry an expiry, so the
 // store never leaves keys in Redis that live forever.
 func TestRedisStore_KeysArePrefixedAndExpire(t *testing.T) {
+	t.Parallel()
 	store, prefix := openRedisStore(t)
 	ctx := context.Background()
 	require.NoError(t, store.Set(ctx, "banned_ips:198.51.100.4", time.Minute))
