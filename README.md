@@ -40,16 +40,6 @@ You can also install with Homebrew (`brew install prestd`) or Go (`go install gi
 
 The full documentation is at **[docs.prestd.com](https://docs.prestd.com/)**, including the [API reference](https://docs.prestd.com/api-reference) and the guide to [AI clients and MCP](https://docs.prestd.com/ai).
 
-### Testing with the mock adapter
-
-The [runnable query example](adapters/mock/query_example_test.go) shows how to use `mock.New(t)` without a database. Queue one `mock.Item` per query in call order. For a successful query, supply a JSON array in `Body`. For a failure, set `Error` and check the scanner's `Err()` before calling `Scan`.
-
-`QueryCtx` takes the next response without matching SQL or parameters. An extra query fails the test, but unused responses need an explicit check. Run the example from the repository root:
-
-```sh
-go test ./adapters/mock -run '^TestQueryExample$' -v
-```
-
 ## Contributing
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Development Guide](https://docs.prestd.com/get-prest/development-guide), and sign the [CLA](https://cla-assistant.io/prest/prest). Run the unit tests with `make test-unit`. The integration suites run in Docker, one target per engine: `make test-integration` (PostgreSQL only), `make test-integration-timescaledb` and `make test-integration-mysql`.
