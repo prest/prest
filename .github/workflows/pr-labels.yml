@@ -1,6 +1,7 @@
 # Keeps type, size, blocker and triage labels on open PRs in sync.
 # Runs from the default branch under pull_request_target: it reads PR data
 # through the API only and never checks out or runs PR code.
+# One matrix job per PR, serialized per PR number across every event type.
 name: pr-labels
 
 on:
@@ -31,14 +32,68 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pr-labels-${{ github.event.pull_request.number || github.event.sha || github.event.check_suite.head_sha || github.event.workflow_run.head_sha || 'all' }}
-  cancel-in-progress: false
-
 jobs:
-  sync:
-    name: Sync PR labels
+  resolve:
+    name: 'Sync PR labels: resolve PRs'
     if: github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      prs: ${{ steps.resolve.outputs.prs }}
+    steps:
+      - id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 3
+          script: |
+            async function listOpenPrs(github, context) {
+              const { owner, repo } = context.repo;
+              return github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+            }
+
+            async function prsForSha(github, context, sha) {
+              if (!sha) return [];
+              const numbers = (await listOpenPrs(github, context)).filter((pr) => pr.head.sha === sha).map((pr) => pr.number);
+              if (numbers.length === 0) core.info(`no open PR has head ${sha}`);
+              return numbers;
+            }
+
+            async function resolvePrNumbers(context, github) {
+              const payload = context.payload || {};
+              switch (context.eventName) {
+                case 'pull_request_target':
+                case 'pull_request_review':
+                  return [payload.pull_request.number];
+                case 'status':
+                  return prsForSha(github, context, payload.sha);
+                case 'check_suite':
+                  return prsForSha(github, context, payload.check_suite && payload.check_suite.head_sha);
+                case 'workflow_run':
+                  return prsForSha(github, context, payload.workflow_run && payload.workflow_run.head_sha);
+                case 'push':
+                case 'schedule':
+                case 'workflow_dispatch':
+                  return (await listOpenPrs(github, context)).map((pr) => pr.number);
+                default:
+                  core.info(`event ${context.eventName} is not handled`);
+                  return [];
+              }
+            }
+
+            async function main() {
+              const numbers = await resolvePrNumbers(context, github);
+              core.info(`${context.eventName}: PRs [${numbers.join(', ')}]`);
+              core.setOutput('prs', JSON.stringify(numbers));
+            }
+
+            await main();
+
+  sync:
+    name: 'Sync PR labels (#${{ matrix.pr }})'
+    needs: resolve
+    if: needs.resolve.outputs.prs != '' && needs.resolve.outputs.prs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -47,8 +102,18 @@ jobs:
       contents: read
       checks: read
       statuses: read
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        pr: ${{ fromJSON(needs.resolve.outputs.prs) }}
+    concurrency:
+      group: pr-labels-${{ matrix.pr }}
+      cancel-in-progress: false
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ matrix.pr }}
         with:
           retries: 3
           script: |
@@ -57,6 +122,7 @@ jobs:
             const DAY_MS = 24 * 60 * 60 * 1000;
             const MAX_FILES = 3000;
             const CLA_CONTEXT = 'license/cla';
+            const ACTIONS_APP_SLUG = 'github-actions';
             const TYPE_LABELS = new Map([
               ['feat', 'feature'],
               ['fix', 'bug'],
@@ -96,6 +162,10 @@ jobs:
               return Boolean(user) && (user.type === 'Bot' || String(user.login || '').endsWith('[bot]'));
             }
 
+            function isSelfCheck(check, selfCheckName) {
+              return String(check.name || '').startsWith(selfCheckName);
+            }
+
             function isExcludedFromSize(name) {
               if (name === 'go.sum' || name === 'coverage.txt' || name === 'studio/pnpm-lock.yaml') return true;
               if (name.startsWith('internal/studio/dist/')) return true;
@@ -108,7 +178,7 @@ jobs:
               const match = /^(\w+)(\([^)]*\))?(!)?:\s*\S/.exec(String(title || '').trim());
               const mapped = match ? TYPE_LABELS.get(match[1].toLowerCase()) : undefined;
               labels.push(mapped || 'needs-title');
-              if ((match && match[3]) || /BREAKING[ -]CHANGE/.test(String(body || ''))) labels.push('breaking-change');
+              if ((match && match[3]) || /^BREAKING[ -]CHANGE:/m.test(String(body || ''))) labels.push('breaking-change');
               return labels;
             }
 
@@ -128,7 +198,7 @@ jobs:
               let failed = false;
               let pending = false;
               for (const check of checkRuns || []) {
-                if (check.name === selfCheckName) continue;
+                if (isSelfCheck(check, selfCheckName)) continue;
                 if (check.status !== 'completed') pending = true;
                 else if (FAILED_CONCLUSIONS.has(check.conclusion)) failed = true;
                 else if (!GREEN_CONCLUSIONS.has(check.conclusion)) pending = true;
@@ -181,48 +251,19 @@ jobs:
               };
             }
 
-            function lastActivityAt(pr, headCommit, reviews, comments) {
+            function isPushCheck(check) {
+              return Boolean(check.app) && check.app.slug === ACTIONS_APP_SLUG && !isSelfCheck(check, SELF_CHECK_NAME);
+            }
+
+            function lastActivityAt(pr, headCommit, reviews, comments, checkRuns) {
               const dates = [
                 pr.created_at,
                 headCommit && headCommit.commit && headCommit.commit.committer && headCommit.commit.committer.date,
                 ...(reviews || []).map((review) => review.submitted_at),
                 ...(comments || []).filter((comment) => !isBot(comment.user)).map((comment) => comment.created_at),
-              ].filter(Boolean).map((date) => new Date(date).getTime());
+                ...(checkRuns || []).filter(isPushCheck).map((check) => check.started_at),
+              ].filter(Boolean).map((date) => new Date(date).getTime()).filter((time) => !Number.isNaN(time));
               return new Date(Math.max(...dates));
-            }
-
-            async function listOpenPrs(github, context) {
-              const { owner, repo } = context.repo;
-              return github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
-            }
-
-            async function prsForSha(github, context, sha) {
-              if (!sha) return [];
-              const numbers = (await listOpenPrs(github, context)).filter((pr) => pr.head.sha === sha).map((pr) => pr.number);
-              if (numbers.length === 0) core.info(`no open PR has head ${sha}`);
-              return numbers;
-            }
-
-            async function resolvePrNumbers(context, github) {
-              const payload = context.payload || {};
-              switch (context.eventName) {
-                case 'pull_request_target':
-                case 'pull_request_review':
-                  return [payload.pull_request.number];
-                case 'status':
-                  return prsForSha(github, context, payload.sha);
-                case 'check_suite':
-                  return prsForSha(github, context, payload.check_suite && payload.check_suite.head_sha);
-                case 'workflow_run':
-                  return prsForSha(github, context, payload.workflow_run && payload.workflow_run.head_sha);
-                case 'push':
-                case 'schedule':
-                case 'workflow_dispatch':
-                  return (await listOpenPrs(github, context)).map((pr) => pr.number);
-                default:
-                  core.info(`event ${context.eventName} is not handled`);
-                  return [];
-              }
             }
 
             async function processPr(number) {
@@ -248,7 +289,11 @@ jobs:
               const headCommit = (await github.rest.repos.getCommit({ owner, repo, ref: sha })).data;
               const since = new Date(now.getTime() - STALE_DAYS * DAY_MS).toISOString();
               const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, since, per_page: 100 });
-              const ctx = { now, lastActivityAt: lastActivityAt(pr, headCommit, reviews, comments), selfCheckName: SELF_CHECK_NAME };
+              const ctx = {
+                now,
+                lastActivityAt: lastActivityAt(pr, headCommit, reviews, comments, checkRuns),
+                selfCheckName: SELF_CHECK_NAME,
+              };
               const desired = desiredLabels(pr, files, combinedStatus, checkRuns, reviews, ctx);
               const { add, remove } = reconcile((pr.labels || []).map((label) => label.name), desired);
               if (add.length > 0) await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: add });
@@ -262,27 +307,13 @@ jobs:
               core.info(`#${number}: +[${add.join(', ')}] -[${remove.join(', ')}]`);
             }
 
-            function isRateLimit(error) {
-              return error.status === 429 || (error.status === 403 && /rate limit/i.test(String(error.message)));
-            }
-
-            async function run() {
-              const numbers = await resolvePrNumbers(context, github);
-              core.info(`${context.eventName}: PRs [${numbers.join(', ')}]`);
-              const skipped = [];
-              for (let i = 0; i < numbers.length; i++) {
-                try {
-                  await processPr(numbers[i]);
-                } catch (error) {
-                  skipped.push(numbers[i]);
-                  core.warning(`#${numbers[i]}: ${error.message}`);
-                  if (isRateLimit(error)) {
-                    skipped.push(...numbers.slice(i + 1));
-                    break;
-                  }
-                }
+            async function main() {
+              const number = Number(process.env.PR_NUMBER);
+              if (!Number.isInteger(number) || number <= 0) {
+                core.setFailed(`invalid PR number: ${process.env.PR_NUMBER}`);
+                return;
               }
-              if (skipped.length > 0) core.setFailed(`skipped PRs: ${skipped.map((n) => `#${n}`).join(', ')}`);
+              await processPr(number);
             }
 
-            await run();
+            await main();
