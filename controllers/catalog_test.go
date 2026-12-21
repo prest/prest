@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/registry"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gorilla/mux"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
 	"github.com/stretchr/testify/require"
@@ -379,7 +379,7 @@ func TestCatalogHandler_ListDatabases_RegistryMode(t *testing.T) {
 	shop.EXPECT().PhysicalName("shop").Return("shop_prod")
 	analytics := mockgen.NewMockAdapter(ctrl)
 	analytics.EXPECT().PhysicalName("analytics").Return("warehouse")
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", shop))
 	require.NoError(t, registry.Register("analytics", analytics))
 
@@ -426,7 +426,7 @@ func TestCatalogHandler_ListDatabases_RegistryWithoutRegistryMode(t *testing.T) 
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"datname":"prest-test"}]`))
 
-	h := NewCatalogHandler(Deps{Catalog: catalog, Builder: builder, Executor: executor, AdapterRegistry: adapters.NewRegistry()})
+	h := NewCatalogHandler(Deps{Catalog: catalog, Builder: builder, Executor: executor, AdapterRegistry: registry.NewRegistry()})
 	rec := httptest.NewRecorder()
 	h.ListDatabases(rec, httptest.NewRequest(http.MethodGet, "/databases", nil))
 

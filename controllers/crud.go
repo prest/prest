@@ -3,6 +3,8 @@ package controllers
 import (
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/requestquery"
 	"net/http"
 	"strings"
 
@@ -143,7 +145,7 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	joinValues, err := adapters.JoinFromRequest(h.builder, r, schema)
+	joinValues, err := requestquery.JoinFromRequest(h.builder, r, schema)
 	if err != nil {
 		err = fmt.Errorf("could not perform JoinByRequest: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
@@ -165,7 +167,7 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 		sqlSelect = fmt.Sprint(query, " WHERE ", requestWhere)
 	}
 
-	groupBySQL, groupValues := adapters.GroupByFromRequest(h.builder, r, len(values)+1)
+	groupBySQL, groupValues := requestquery.GroupByFromRequest(h.builder, r, len(values)+1)
 	if groupBySQL != "" {
 		sqlSelect = fmt.Sprintf("%s %s", sqlSelect, groupBySQL)
 	}
@@ -511,7 +513,7 @@ func isRelationNotFound(err error, schema, table string) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, adapters.ErrRelationNotFound) {
+	if errors.Is(err, dberr.ErrRelationNotFound) {
 		return true
 	}
 	return strings.Contains(err.Error(), fmt.Sprintf(`pq: relation "%s.%s" does not exist`, schema, table))

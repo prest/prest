@@ -12,8 +12,9 @@ import (
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/scanner"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/scanner"
+	"github.com/prest/prest/v2/scriptsource"
 )
 
 func TestMock_validate(t *testing.T) {
@@ -1612,6 +1613,22 @@ func TestMock_Ping(t *testing.T) {
 	err := m.Ping(ctx)
 	if err != nil {
 		t.Errorf("Ping() expected nil, got %v", err)
+	}
+}
+
+// TestMock_ResolveScript pins the zero ScriptSource and nil error the mock
+// returns for any script.
+func TestMock_ResolveScript(t *testing.T) {
+	m := &Mock{
+		mtx: &sync.RWMutex{},
+		t:   t,
+	}
+	got, err := m.ResolveScript(context.Background(), "GET", "fulltable", "funcs", "prest")
+	if err != nil {
+		t.Errorf("ResolveScript() expected nil error, got %v", err)
+	}
+	if got != (scriptsource.ScriptSource{}) {
+		t.Errorf("ResolveScript() = %+v, want zero ScriptSource", got)
 	}
 }
 

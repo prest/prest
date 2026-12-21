@@ -13,7 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
-	adapters "github.com/prest/prest/v2/adapters"
+	scriptsource "github.com/prest/prest/v2/scriptsource"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -89,10 +89,10 @@ func (mr *MockScriptRunnerMockRecorder) ParseScriptTemplate(name, content, templ
 }
 
 // ResolveScript mocks base method.
-func (m *MockScriptRunner) ResolveScript(ctx context.Context, verb, location, name, database string) (adapters.ScriptSource, error) {
+func (m *MockScriptRunner) ResolveScript(ctx context.Context, verb, location, name, database string) (scriptsource.ScriptSource, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ResolveScript", ctx, verb, location, name, database)
-	ret0, _ := ret[0].(adapters.ScriptSource)
+	ret0, _ := ret[0].(scriptsource.ScriptSource)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

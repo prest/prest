@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"fmt"
+	"github.com/prest/prest/v2/requestcolumns"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,10 +24,10 @@ const tableNotReadableMsg = "table %q is not readable"
 
 // requestColumns returns what the request references outside _select, or
 // nothing when the builder does not list it.
-func (h *CRUDHandler) requestColumns(r *http.Request) (adapters.RequestColumns, error) {
+func (h *CRUDHandler) requestColumns(r *http.Request) (requestcolumns.RequestColumns, error) {
 	lister, ok := h.builder.(adapters.RequestColumnsLister)
 	if !ok {
-		return adapters.RequestColumns{}, nil
+		return requestcolumns.RequestColumns{}, nil
 	}
 	return lister.RequestColumns(r)
 }
@@ -119,13 +120,13 @@ func (h *CRUDHandler) unreadableJoin(r *http.Request, database, schema, userName
 
 // joinTargets returns the tables the request joins, falling back to the bare
 // table names when the adapter reported no schema-qualified targets.
-func joinTargets(refs adapters.RequestColumns) []adapters.JoinTarget {
+func joinTargets(refs requestcolumns.RequestColumns) []requestcolumns.JoinTarget {
 	if len(refs.JoinTargets) > 0 {
 		return refs.JoinTargets
 	}
-	targets := make([]adapters.JoinTarget, 0, len(refs.JoinTables))
+	targets := make([]requestcolumns.JoinTarget, 0, len(refs.JoinTables))
 	for _, table := range refs.JoinTables {
-		targets = append(targets, adapters.JoinTarget{Table: table})
+		targets = append(targets, requestcolumns.JoinTarget{Table: table})
 	}
 	return targets
 }
@@ -134,7 +135,7 @@ func joinTargets(refs adapters.RequestColumns) []adapters.JoinTarget {
 // On engines whose schemas are databases it must stay in the routed one,
 // whatever the table rules say. h.db is used because the request may carry no
 // adapter.
-func (h *CRUDHandler) joinOutOfScope(database string, target adapters.JoinTarget) bool {
+func (h *CRUDHandler) joinOutOfScope(database string, target requestcolumns.JoinTarget) bool {
 	qualifier := target.Schema
 	if i := strings.LastIndex(target.Table, "."); i >= 0 {
 		qualifier = target.Table[:i]
@@ -144,7 +145,7 @@ func (h *CRUDHandler) joinOutOfScope(database string, target adapters.JoinTarget
 
 // joinReadable reports whether userName can read target with a plain GET: the
 // table is readable and at least one of its fields is.
-func (h *CRUDHandler) joinReadable(r *http.Request, database, schema, userName string, target adapters.JoinTarget) (bool, error) {
+func (h *CRUDHandler) joinReadable(r *http.Request, database, schema, userName string, target requestcolumns.JoinTarget) (bool, error) {
 	if target.Schema == "" {
 		target.Schema = schema
 	}

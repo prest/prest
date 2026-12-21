@@ -13,7 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
-	adapters "github.com/prest/prest/v2/adapters"
+	querystore "github.com/prest/prest/v2/querystore"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -56,10 +56,10 @@ func (mr *MockQueryRegistryMockRecorder) DeleteQuery(ctx, databaseAlias, locatio
 }
 
 // GetQuery mocks base method.
-func (m *MockQueryRegistry) GetQuery(ctx context.Context, databaseAlias, location, name string) (adapters.StoredQuery, error) {
+func (m *MockQueryRegistry) GetQuery(ctx context.Context, databaseAlias, location, name string) (querystore.StoredQuery, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetQuery", ctx, databaseAlias, location, name)
-	ret0, _ := ret[0].(adapters.StoredQuery)
+	ret0, _ := ret[0].(querystore.StoredQuery)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -71,10 +71,10 @@ func (mr *MockQueryRegistryMockRecorder) GetQuery(ctx, databaseAlias, location, 
 }
 
 // ImportFromFilesystem mocks base method.
-func (m *MockQueryRegistry) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (adapters.ImportReport, error) {
+func (m *MockQueryRegistry) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (querystore.ImportReport, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ImportFromFilesystem", ctx, queriesPath, policy)
-	ret0, _ := ret[0].(adapters.ImportReport)
+	ret0, _ := ret[0].(querystore.ImportReport)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -86,10 +86,10 @@ func (mr *MockQueryRegistryMockRecorder) ImportFromFilesystem(ctx, queriesPath, 
 }
 
 // ListQueries mocks base method.
-func (m *MockQueryRegistry) ListQueries(ctx context.Context, databaseAlias, location string) ([]adapters.StoredQuery, error) {
+func (m *MockQueryRegistry) ListQueries(ctx context.Context, databaseAlias, location string) ([]querystore.StoredQuery, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListQueries", ctx, databaseAlias, location)
-	ret0, _ := ret[0].([]adapters.StoredQuery)
+	ret0, _ := ret[0].([]querystore.StoredQuery)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -101,7 +101,7 @@ func (mr *MockQueryRegistryMockRecorder) ListQueries(ctx, databaseAlias, locatio
 }
 
 // UpsertQuery mocks base method.
-func (m *MockQueryRegistry) UpsertQuery(ctx context.Context, query adapters.StoredQuery) error {
+func (m *MockQueryRegistry) UpsertQuery(ctx context.Context, query querystore.StoredQuery) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "UpsertQuery", ctx, query)
 	ret0, _ := ret[0].(error)

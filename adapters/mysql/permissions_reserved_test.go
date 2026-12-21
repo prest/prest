@@ -3,7 +3,7 @@ package mysql
 import (
 	"testing"
 
-	"github.com/prest/prest/v2/adapters/access"
+	"github.com/prest/prest/v2/access"
 	"github.com/stretchr/testify/require"
 )
 

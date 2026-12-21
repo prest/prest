@@ -8,6 +8,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/postgres"
+	"github.com/prest/prest/v2/querystore"
 )
 
 // ErrNotTimescaleDBAdapter is returned when an adapter does not support TimescaleDB connection helpers.
@@ -62,7 +63,7 @@ func (a *Adapter) queryRegistry() (adapters.QueryRegistry, error) {
 }
 
 // ListQueries implements adapters.QueryRegistry by delegating to the embedded postgres adapter.
-func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location string) ([]adapters.StoredQuery, error) {
+func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location string) ([]querystore.StoredQuery, error) {
 	r, err := a.queryRegistry()
 	if err != nil {
 		return nil, err
@@ -71,16 +72,16 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 }
 
 // GetQuery implements adapters.QueryRegistry by delegating to the embedded postgres adapter.
-func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name string) (adapters.StoredQuery, error) {
+func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name string) (querystore.StoredQuery, error) {
 	r, err := a.queryRegistry()
 	if err != nil {
-		return adapters.StoredQuery{}, err
+		return querystore.StoredQuery{}, err
 	}
 	return r.GetQuery(ctx, databaseAlias, location, name)
 }
 
 // UpsertQuery implements adapters.QueryRegistry by delegating to the embedded postgres adapter.
-func (a *Adapter) UpsertQuery(ctx context.Context, query adapters.StoredQuery) error {
+func (a *Adapter) UpsertQuery(ctx context.Context, query querystore.StoredQuery) error {
 	r, err := a.queryRegistry()
 	if err != nil {
 		return err
@@ -98,10 +99,10 @@ func (a *Adapter) DeleteQuery(ctx context.Context, databaseAlias, location, name
 }
 
 // ImportFromFilesystem implements adapters.QueryRegistry by delegating to the embedded postgres adapter.
-func (a *Adapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (adapters.ImportReport, error) {
+func (a *Adapter) ImportFromFilesystem(ctx context.Context, queriesPath, policy string) (querystore.ImportReport, error) {
 	r, err := a.queryRegistry()
 	if err != nil {
-		return adapters.ImportReport{}, err
+		return querystore.ImportReport{}, err
 	}
 	return r.ImportFromFilesystem(ctx, queriesPath, policy)
 }

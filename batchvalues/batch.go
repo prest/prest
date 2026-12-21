@@ -1,4 +1,4 @@
-package adapters
+package batchvalues
 
 // DefaultValue marks a batch slot whose record omitted the column. The VALUES
 // list renders DEFAULT there; executors drop the marker before binding.

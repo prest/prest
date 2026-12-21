@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/internal/reqcols"
+	"github.com/prest/prest/v2/requestcolumns"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,7 +24,7 @@ func TestRequestColumns(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"name", "id", "items.id", "tags.id"}, got.Columns)
 	require.Equal(t, []string{"tags"}, got.JoinTables)
-	require.Equal(t, []adapters.JoinTarget{{Table: "tags"}}, got.JoinTargets)
+	require.Equal(t, []requestcolumns.JoinTarget{{Table: "tags"}}, got.JoinTargets)
 }
 
 // TestRequestColumns_GroupByArithmeticArg locks in that a column inside an

@@ -10,8 +10,8 @@ import (
 	"sync"
 
 	"github.com/lib/pq"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/logsafe"
 
 	"github.com/jmoiron/sqlx"
@@ -339,8 +339,8 @@ func (m *Manager) getDatabaseFromPool(name string) *sqlx.DB {
 // expected to validate names first; this guards against one that does not.
 const maxPools = 64
 
-// errTooManyPools wraps adapters.ErrUnavailable so handlers answer 503.
-var errTooManyPools = fmt.Errorf("%w: connection pool limit (%d) reached", adapters.ErrUnavailable, maxPools)
+// errTooManyPools wraps dberr.ErrUnavailable so handlers answer 503.
+var errTooManyPools = fmt.Errorf("%w: connection pool limit (%d) reached", dberr.ErrUnavailable, maxPools)
 
 // poolFull reports whether no new pool may be added.
 func (p *Pool) poolFull() bool {

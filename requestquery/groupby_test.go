@@ -1,10 +1,10 @@
-package adapters_test
+package requestquery_test
 
 import (
 	"net/http"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/requestquery"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,11 +56,11 @@ func TestGroupByFromRequest(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "/", nil)
 	require.NoError(t, err)
 
-	clause, values := adapters.GroupByFromRequest(groupByStringBuilder{}, req, 1)
+	clause, values := requestquery.GroupByFromRequest(groupByStringBuilder{}, req, 1)
 	require.Equal(t, `GROUP BY "name"`, clause)
 	require.Nil(t, values)
 
-	clause, values = adapters.GroupByFromRequest(groupByBinderBuilder{}, req, 1)
+	clause, values = requestquery.GroupByFromRequest(groupByBinderBuilder{}, req, 1)
 	require.Equal(t, "GROUP BY x", clause)
 	require.Equal(t, []any{1}, values)
 }

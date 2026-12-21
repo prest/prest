@@ -14,10 +14,11 @@ import (
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/scanner"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/scanner"
+	"github.com/prest/prest/v2/scriptsource"
 )
 
 // Item mock
@@ -137,8 +138,8 @@ func (m *Mock) GetScript(verb string, folder string, scriptName string) (script 
 }
 
 // ResolveScript mock
-func (m *Mock) ResolveScript(ctx context.Context, verb, location, name, database string) (adapters.ScriptSource, error) {
-	return adapters.ScriptSource{}, nil
+func (m *Mock) ResolveScript(ctx context.Context, verb, location, name, database string) (scriptsource.ScriptSource, error) {
+	return scriptsource.ScriptSource{}, nil
 }
 
 // ParseScriptTemplate mock

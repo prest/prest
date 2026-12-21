@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mock"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/registry"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -51,7 +51,7 @@ func TestEnsureSchemaMigrated_MixedRegistry(t *testing.T) {
 	pg := &migrateDBAdapter{Mock: mock.New(t), db: sqlxDB}
 	shop := &countingEnsurer{Mock: mock.New(t)}
 
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("pg", pg))
 	require.NoError(t, registry.Register("shop", shop))
 
@@ -76,7 +76,7 @@ func TestEnsureSchemaMigrated_RootMySQLEnsurerOnly(t *testing.T) {
 	t.Parallel()
 
 	shop := &countingEnsurer{Mock: mock.New(t)}
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", shop))
 
 	cfg := &config.Prest{

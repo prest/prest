@@ -1,10 +1,11 @@
-package adapters_test
+package requestquery_test
 
 import (
 	"net/http"
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/requestquery"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,17 +49,17 @@ func TestJoinFromRequest(t *testing.T) {
 		{"legacy: a qualified target needs no routed schema", legacyJoinBuilder{}, "my-api", "_join=inner:other.customers" + on,
 			[]string{"inner:other.customers" + on}, nil},
 		{"legacy: a schema _join cannot spell is refused", legacyJoinBuilder{}, "my-api", "_join=inner:customers" + on,
-			nil, adapters.ErrInvalidJoinTarget},
-		{"legacy: more than two parts is refused", legacyJoinBuilder{}, "api", "_join=inner:a.b.c" + on, nil, adapters.ErrInvalidJoinTarget},
-		{"port: a bare target without a routed schema is refused", schemaJoinBuilder{}, "", "_join=inner:customers" + on, nil, adapters.ErrInvalidJoinTarget},
-		{"port: more than two parts is refused", schemaJoinBuilder{}, "api", "_join=inner:a.b.c" + on, nil, adapters.ErrInvalidJoinTarget},
+			nil, requestquery.ErrInvalidJoinTarget},
+		{"legacy: more than two parts is refused", legacyJoinBuilder{}, "api", "_join=inner:a.b.c" + on, nil, requestquery.ErrInvalidJoinTarget},
+		{"port: a bare target without a routed schema is refused", schemaJoinBuilder{}, "", "_join=inner:customers" + on, nil, requestquery.ErrInvalidJoinTarget},
+		{"port: more than two parts is refused", schemaJoinBuilder{}, "api", "_join=inner:a.b.c" + on, nil, requestquery.ErrInvalidJoinTarget},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			req, err := http.NewRequest(http.MethodGet, "/?"+tc.query, nil)
 			require.NoError(t, err)
-			joins, err := adapters.JoinFromRequest(tc.builder, req, tc.schema)
+			joins, err := requestquery.JoinFromRequest(tc.builder, req, tc.schema)
 			require.ErrorIs(t, err, tc.err)
 			require.Equal(t, tc.want, joins)
 			require.Equal(t, tc.query, req.URL.RawQuery, "the caller's request must not change")

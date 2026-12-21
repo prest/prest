@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql"
 	"github.com/prest/prest/v2/adapters/timescaledb"
 	"github.com/prest/prest/v2/app"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/dberr"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
@@ -69,7 +69,7 @@ func TestNew_Registry_AllUnreachable_Fails(t *testing.T) {
 	cfg := &config.Prest{Databases: []config.DatabaseConf{baseDBConf("a"), baseDBConf("b")}}
 	got, err := app.New(cfg)
 	require.Nil(t, got)
-	require.ErrorIs(t, err, adapters.ErrUnavailable)
+	require.ErrorIs(t, err, dberr.ErrUnavailable)
 }
 
 // TestNew_Registry_ConfigErrorStillFatal: an unknown engine is a config
@@ -82,7 +82,7 @@ func TestNew_Registry_ConfigErrorStillFatal(t *testing.T) {
 	cfg := &config.Prest{Databases: []config.DatabaseConf{baseDBConf("good"), bad}}
 	_, err := app.New(cfg)
 	require.Error(t, err)
-	require.False(t, adapters.IsUnavailable(err))
+	require.False(t, dberr.IsUnavailable(err))
 }
 
 // TestNew_DetectAdapter_DialError_NoPostgresRetry: single-database mode keeps
@@ -92,7 +92,7 @@ func TestNew_DetectAdapter_DialError_NoPostgresRetry(t *testing.T) {
 
 	got, err := app.New(connectablePrest("prest"))
 	require.Nil(t, got)
-	require.True(t, adapters.IsUnavailable(err))
+	require.True(t, dberr.IsUnavailable(err))
 	require.Equal(t, 1, dials["prest"])
 }
 

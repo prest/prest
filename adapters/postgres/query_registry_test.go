@@ -10,10 +10,10 @@ import (
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/postgres/internal/connection"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/querystore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -115,11 +115,11 @@ func TestNullString(t *testing.T) {
 func TestHasAnyVerbSQL(t *testing.T) {
 	t.Parallel()
 
-	require.False(t, hasAnyVerbSQL(adapters.StoredQuery{}))
-	require.True(t, hasAnyVerbSQL(adapters.StoredQuery{ReadSQL: "SELECT 1"}))
-	require.True(t, hasAnyVerbSQL(adapters.StoredQuery{WriteSQL: "INSERT 1"}))
-	require.True(t, hasAnyVerbSQL(adapters.StoredQuery{UpdateSQL: "UPDATE 1"}))
-	require.True(t, hasAnyVerbSQL(adapters.StoredQuery{DeleteSQL: "DELETE 1"}))
+	require.False(t, hasAnyVerbSQL(querystore.StoredQuery{}))
+	require.True(t, hasAnyVerbSQL(querystore.StoredQuery{ReadSQL: "SELECT 1"}))
+	require.True(t, hasAnyVerbSQL(querystore.StoredQuery{WriteSQL: "INSERT 1"}))
+	require.True(t, hasAnyVerbSQL(querystore.StoredQuery{UpdateSQL: "UPDATE 1"}))
+	require.True(t, hasAnyVerbSQL(querystore.StoredQuery{DeleteSQL: "DELETE 1"}))
 }
 
 func TestValidateQueryIdentity(t *testing.T) {
@@ -136,8 +136,8 @@ func TestValidateQueryIdentity(t *testing.T) {
 func TestDiffStoredQuery_NoChange(t *testing.T) {
 	t.Parallel()
 
-	existing := adapters.StoredQuery{ReadSQL: "SELECT 1", WriteSQL: "INSERT 1"}
-	incoming := adapters.StoredQuery{ReadSQL: "SELECT 1"}
+	existing := querystore.StoredQuery{ReadSQL: "SELECT 1", WriteSQL: "INSERT 1"}
+	incoming := querystore.StoredQuery{ReadSQL: "SELECT 1"}
 
 	changed, conflict, err := diffStoredQuery(existing, incoming)
 	require.NoError(t, err)
@@ -149,8 +149,8 @@ func TestDiffStoredQuery_NoChange(t *testing.T) {
 func TestDiffStoredQuery_NewColumnNoConflict(t *testing.T) {
 	t.Parallel()
 
-	existing := adapters.StoredQuery{}
-	incoming := adapters.StoredQuery{ReadSQL: "SELECT 1"}
+	existing := querystore.StoredQuery{}
+	incoming := querystore.StoredQuery{ReadSQL: "SELECT 1"}
 
 	changed, conflict, err := diffStoredQuery(existing, incoming)
 	require.NoError(t, err)
@@ -162,10 +162,10 @@ func TestDiffStoredQuery_NewColumnNoConflict(t *testing.T) {
 func TestMergeStoredQuery_AllColumns(t *testing.T) {
 	t.Parallel()
 
-	existing := adapters.StoredQuery{
+	existing := querystore.StoredQuery{
 		ReadSQL: "r0", WriteSQL: "w0", UpdateSQL: "u0", DeleteSQL: "d0",
 	}
-	incoming := adapters.StoredQuery{
+	incoming := querystore.StoredQuery{
 		ReadSQL: "r1", WriteSQL: "w1", UpdateSQL: "u1", DeleteSQL: "d1",
 	}
 	merged := mergeStoredQuery(existing, incoming)
@@ -383,7 +383,7 @@ func TestUpsertQuery_Success(t *testing.T) {
 		WithArgs("", "fulltable", "get_all", "SELECT 1", nil, nil, nil, nil, nil).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
-	err := adapter.UpsertQuery(ctx, adapters.StoredQuery{
+	err := adapter.UpsertQuery(ctx, querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 1",
@@ -403,7 +403,7 @@ func TestUpsertQuery_WithAllFields(t *testing.T) {
 			"SELECT 1", "INSERT 1", "UPDATE 1", "DELETE 1", "desc", "alice").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
-	err := adapter.UpsertQuery(ctx, adapters.StoredQuery{
+	err := adapter.UpsertQuery(ctx, querystore.StoredQuery{
 		DatabaseAlias: "mydb",
 		Location:      "fulltable",
 		Name:          "get_all",
@@ -424,14 +424,14 @@ func TestUpsertQuery_ValidationErrors(t *testing.T) {
 	adapter, _ := withQueryRegistryMock(t)
 	ctx := context.Background()
 
-	err := adapter.UpsertQuery(ctx, adapters.StoredQuery{
+	err := adapter.UpsertQuery(ctx, querystore.StoredQuery{
 		Location: "bad loc",
 		Name:     "name",
 		ReadSQL:  "SELECT 1",
 	})
 	require.Error(t, err)
 
-	err = adapter.UpsertQuery(ctx, adapters.StoredQuery{
+	err = adapter.UpsertQuery(ctx, querystore.StoredQuery{
 		Location: "loc",
 		Name:     "name",
 	})
@@ -446,7 +446,7 @@ func TestUpsertQuery_DBConnectError(t *testing.T) {
 	t.Cleanup(restore)
 
 	adapter := New(queryRegistryTestConf()).(*postgres)
-	err := adapter.UpsertQuery(context.Background(), adapters.StoredQuery{
+	err := adapter.UpsertQuery(context.Background(), querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 1",
@@ -460,7 +460,7 @@ func TestUpsertQuery_InvalidTableConfig(t *testing.T) {
 	adapter := testAdapter(&config.Prest{
 		QueriesConf: config.QueriesConf{Schema: "public", Table: "bad;table"},
 	})
-	err := adapter.UpsertQuery(context.Background(), adapters.StoredQuery{
+	err := adapter.UpsertQuery(context.Background(), querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 1",
@@ -478,7 +478,7 @@ func TestUpsertQuery_ExecError(t *testing.T) {
 		WithArgs("", "fulltable", "get_all", "SELECT 1", nil, nil, nil, nil, nil).
 		WillReturnError(errors.New("exec failed"))
 
-	err := adapter.UpsertQuery(ctx, adapters.StoredQuery{
+	err := adapter.UpsertQuery(ctx, querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 1",
@@ -584,7 +584,7 @@ func TestPatchQuery_NoColumns(t *testing.T) {
 	t.Parallel()
 
 	adapter, _ := withQueryRegistryMock(t)
-	err := adapter.patchQuery(context.Background(), adapters.StoredQuery{}, nil)
+	err := adapter.patchQuery(context.Background(), querystore.StoredQuery{}, nil)
 	require.NoError(t, err)
 }
 
@@ -598,7 +598,7 @@ func TestPatchQuery_Success(t *testing.T) {
 		WithArgs("SELECT 2", "", "fulltable", "get_all").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	err := adapter.patchQuery(ctx, adapters.StoredQuery{
+	err := adapter.patchQuery(ctx, querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 2",
@@ -617,7 +617,7 @@ func TestPatchQuery_ExecError(t *testing.T) {
 		WithArgs("SELECT 2", "", "fulltable", "get_all").
 		WillReturnError(errors.New("patch failed"))
 
-	err := adapter.patchQuery(ctx, adapters.StoredQuery{
+	err := adapter.patchQuery(ctx, querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 2",
@@ -637,7 +637,7 @@ func TestPatchQuery_AllVerbColumns(t *testing.T) {
 		WithArgs("W", "U", "D", "", "fulltable", "get_all").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	err := adapter.patchQuery(ctx, adapters.StoredQuery{
+	err := adapter.patchQuery(ctx, querystore.StoredQuery{
 		Location:  "fulltable",
 		Name:      "get_all",
 		WriteSQL:  "W",
@@ -655,7 +655,7 @@ func TestPatchQuery_DBConnectError(t *testing.T) {
 	t.Cleanup(restore)
 
 	adapter := New(queryRegistryTestConf()).(*postgres)
-	err := adapter.patchQuery(context.Background(), adapters.StoredQuery{
+	err := adapter.patchQuery(context.Background(), querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 2",
@@ -669,7 +669,7 @@ func TestPatchQuery_InvalidTableConfig(t *testing.T) {
 	adapter := testAdapter(&config.Prest{
 		QueriesConf: config.QueriesConf{Schema: "public", Table: "bad;table"},
 	})
-	err := adapter.patchQuery(context.Background(), adapters.StoredQuery{
+	err := adapter.patchQuery(context.Background(), querystore.StoredQuery{
 		Location: "fulltable",
 		Name:     "get_all",
 		ReadSQL:  "SELECT 2",
@@ -864,8 +864,8 @@ func TestListQueries_CtxDB(t *testing.T) {
 func TestDiffStoredQuery(t *testing.T) {
 	t.Parallel()
 
-	existing := adapters.StoredQuery{ReadSQL: "SELECT 1", WriteSQL: "INSERT 1"}
-	incoming := adapters.StoredQuery{ReadSQL: "SELECT 1", WriteSQL: "INSERT 2"}
+	existing := querystore.StoredQuery{ReadSQL: "SELECT 1", WriteSQL: "INSERT 1"}
+	incoming := querystore.StoredQuery{ReadSQL: "SELECT 1", WriteSQL: "INSERT 2"}
 
 	changed, conflict, err := diffStoredQuery(existing, incoming)
 	require.NoError(t, err)
@@ -879,8 +879,8 @@ func TestDiffStoredQuery(t *testing.T) {
 func TestMergeStoredQuery_PreservesMissingFileColumns(t *testing.T) {
 	t.Parallel()
 
-	existing := adapters.StoredQuery{ReadSQL: "SELECT 1", DeleteSQL: "DELETE 1"}
-	incoming := adapters.StoredQuery{WriteSQL: "INSERT 1"}
+	existing := querystore.StoredQuery{ReadSQL: "SELECT 1", DeleteSQL: "DELETE 1"}
+	incoming := querystore.StoredQuery{WriteSQL: "INSERT 1"}
 
 	merged := mergeStoredQuery(existing, incoming)
 	require.Equal(t, "SELECT 1", merged.ReadSQL)

@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/requestcolumns"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,10 +21,10 @@ import (
 // references, as the Postgres, TimescaleDB and MySQL adapters do.
 type listerBuilder struct {
 	*mockgen.MockRequestQueryBuilder
-	refs adapters.RequestColumns
+	refs requestcolumns.RequestColumns
 }
 
-func (b listerBuilder) RequestColumns(*http.Request) (adapters.RequestColumns, error) {
+func (b listerBuilder) RequestColumns(*http.Request) (requestcolumns.RequestColumns, error) {
 	return b.refs, nil
 }
 
@@ -48,7 +49,7 @@ func aclPerms(ctrl *gomock.Controller, all []string, readable map[string]bool) *
 	return perms
 }
 
-func refsHandler(ctrl *gomock.Controller, perms adapters.PermissionsChecker, refs adapters.RequestColumns) *CRUDHandler {
+func refsHandler(ctrl *gomock.Controller, perms adapters.PermissionsChecker, refs requestcolumns.RequestColumns) *CRUDHandler {
 	builder := listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: refs}
 	return NewCRUDHandler(Deps{Perms: perms, Builder: builder})
 }
@@ -74,7 +75,7 @@ func TestUnreadableColumn_AllReadable(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	perms := aclPerms(ctrl, []string{"dept"}, map[string]bool{"dept": true, "employee.name": true})
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"dept", "employee.name"}, JoinTables: []string{"employee"}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"dept", "employee.name"}, JoinTables: []string{"employee"}})
 	col, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 	require.NoError(t, err)
 	require.Empty(t, col)
@@ -86,7 +87,7 @@ func TestUnreadableColumn_FirstUnreadable(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	perms := aclPerms(ctrl, []string{"dept"}, map[string]bool{"dept": true})
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"dept", "employee_secret.ssn"}, JoinTables: []string{"employee_secret"}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"dept", "employee_secret.ssn"}, JoinTables: []string{"employee_secret"}})
 	col, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 	require.NoError(t, err)
 	require.Equal(t, "employee_secret.ssn", col)
@@ -99,7 +100,7 @@ func TestUnreadableColumn_BareNameWildcardJoin(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	perms := aclPerms(ctrl, []string{"*"}, map[string]bool{"ssn": true})
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"ssn"}, JoinTables: []string{"employee_secret"}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"ssn"}, JoinTables: []string{"employee_secret"}})
 	col, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 	require.NoError(t, err)
 	require.Equal(t, "ssn", col)
@@ -112,7 +113,7 @@ func TestUnreadableColumn_BareNameExplicitAllow(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	perms := aclPerms(ctrl, []string{"dept"}, map[string]bool{"dept": true})
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"dept"}, JoinTables: []string{"employee_secret"}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"dept"}, JoinTables: []string{"employee_secret"}})
 	col, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 	require.NoError(t, err)
 	require.Empty(t, col)
@@ -126,7 +127,7 @@ func TestUnreadableColumn_PermissionError(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	perms.EXPECT().FieldsPermissions(gomock.Any(), "db", "public", "department", "read", "").
 		Return(nil, errors.New("acl down"))
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"dept"}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"dept"}})
 	_, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 	require.EqualError(t, err, "acl down")
 }
@@ -173,7 +174,7 @@ func TestCRUDHandler_Select_UnreadableReferenceIs403(t *testing.T) {
 		}).AnyTimes()
 	builder := listerBuilder{
 		MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl),
-		refs:                    adapters.RequestColumns{Columns: []string{"dept", "employee_secret.ssn"}, JoinTables: []string{"employee_secret"}},
+		refs:                    requestcolumns.RequestColumns{Columns: []string{"dept", "employee_secret.ssn"}, JoinTables: []string{"employee_secret"}},
 	}
 	h := NewCRUDHandler(Deps{Perms: perms, Builder: builder, SQL: mockgen.NewMockSQLBuilder(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl), DB: mockDatabaseRegistry(ctrl)})
 
@@ -257,7 +258,7 @@ func TestUnreadableColumn_QualifiedWildcardJoin(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	perms := aclPerms(ctrl, []string{"department.*", "employee.id"}, map[string]bool{"data": true, "id": true, "employee.id": true})
 	for col, want := range map[string]string{"data": "data", "id": ""} {
-		h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{col}, JoinTables: []string{"employee"}})
+		h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{col}, JoinTables: []string{"employee"}})
 		got, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
@@ -281,7 +282,7 @@ func TestUnreadableColumn_Unparseable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			perms := aclPerms(ctrl, tc.all, map[string]bool{"id,bad-col": true})
-			h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"id,bad-col"}})
+			h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"id,bad-col"}})
 			got, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
@@ -297,7 +298,7 @@ func TestUnreadableColumn_SelectedAggregate(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	perms := aclPerms(ctrl, []string{"name"}, map[string]bool{"name": true})
 	for _, h := range []*CRUDHandler{
-		refsHandler(ctrl, perms, adapters.RequestColumns{}),
+		refsHandler(ctrl, perms, requestcolumns.RequestColumns{}),
 		NewCRUDHandler(Deps{Perms: perms, Builder: mockgen.NewMockRequestQueryBuilder(ctrl)}),
 	} {
 		got, err := h.unreadableColumn(departmentRequest(""), "db", "public", "department", "", []string{"name", `max:ssn:x:"name"`})
@@ -317,18 +318,18 @@ func TestUnreadableJoin(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		refs   adapters.RequestColumns
+		refs   requestcolumns.RequestColumns
 		schema string // schema the lookup must use
 		table  string
 		read   bool
 		fields []string
 		want   string
 	}{
-		{"readable", adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{{Table: "employee"}}}, "public", "employee", true, []string{"id"}, ""},
-		{"no read permission", adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{{Table: "secret"}}}, "public", "secret", false, nil, "secret"},
-		{"named schema", adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{{Schema: "other", Table: "secret"}}}, "other", "secret", false, nil, "secret"},
-		{"read permission without columns", adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{{Table: "bare"}}}, "public", "bare", true, nil, "bare"},
-		{"lister that fills only JoinTables", adapters.RequestColumns{JoinTables: []string{"secret"}}, "public", "secret", false, nil, "secret"},
+		{"readable", requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{{Table: "employee"}}}, "public", "employee", true, []string{"id"}, ""},
+		{"no read permission", requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{{Table: "secret"}}}, "public", "secret", false, nil, "secret"},
+		{"named schema", requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{{Schema: "other", Table: "secret"}}}, "other", "secret", false, nil, "secret"},
+		{"read permission without columns", requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{{Table: "bare"}}}, "public", "bare", true, nil, "bare"},
+		{"lister that fills only JoinTables", requestcolumns.RequestColumns{JoinTables: []string{"secret"}}, "public", "secret", false, nil, "secret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -365,14 +366,14 @@ func TestUnreadableJoin_PermissionError(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	perms.EXPECT().TablePermissions("db", "public", "employee", "read", "").Return(true)
 	perms.EXPECT().FieldsPermissions(gomock.Any(), "db", "public", "employee", "read", "").Return(nil, errors.New("acl down"))
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{{Table: "employee"}}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{{Table: "employee"}}})
 	_, err := h.unreadableJoin(departmentRequest(""), "db", "public", "")
 	require.EqualError(t, err, "acl down")
 }
 
 // selectForbidden runs Select with strict mocks, so any SQL built or run fails
 // the test, and returns the response.
-func selectForbidden(t *testing.T, query string, cols []string, refs adapters.RequestColumns) *httptest.ResponseRecorder {
+func selectForbidden(t *testing.T, query string, cols []string, refs requestcolumns.RequestColumns) *httptest.ResponseRecorder {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -400,7 +401,7 @@ func TestCRUDHandler_Select_UnreadableJoinIs403(t *testing.T) {
 	t.Parallel()
 
 	rec := selectForbidden(t, "?_count=*", []string{"department.dept"},
-		adapters.RequestColumns{Columns: []string{"department.dept"}, JoinTargets: []adapters.JoinTarget{{Table: "employee_secret"}}})
+		requestcolumns.RequestColumns{Columns: []string{"department.dept"}, JoinTargets: []requestcolumns.JoinTarget{{Table: "employee_secret"}}})
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Contains(t, rec.Body.String(), `table \"employee_secret\" is not readable`)
 }
@@ -409,7 +410,7 @@ func TestCRUDHandler_Select_UnreadableJoinIs403(t *testing.T) {
 func TestCRUDHandler_Select_UnreadableAggregateIs403(t *testing.T) {
 	t.Parallel()
 
-	rec := selectForbidden(t, "", []string{`max:ssn:x:"dept"`}, adapters.RequestColumns{})
+	rec := selectForbidden(t, "", []string{`max:ssn:x:"dept"`}, requestcolumns.RequestColumns{})
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Contains(t, rec.Body.String(), `column \"ssn\" is not readable on this table`)
 }
@@ -451,7 +452,7 @@ func (acl writeACL) perms(ctrl *gomock.Controller) *mockgen.MockPermissionsCheck
 // writeFilterResponses runs the request through Update (PUT and PATCH) and
 // Delete. With runs unset the mocks expect no builder or executor call, so a
 // refused request that still builds or runs SQL fails the test.
-func writeFilterResponses(t *testing.T, acl writeACL, refs adapters.RequestColumns, runs bool, check func(t *testing.T, rec *httptest.ResponseRecorder)) {
+func writeFilterResponses(t *testing.T, acl writeACL, refs requestcolumns.RequestColumns, runs bool, check func(t *testing.T, rec *httptest.ResponseRecorder)) {
 	t.Helper()
 
 	vars := map[string]string{"database": "prest-test", "schema": "public", "table": "employee"}
@@ -502,68 +503,68 @@ func TestCRUDHandler_Write_UnreadableReferenceIs403(t *testing.T) {
 	t.Parallel()
 
 	idName := []string{"id", "name"}
-	secretJoin := []adapters.JoinTarget{{Table: "employee_secret"}}
+	secretJoin := []requestcolumns.JoinTarget{{Table: "employee_secret"}}
 	testCases := []struct {
 		description string
 		acl         writeACL
-		refs        adapters.RequestColumns
+		refs        requestcolumns.RequestColumns
 		want        string
 	}{
 		{
 			"filter outside the read allowlist",
 			writeACL{canRead: true, read: idName, write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"id", "role"}}, `column \"role\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"id", "role"}}, `column \"role\" is not readable`,
 		},
 		{
 			"filter writable but not readable",
 			writeACL{canRead: true, read: idName, write: []string{"*"}, delete: []string{"*"}},
-			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
 		},
 		{
 			"filter key that is not an identifier",
 			writeACL{canRead: true, read: idName, write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"role "}}, `column \"role \" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"role "}}, `column \"role \" is not readable`,
 		},
 		{
 			"column of a joined table",
 			writeACL{canRead: true, read: idName, write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"employee_secret.ssn"}, JoinTables: []string{"employee_secret"}, JoinTargets: secretJoin},
+			requestcolumns.RequestColumns{Columns: []string{"employee_secret.ssn"}, JoinTables: []string{"employee_secret"}, JoinTargets: secretJoin},
 			`column \"employee_secret.ssn\" is not readable`,
 		},
 		{
 			"join to an unreadable table, caller reads the queried one",
 			writeACL{canRead: true, read: idName, write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `table \"employee_secret\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `table \"employee_secret\" is not readable`,
 		},
 		{
 			"join to an unreadable table without read permission",
 			writeACL{},
-			adapters.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `column \"id\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"id"}, JoinTargets: secretJoin}, `column \"id\" is not readable`,
 		},
 		{
 			"no read permission: filter outside the operation's allowlist",
 			writeACL{write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"id", "role"}}, `not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"id", "role"}}, `not readable`,
 		},
 		{
 			"no read permission: write allowlist does not make a filter readable",
 			writeACL{write: idName, delete: idName},
-			adapters.RequestColumns{Columns: []string{"name"}}, `column \"name\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"name"}}, `column \"name\" is not readable`,
 		},
 		{
 			"no read permission: wildcard write allowlist does not make a filter readable",
 			writeACL{write: []string{"*"}, delete: []string{"*"}},
-			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
 		},
 		{
 			"no read permission: unrestricted write does not make a filter readable",
 			writeACL{read: []string{"*"}},
-			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
 		},
 		{
 			"read permission that lists no fields makes no filter readable",
 			writeACL{canRead: true},
-			adapters.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
+			requestcolumns.RequestColumns{Columns: []string{"role"}}, `column \"role\" is not readable`,
 		},
 	}
 	for _, tc := range testCases {
@@ -582,16 +583,16 @@ func TestCRUDHandler_Write_PermittedReferenceRuns(t *testing.T) {
 	t.Parallel()
 
 	idName := []string{"id", "name"}
-	role := adapters.RequestColumns{Columns: []string{"role"}}
+	role := requestcolumns.RequestColumns{Columns: []string{"role"}}
 	testCases := []struct {
 		description string
 		acl         writeACL
-		refs        adapters.RequestColumns
+		refs        requestcolumns.RequestColumns
 	}{
-		{"readable column", writeACL{canRead: true, read: idName, write: idName, delete: idName}, adapters.RequestColumns{Columns: []string{"id", "name"}}},
+		{"readable column", writeACL{canRead: true, read: idName, write: idName, delete: idName}, requestcolumns.RequestColumns{Columns: []string{"id", "name"}}},
 		{"every column readable", writeACL{canRead: true, read: []string{"*"}, write: []string{"*"}, delete: []string{"*"}}, role},
 		{"join to a readable table", writeACL{canRead: true, read: []string{"*"}, write: []string{"*"}, delete: []string{"*"}},
-			adapters.RequestColumns{Columns: []string{"id"}, JoinTables: []string{"employee_badge"}, JoinTargets: []adapters.JoinTarget{{Table: "employee_badge"}}}},
+			requestcolumns.RequestColumns{Columns: []string{"id"}, JoinTables: []string{"employee_badge"}, JoinTargets: []requestcolumns.JoinTarget{{Table: "employee_badge"}}}},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
@@ -668,7 +669,7 @@ func TestRejectUnreadableFilter_PermissionError(t *testing.T) {
 	perms.EXPECT().TablePermissions(gomock.Any(), gomock.Any(), gomock.Any(), "read", "").Return(true)
 	perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "").
 		Return(nil, errors.New("lookup failed"))
-	h := refsHandler(ctrl, perms, adapters.RequestColumns{Columns: []string{"role"}})
+	h := refsHandler(ctrl, perms, requestcolumns.RequestColumns{Columns: []string{"role"}})
 	rec := httptest.NewRecorder()
 
 	require.True(t, h.rejectUnreadableFilter(rec, departmentRequest("?role=1"), "db", "public", "department"))
@@ -678,7 +679,7 @@ func TestRejectUnreadableFilter_PermissionError(t *testing.T) {
 
 // scopedJoinHandler is a handler whose database serves only its own schema, as
 // a MySQL alias does, with strict permission mocks.
-func scopedJoinHandler(ctrl *gomock.Controller, perms adapters.PermissionsChecker, refs adapters.RequestColumns) *CRUDHandler {
+func scopedJoinHandler(ctrl *gomock.Controller, perms adapters.PermissionsChecker, refs requestcolumns.RequestColumns) *CRUDHandler {
 	a := newScopedAdapter(ctrl, false)
 	a.onlyDB = true
 	builder := listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: refs}
@@ -693,14 +694,14 @@ func TestUnreadableJoin_RefusesForeignTarget(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
-		targets []adapters.JoinTarget
+		targets []requestcolumns.JoinTarget
 		want    string
 	}{
-		{"other schema", []adapters.JoinTarget{{Schema: "other", Table: "tags"}}, "tags"},
-		{"three-part name", []adapters.JoinTarget{{Table: "shop.other.tags"}}, "shop.other.tags"},
-		{"dotted table naming another database", []adapters.JoinTarget{{Table: "other.tags"}}, "other.tags"},
-		{"case variant of the routed database", []adapters.JoinTarget{{Schema: "SHOP", Table: "items"}}, "items"},
-		{"foreign target after an allowed one", []adapters.JoinTarget{{Table: "items"}, {Schema: "other", Table: "tags"}}, "tags"},
+		{"other schema", []requestcolumns.JoinTarget{{Schema: "other", Table: "tags"}}, "tags"},
+		{"three-part name", []requestcolumns.JoinTarget{{Table: "shop.other.tags"}}, "shop.other.tags"},
+		{"dotted table naming another database", []requestcolumns.JoinTarget{{Table: "other.tags"}}, "other.tags"},
+		{"case variant of the routed database", []requestcolumns.JoinTarget{{Schema: "SHOP", Table: "items"}}, "items"},
+		{"foreign target after an allowed one", []requestcolumns.JoinTarget{{Table: "items"}, {Schema: "other", Table: "tags"}}, "tags"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -710,7 +711,7 @@ func TestUnreadableJoin_RefusesForeignTarget(t *testing.T) {
 			// The allowed first target is the only one looked up.
 			perms.EXPECT().TablePermissions("shop", "shop", "items", "read", "ana").Return(true).MaxTimes(1)
 			perms.EXPECT().FieldsPermissions(gomock.Any(), "shop", "shop", "items", "read", "ana").Return([]string{"id"}, nil).MaxTimes(1)
-			h := scopedJoinHandler(ctrl, perms, adapters.RequestColumns{JoinTargets: tc.targets})
+			h := scopedJoinHandler(ctrl, perms, requestcolumns.RequestColumns{JoinTargets: tc.targets})
 			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "shop", "shop", "ana")
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
@@ -725,12 +726,12 @@ func TestUnreadableJoin_ScopedTargetReachesACL(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		target adapters.JoinTarget
+		target requestcolumns.JoinTarget
 		table  string
 	}{
-		{"unqualified", adapters.JoinTarget{Table: "items"}, "items"},
-		{"qualified with the routed database", adapters.JoinTarget{Schema: "shop", Table: "items"}, "items"},
-		{"dotted table in the routed database", adapters.JoinTarget{Table: "shop.items"}, "shop.items"},
+		{"unqualified", requestcolumns.JoinTarget{Table: "items"}, "items"},
+		{"qualified with the routed database", requestcolumns.JoinTarget{Schema: "shop", Table: "items"}, "items"},
+		{"dotted table in the routed database", requestcolumns.JoinTarget{Table: "shop.items"}, "shop.items"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -738,7 +739,7 @@ func TestUnreadableJoin_ScopedTargetReachesACL(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			perms := mockgen.NewMockPermissionsChecker(ctrl)
 			perms.EXPECT().TablePermissions("shop", "shop", tc.table, "read", "ana").Return(false)
-			h := scopedJoinHandler(ctrl, perms, adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{tc.target}})
+			h := scopedJoinHandler(ctrl, perms, requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{tc.target}})
 			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "shop", "shop", "ana")
 			require.NoError(t, err)
 			require.Equal(t, tc.table, got, "refused by the permission check, not the scope check")
@@ -753,12 +754,12 @@ func TestUnreadableJoin_NoScoperLeavesTargetsToACL(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		target adapters.JoinTarget
+		target requestcolumns.JoinTarget
 		schema string
 		table  string
 	}{
-		{"readable in a named schema", adapters.JoinTarget{Schema: "other", Table: "tags"}, "other", "tags"},
-		{"three-part name", adapters.JoinTarget{Table: "a.b.c"}, "public", "a.b.c"},
+		{"readable in a named schema", requestcolumns.JoinTarget{Schema: "other", Table: "tags"}, "other", "tags"},
+		{"three-part name", requestcolumns.JoinTarget{Table: "a.b.c"}, "public", "a.b.c"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -768,7 +769,7 @@ func TestUnreadableJoin_NoScoperLeavesTargetsToACL(t *testing.T) {
 			perms.EXPECT().TablePermissions("db", tc.schema, tc.table, "read", "ana").Return(true)
 			perms.EXPECT().FieldsPermissions(gomock.Any(), "db", tc.schema, tc.table, "read", "ana").Return([]string{"id"}, nil)
 			h := NewCRUDHandler(Deps{DB: mockDatabaseRegistry(ctrl), Perms: perms,
-				Builder: listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: adapters.RequestColumns{JoinTargets: []adapters.JoinTarget{tc.target}}}})
+				Builder: listerBuilder{MockRequestQueryBuilder: mockgen.NewMockRequestQueryBuilder(ctrl), refs: requestcolumns.RequestColumns{JoinTargets: []requestcolumns.JoinTarget{tc.target}}}})
 			got, err := h.unreadableJoin(departmentRequest("?_join=x"), "db", "public", "ana")
 			require.NoError(t, err)
 			require.Empty(t, got)
@@ -778,10 +779,10 @@ func TestUnreadableJoin_NoScoperLeavesTargetsToACL(t *testing.T) {
 
 // groupByRefs builds the refs a Postgres-style adapter would list, from the
 // real parser output for the request's query string.
-func groupByRefs(t *testing.T, groupBy string) (*http.Request, adapters.RequestColumns) {
+func groupByRefs(t *testing.T, groupBy string) (*http.Request, requestcolumns.RequestColumns) {
 	t.Helper()
 	req := departmentRequest("?" + url.Values{"_groupby": {groupBy}}.Encode())
-	return req, adapters.RequestColumns{Columns: reqcols.Extract(req.URL.Query())}
+	return req, requestcolumns.RequestColumns{Columns: reqcols.Extract(req.URL.Query())}
 }
 
 // GHSA-p3g9-5vc2-f2f9: both _groupby variants reach the handler as refs that

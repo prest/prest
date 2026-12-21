@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/internal/reqcols"
+	"github.com/prest/prest/v2/requestcolumns"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +29,7 @@ func TestRequestColumns(t *testing.T) {
 		"t.emp_id", "employee_secret.emp_id", "t.id", "badge.emp_id",
 	}, got.Columns)
 	require.Equal(t, []string{"employee_secret", "badge"}, got.JoinTables)
-	require.Equal(t, []adapters.JoinTarget{{Table: "employee_secret"}, {Schema: "other", Table: "badge"}}, got.JoinTargets)
+	require.Equal(t, []requestcolumns.JoinTarget{{Table: "employee_secret"}, {Schema: "other", Table: "badge"}}, got.JoinTargets)
 
 	empty, err := a.RequestColumns(httptest.NewRequest(http.MethodGet, "/db/public/t", nil))
 	require.NoError(t, err)

@@ -12,9 +12,9 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/scanner"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/scanner"
 )
 
 // inRequestTx runs exec for a statement of the request ctx belongs to. Without

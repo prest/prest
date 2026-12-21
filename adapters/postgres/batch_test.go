@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
-	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/batchvalues"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/stretchr/testify/require"
 )
@@ -31,7 +31,7 @@ func TestParseBatchInsertRequest_KeyUnion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `"a","b"`, colsName)
 	require.Equal(t, "($1,DEFAULT),(DEFAULT,$2)", placeholders)
-	require.Equal(t, []interface{}{"x", adapters.DefaultValue{}, adapters.DefaultValue{}, "y"}, values)
+	require.Equal(t, []interface{}{"x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y"}, values)
 }
 
 // Uniform records keep the historical output: sequential placeholders, no markers.
@@ -45,7 +45,7 @@ func TestParseBatchInsertRequest_Uniform(t *testing.T) {
 	require.Equal(t, `"name","tags"`, colsName)
 	require.Equal(t, "($1,$2),($3,$4)", placeholders)
 	require.Equal(t, []interface{}{"a", `{"t1","t2"}`, "b", `{"t3"}`}, values)
-	require.False(t, adapters.HasDefaults(values))
+	require.False(t, batchvalues.HasDefaults(values))
 }
 
 // A record key that is not a valid identifier is rejected before any SQL is built.
@@ -84,7 +84,7 @@ func TestBatchInsertValuesCtx_DropsDefaultMarkers(t *testing.T) {
 			AddRow([]byte(`{"a":"x"}`)).
 			AddRow([]byte(`{"b":"y"}`)))
 
-	sc := adapter.BatchInsertValuesCtx(ctx, sql, "x", adapters.DefaultValue{}, adapters.DefaultValue{}, "y")
+	sc := adapter.BatchInsertValuesCtx(ctx, sql, "x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y")
 	require.NoError(t, sc.Err())
 	require.JSONEq(t, `[{"a":"x"},{"b":"y"}]`, string(sc.Bytes()))
 	require.NoError(t, ctxMock.ExpectationsWereMet())
@@ -101,7 +101,7 @@ func TestBatchInsertValues_DropsDefaultMarkers(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).
 			AddRow([]byte(`{"a":"x"}`)))
 
-	sc := adapter.BatchInsertValues(sql, "x", adapters.DefaultValue{}, adapters.DefaultValue{}, "y")
+	sc := adapter.BatchInsertValues(sql, "x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y")
 	require.NoError(t, sc.Err())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -111,13 +111,13 @@ func TestBatchInsertCopy_RejectsDefaultMarkers(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 
 	sc := adapter.BatchInsertCopy(defaultMockDB, "public", "users", []string{`"a"`, `"b"`},
-		"x", adapters.DefaultValue{}, adapters.DefaultValue{}, "y")
+		"x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y")
 	require.EqualError(t, sc.Err(), errCopyRequiresUniformKeys.Error())
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, defaultMockDB)
 	sc = adapter.BatchInsertCopyCtx(ctx, defaultMockDB, "public", "users", []string{`"a"`, `"b"`},
-		"x", adapters.DefaultValue{}, adapters.DefaultValue{}, "y")
+		"x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y")
 	require.EqualError(t, sc.Err(), "copy batch requires every record to have the same keys")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

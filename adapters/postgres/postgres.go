@@ -18,16 +18,17 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/access"
 	"github.com/prest/prest/v2/adapters/postgres/formatters"
 	"github.com/prest/prest/v2/adapters/postgres/internal/connection"
 	"github.com/prest/prest/v2/adapters/postgres/statements"
-	"github.com/prest/prest/v2/adapters/scanner"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/scanner"
 	"github.com/prest/prest/v2/template"
 
 	"github.com/jmoiron/sqlx"
@@ -837,7 +838,7 @@ var errCopyRequiresUniformKeys = errors.New("copy batch requires every record to
 // operationValues renders one VALUES tuple per record over the union of keys.
 // Present keys get the next $n placeholder; a missing key renders DEFAULT (the
 // column default applies, so NOT NULL columns with a default still insert) and
-// an adapters.DefaultValue marker keeps values aligned (len = records*keys).
+// a batchvalues.DefaultValue marker keeps values aligned (len = records*keys).
 // Executors drop the markers before binding.
 func (adapter *postgres) operationValues(recordSet []map[string]interface{}, recordKeys []string) (values []interface{}, placeholders string, err error) {
 	columns := make([]string, len(recordKeys))
@@ -855,7 +856,7 @@ func (adapter *postgres) operationValues(recordSet []map[string]interface{}, rec
 			value, ok := record[column]
 			if !ok {
 				row = append(row, "DEFAULT")
-				values = append(values, adapters.DefaultValue{})
+				values = append(values, batchvalues.DefaultValue{})
 				continue
 			}
 			switch value.(type) {
@@ -1325,7 +1326,7 @@ func (adapter *postgres) PaginateIfPossible(r *http.Request) (paginatedQuery str
 
 // BatchInsertCopy execute batch insert sql into a table unsing copy
 func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []string, values ...interface{}) (sc adapters.Scanner) {
-	if adapters.HasDefaults(values) {
+	if batchvalues.HasDefaults(values) {
 		return &scanner.PrestScanner{Error: errCopyRequiresUniformKeys}
 	}
 	db, err := adapter.conn.Get()
@@ -1395,7 +1396,7 @@ func (adapter *postgres) BatchInsertCopy(dbname, schema, table string, keys []st
 
 // BatchInsertCopyCtx execute batch insert sql into a table unsing copy
 func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema, table string, keys []string, values ...interface{}) (sc adapters.Scanner) {
-	if adapters.HasDefaults(values) {
+	if batchvalues.HasDefaults(values) {
 		return &scanner.PrestScanner{Error: errCopyRequiresUniformKeys}
 	}
 	db, err := adapter.dbFromCtx(ctx)
@@ -1482,7 +1483,7 @@ func (adapter *postgres) BatchInsertValues(SQL string, values ...interface{}) (s
 		return &scanner.PrestScanner{Error: err}
 	}
 	jsonData := []byte("[")
-	rows, err := stmt.Query(adapters.BoundValues(values)...)
+	rows, err := stmt.Query(batchvalues.BoundValues(values)...)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
@@ -1533,7 +1534,7 @@ func (adapter *postgres) batchInsertValues(ctx context.Context, db *sqlx.DB, tx 
 		return &scanner.PrestScanner{Error: err}
 	}
 	jsonData := []byte("[")
-	rows, err := stmt.QueryContext(ctx, adapters.BoundValues(values)...)
+	rows, err := stmt.QueryContext(ctx, batchvalues.BoundValues(values)...)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}

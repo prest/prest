@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -82,7 +83,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	loggedUser, err := h.basicPasswordCheck(strings.ToLower(login.Username), login.Password)
 	if err != nil {
 		switch {
-		case adapters.IsUnavailable(err):
+		case dberr.IsUnavailable(err):
 			writeStatementError(w, err, "", "", "", "")
 		case errors.Is(err, ErrUserNotFound):
 			jsonError(w, err.Error(), http.StatusUnauthorized)

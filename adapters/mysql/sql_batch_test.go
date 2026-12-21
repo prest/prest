@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,7 +17,7 @@ func TestParseBatchInsertUnionOfKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "`a`,`b`", names)
 	require.Equal(t, "(?,DEFAULT),(DEFAULT,?)", ph)
-	require.Equal(t, []interface{}{json.Number("1"), adapters.DefaultValue{}, adapters.DefaultValue{}, json.Number("2")}, vals)
+	require.Equal(t, []interface{}{json.Number("1"), batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, json.Number("2")}, vals)
 }
 
 // Uniform records keep the plain placeholder shape with no markers.
@@ -29,7 +29,7 @@ func TestParseBatchInsertUniformRecords(t *testing.T) {
 	require.Equal(t, "`a`,`b`", names)
 	require.Equal(t, "(?,?),(?,?)", ph)
 	require.Equal(t, []interface{}{json.Number("1"), "z", json.Number("2"), "y"}, vals)
-	require.False(t, adapters.HasDefaults(vals))
+	require.False(t, batchvalues.HasDefaults(vals))
 }
 
 // Every record's keys are validated, not only the first record's.

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/prest/prest/v2/dberr"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
@@ -108,7 +108,7 @@ func TestTableHandler_Show_RelationNotFoundIsBadRequest(t *testing.T) {
 	defer ctrl.Finish()
 
 	scanner := mockgen.NewMockScanner(ctrl)
-	scanner.EXPECT().Err().Return(fmt.Errorf("%w: Table 'shop.users' doesn't exist", adapters.ErrRelationNotFound))
+	scanner.EXPECT().Err().Return(fmt.Errorf("%w: Table 'shop.users' doesn't exist", dberr.ErrRelationNotFound))
 
 	executor := mockgen.NewMockQueryExecutor(ctrl)
 	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(scanner)

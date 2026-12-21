@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/prest/prest/v2/registry"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
@@ -761,7 +761,7 @@ func TestMCPHandler_SelectTable_UsesRegistryAdapterDialect(t *testing.T) {
 	// The default executor has no expectations: the alias's adapter must serve the query.
 	defaultExecutor := mockgen.NewMockQueryExecutor(ctrl)
 	shop := mysqlMCPAdapter{mockgen.NewMockAdapter(ctrl)}
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", shop))
 
 	showScanner := mockgen.NewMockScanner(ctrl)
@@ -2243,7 +2243,7 @@ func TestMCPHandler_Backend_RegistryAdapterWithoutDialectUsesDefault(t *testing.
 	defer ctrl.Finish()
 
 	shop := mockgen.NewMockAdapter(ctrl)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", shop))
 
 	h := NewMCPHandler(Deps{Dialect: pgDialect{}, AdapterRegistry: registry})
@@ -2262,7 +2262,7 @@ func TestMCPHandler_SelectTable_RegistryAdapterWithoutDialect(t *testing.T) {
 	defer ctrl.Finish()
 
 	shop := mockgen.NewMockAdapter(ctrl)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", shop))
 
 	showScanner := mockgen.NewMockScanner(ctrl)

@@ -10,8 +10,8 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/scanner"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/scanner"
 
 	"log/slog"
 )

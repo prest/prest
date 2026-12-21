@@ -6,12 +6,12 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mock"
 	"github.com/prest/prest/v2/adapters/mysql"
 	"github.com/prest/prest/v2/adapters/timescaledb"
 	"github.com/prest/prest/v2/app"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/querystore"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
@@ -324,9 +324,9 @@ func TestNew_QueriesImport_Success(t *testing.T) {
 	adapter, _ := newDBAdapter(t)
 	registry := &queryRegistryAdapter{
 		dbAdapter: adapter,
-		importFn: func(_ context.Context, queriesPath, _ string) (adapters.ImportReport, error) {
+		importFn: func(_ context.Context, queriesPath, _ string) (querystore.ImportReport, error) {
 			require.Equal(t, "/queries", queriesPath)
-			return adapters.ImportReport{Inserted: 2, Updated: 1, Skipped: 3}, nil
+			return querystore.ImportReport{Inserted: 2, Updated: 1, Skipped: 3}, nil
 		},
 	}
 
@@ -351,8 +351,8 @@ func TestNew_QueriesImport_Error(t *testing.T) {
 	adapter, _ := newDBAdapter(t)
 	registry := &queryRegistryAdapter{
 		dbAdapter: adapter,
-		importFn: func(context.Context, string, string) (adapters.ImportReport, error) {
-			return adapters.ImportReport{}, importErr
+		importFn: func(context.Context, string, string) (querystore.ImportReport, error) {
+			return querystore.ImportReport{}, importErr
 		},
 	}
 
@@ -377,9 +377,9 @@ func TestNew_QueriesImport_EnvLocation(t *testing.T) {
 	adapter, _ := newDBAdapter(t)
 	registry := &queryRegistryAdapter{
 		dbAdapter: adapter,
-		importFn: func(_ context.Context, queriesPath, _ string) (adapters.ImportReport, error) {
+		importFn: func(_ context.Context, queriesPath, _ string) (querystore.ImportReport, error) {
 			require.Equal(t, "/env/queries", queriesPath)
-			return adapters.ImportReport{}, nil
+			return querystore.ImportReport{}, nil
 		},
 	}
 

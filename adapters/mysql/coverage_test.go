@@ -19,6 +19,7 @@ import (
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/querystore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -354,10 +355,10 @@ func TestQueryRegistryAndScripts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "select 1", got.ReadSQL)
 
-	require.Error(t, a.UpsertQuery(ctx, adapters.StoredQuery{Location: "bad/loc", Name: "q", ReadSQL: "s"}))
-	require.Error(t, a.UpsertQuery(ctx, adapters.StoredQuery{Location: "r", Name: "q"}))
+	require.Error(t, a.UpsertQuery(ctx, querystore.StoredQuery{Location: "bad/loc", Name: "q", ReadSQL: "s"}))
+	require.Error(t, a.UpsertQuery(ctx, querystore.StoredQuery{Location: "r", Name: "q"}))
 	mock.ExpectExec("VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) AS new").WillReturnResult(sqlmock.NewResult(1, 1))
-	require.NoError(t, a.UpsertQuery(ctx, adapters.StoredQuery{DatabaseAlias: "shop", Location: "r", Name: "q", ReadSQL: "select 1"}))
+	require.NoError(t, a.UpsertQuery(ctx, querystore.StoredQuery{DatabaseAlias: "shop", Location: "r", Name: "q", ReadSQL: "select 1"}))
 
 	mock.ExpectExec("DELETE FROM").WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, a.DeleteQuery(ctx, "shop", "r", "q"))

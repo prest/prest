@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"github.com/prest/prest/v2/registry"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,7 +35,7 @@ func TestNewAdapterSelectorMiddleware_NilRegistry(t *testing.T) {
 func TestAdapterSelectorMiddleware_NoRouteVars(t *testing.T) {
 	// Serial: mock.New registers a sql driver (not parallel-safe).
 	adapter := mock.New(t)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", adapter))
 
 	var gotReq *http.Request
@@ -54,7 +55,7 @@ func TestAdapterSelectorMiddleware_NoRouteVars(t *testing.T) {
 
 func TestAdapterSelectorMiddleware_EmptyDatabaseVar(t *testing.T) {
 	adapter := mock.New(t)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", adapter))
 
 	var gotReq *http.Request
@@ -77,7 +78,7 @@ func TestAdapterSelectorMiddleware_EmptyDatabaseVar(t *testing.T) {
 
 func TestAdapterSelectorMiddleware_AttachesRegisteredAdapter(t *testing.T) {
 	adapter := mock.New(t)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", adapter))
 
 	var gotReq *http.Request
@@ -101,7 +102,7 @@ func TestAdapterSelectorMiddleware_AttachesRegisteredAdapter(t *testing.T) {
 
 func TestAdapterSelectorMiddleware_UnregisteredDatabase(t *testing.T) {
 	adapter := mock.New(t)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("prest-test", adapter))
 
 	var gotReq *http.Request
@@ -126,7 +127,7 @@ func TestAdapterSelectorMiddleware_MatchedRouteSetsAdapter(t *testing.T) {
 	// Serial: mock.New registers a sql driver (not parallel-safe).
 	shop := mock.New(t)
 	other := mock.New(t)
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", shop))
 	require.NoError(t, registry.Register("other", other))
 

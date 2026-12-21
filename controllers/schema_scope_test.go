@@ -2,12 +2,14 @@ package controllers
 
 import (
 	"context"
+	"github.com/prest/prest/v2/registry"
+	"github.com/prest/prest/v2/requestcolumns"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/adapters/access"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
@@ -73,7 +75,7 @@ func TestMCPHandler_ValidateToolTarget_PassesDatabase(t *testing.T) {
 
 	a := newScopedAdapter(ctrl, false)
 	a.onlyDB = true
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", a))
 	h := NewMCPHandler(Deps{AdapterRegistry: registry, DB: mockDatabaseRegistry(ctrl), PGDatabase: "shop"})
 
@@ -177,7 +179,7 @@ func TestMCPHandler_RejectsSchemaOutsideAlias(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", newScopedAdapter(ctrl, false)))
 	h := NewMCPHandler(Deps{AdapterRegistry: registry, Dialect: pgDialect{}, DB: mockDatabaseRegistry(ctrl), PGDatabase: "shop"})
 	req := httptest.NewRequest(http.MethodGet, "/_mcp", nil)
@@ -195,7 +197,7 @@ func TestMCPHandler_ValidateToolTarget_AllowedSchema(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", newScopedAdapter(ctrl, true)))
 	h := NewMCPHandler(Deps{AdapterRegistry: registry, DB: mockDatabaseRegistry(ctrl), PGDatabase: "shop"})
 
@@ -270,7 +272,7 @@ func TestMCPHandler_ListTables_SchemaScope(t *testing.T) {
 
 	a := newScopedAdapter(ctrl, false)
 	a.onlyDB = true
-	registry := adapters.NewRegistry()
+	registry := registry.NewRegistry()
 	require.NoError(t, registry.Register("shop", a))
 	h := NewMCPHandler(Deps{AdapterRegistry: registry, DB: mockDatabaseRegistry(ctrl), PGDatabase: "shop"})
 
@@ -284,11 +286,11 @@ func TestMCPHandler_ListTables_SchemaScope(t *testing.T) {
 // method is a strict mock: building or running SQL fails the test.
 type joinScopedAdapter struct {
 	scopedAdapter
-	refs  adapters.RequestColumns
+	refs  requestcolumns.RequestColumns
 	perms adapters.PermissionsChecker
 }
 
-func (a joinScopedAdapter) RequestColumns(*http.Request) (adapters.RequestColumns, error) {
+func (a joinScopedAdapter) RequestColumns(*http.Request) (requestcolumns.RequestColumns, error) {
 	return a.refs, nil
 }
 
@@ -327,7 +329,7 @@ func restrictedPolicy() aclPolicy {
 
 // joinScopeRequest runs h against a request on shop.items in the given wiring:
 // the adapter attached to the request context, or only given through Deps.
-func joinScopeRequest(t *testing.T, wiring, method, query, body string, target adapters.JoinTarget, policy adapters.PermissionsChecker) *httptest.ResponseRecorder {
+func joinScopeRequest(t *testing.T, wiring, method, query, body string, target requestcolumns.JoinTarget, policy adapters.PermissionsChecker) *httptest.ResponseRecorder {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -335,7 +337,7 @@ func joinScopeRequest(t *testing.T, wiring, method, query, body string, target a
 	base.onlyDB = true
 	a := joinScopedAdapter{
 		scopedAdapter: base,
-		refs:          adapters.RequestColumns{Columns: []string{"name"}, JoinTargets: []adapters.JoinTarget{target}},
+		refs:          requestcolumns.RequestColumns{Columns: []string{"name"}, JoinTargets: []requestcolumns.JoinTarget{target}},
 		perms:         policy,
 	}
 	req := crudRequestBody(method, "/shop/shop/items"+query, body, map[string]string{"database": "shop", "schema": "shop", "table": "items"})
@@ -365,7 +367,7 @@ func joinScopeRequest(t *testing.T, wiring, method, query, body string, target a
 func TestCRUDHandler_JoinTargetOutsideRoutedDatabaseIs403(t *testing.T) {
 	t.Parallel()
 
-	foreign := adapters.JoinTarget{Schema: "other", Table: "tags"}
+	foreign := requestcolumns.JoinTarget{Schema: "other", Table: "tags"}
 	open := aclPolicy{cfg: &config.Prest{}}
 	for _, wiring := range []string{"context", "deps"} {
 		for _, pol := range []struct {

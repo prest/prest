@@ -8,9 +8,9 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -144,10 +144,10 @@ func TestUnreachableDatabaseIsUnavailable(t *testing.T) {
 
 	err := a.Connect()
 	require.Error(t, err)
-	require.True(t, adapters.IsUnavailable(err))
+	require.True(t, dberr.IsUnavailable(err))
 
 	_, err = a.dbFromCtx(context.WithValue(context.Background(), pctx.DBNameKey, "down"))
-	require.ErrorIs(t, err, adapters.ErrUnavailable)
+	require.ErrorIs(t, err, dberr.ErrUnavailable)
 	require.NotContains(t, err.Error(), "db.internal")
 	require.NotContains(t, err.Error(), "3306")
 }
