@@ -33,12 +33,10 @@ func setGuardDefaults(v *viper.Viper) {
 	v.SetDefault("guard.whitelist", []string{})
 	v.SetDefault("guard.exclude_paths", []string{})
 	v.SetDefault("guard.trusted_proxies", []string{})
-	v.SetDefault("guard.redis_url", "")
-	v.SetDefault("guard.redis_prefix", defaultGuardRedisPrefix)
 	v.SetDefault("guard.block_cloud_providers", []string{})
 	v.SetDefault("guard.auto_ban", false)
 	v.SetDefault("guard.penetration_detection", true)
-	v.SetDefault("guard.redis_fail_open", true)
+	v.SetDefault("guard.excluded_rules", []int{})
 }
 
 // GuardConf holds opt-in request security settings backed by the guard-core
@@ -99,6 +97,10 @@ type GuardConf struct {
 	// closed instead, for operators who prefer rejection over degraded
 	// limits.
 	RedisFailOpen bool
+	CacheURL      string
+	CachePrefix   string
+	CacheFailOpen bool
+	ExcludedRules []int
 }
 
 // guardRawBool reads key strictly. Viper's GetBool silently discards
@@ -204,6 +206,60 @@ func guardRawList(v *viper.Viper, key string, g *GuardConf) ([]string, bool) {
 	}
 }
 
+func guardRuleID(key string, item any, g *GuardConf) (int, bool) {
+	switch id := item.(type) {
+	case int:
+		return id, true
+	case int64:
+		if n := int(id); int64(n) == id {
+			return n, true
+		}
+	case float64:
+		if id == math.Trunc(id) && id >= 0 && id < float64(math.MaxInt32) {
+			return int(id), true
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(id)); err == nil {
+			return n, true
+		}
+		g.Invalid = fmt.Errorf("%s: %q is not a valid rule id", key, id)
+		return 0, false
+	}
+	g.Invalid = fmt.Errorf("%s: %v is not a valid rule id", key, item)
+	return 0, false
+}
+
+func guardRawRuleIDs(v *viper.Viper, key string, g *GuardConf) ([]int, bool) {
+	var items []any
+	switch raw := v.Get(key).(type) {
+	case nil:
+		return nil, true
+	case []int:
+		return raw, true
+	case []interface{}:
+		items = raw
+	case string:
+		items = []any{}
+		for _, part := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				items = append(items, trimmed)
+			}
+		}
+	default:
+		g.Invalid = fmt.Errorf("%s: unsupported value of type %T", key, raw)
+		return nil, false
+	}
+	out := make([]int, 0, len(items))
+	for _, item := range items {
+		id, ok := guardRuleID(key, item, g)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, id)
+	}
+	return out, true
+}
+
 // guardRawString reads key strictly: missing and string values pass, any
 // other type (a number or bool in the config file, say) marks the guard
 // config invalid instead of being silently stringified.
@@ -214,7 +270,7 @@ func guardRawString(v *viper.Viper, key string, g *GuardConf) (string, bool) {
 	case string:
 		return raw, true
 	default:
-		g.Invalid = fmt.Errorf("%s: unsupported value %v", key, raw)
+		g.Invalid = fmt.Errorf("%s: unsupported value of type %T", key, raw)
 		return "", false
 	}
 }
@@ -319,26 +375,84 @@ func parseGuardConfig(v *viper.Viper, cfg *Prest) {
 	}
 	g.PenetrationDetection = penetrationDetection
 
-	redisFailOpen, ok := guardRawBool(v, "guard.redis_fail_open", g)
+	excludedRules, ok := guardRawRuleIDs(v, "guard.excluded_rules", g)
 	if !ok {
 		fail()
 		return
 	}
-	g.RedisFailOpen = redisFailOpen
+	g.ExcludedRules = excludedRules
 
+	if !parseGuardCache(v, g) {
+		fail()
+	}
+}
+
+func guardCacheConflict(cacheKey, redisKey string) error {
+	return fmt.Errorf("%s and %s are both set with different values; set only %s", cacheKey, redisKey, cacheKey)
+}
+
+func parseGuardCache(v *viper.Viper, g *GuardConf) bool {
 	redisURL, ok := guardRawString(v, "guard.redis_url", g)
 	if !ok {
-		fail()
-		return
+		return false
 	}
 	g.RedisURL = redisURL
+	cacheURL, ok := guardRawString(v, "guard.cache_url", g)
+	if !ok {
+		return false
+	}
+	switch {
+	case v.Get("guard.cache_url") == nil:
+		cacheURL = redisURL
+	case v.Get("guard.redis_url") != nil && cacheURL != redisURL:
+		g.Invalid = guardCacheConflict("guard.cache_url", "guard.redis_url")
+		return false
+	}
+	g.CacheURL = cacheURL
 
 	redisPrefix, ok := guardRawString(v, "guard.redis_prefix", g)
 	if !ok {
-		fail()
-		return
+		return false
+	}
+	cachePrefix, ok := guardRawString(v, "guard.cache_prefix", g)
+	if !ok {
+		return false
+	}
+	switch {
+	case v.Get("guard.cache_prefix") == nil:
+		cachePrefix = redisPrefix
+	case v.Get("guard.redis_prefix") != nil && cachePrefix != redisPrefix:
+		g.Invalid = guardCacheConflict("guard.cache_prefix", "guard.redis_prefix")
+		return false
 	}
 	if g.RedisPrefix = redisPrefix; g.RedisPrefix == "" {
 		g.RedisPrefix = defaultGuardRedisPrefix
 	}
+	if g.CachePrefix = cachePrefix; g.CachePrefix == "" {
+		g.CachePrefix = defaultGuardRedisPrefix
+	}
+
+	redisFailOpen, ok := guardRawBool(v, "guard.redis_fail_open", g)
+	if !ok {
+		return false
+	}
+	cacheFailOpen, ok := guardRawBool(v, "guard.cache_fail_open", g)
+	if !ok {
+		return false
+	}
+	redisSet := v.Get("guard.redis_fail_open") != nil
+	cacheSet := v.Get("guard.cache_fail_open") != nil
+	if !redisSet {
+		redisFailOpen = true
+	}
+	switch {
+	case !cacheSet:
+		cacheFailOpen = redisFailOpen
+	case redisSet && cacheFailOpen != redisFailOpen:
+		g.Invalid = guardCacheConflict("guard.cache_fail_open", "guard.redis_fail_open")
+		return false
+	}
+	g.RedisFailOpen = redisFailOpen
+	g.CacheFailOpen = cacheFailOpen
+	return true
 }

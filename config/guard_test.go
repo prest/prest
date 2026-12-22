@@ -3,6 +3,7 @@ package config
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -164,7 +165,16 @@ func TestGuardRawHelpers(t *testing.T) {
 		v.Set("guard.k", 12)
 		_, ok = guardRawString(v, "guard.k", g)
 		require.False(t, ok)
-		require.EqualError(t, g.Invalid, "guard.k: unsupported value 12")
+		require.EqualError(t, g.Invalid, "guard.k: unsupported value of type int")
+
+		// A URL key may hold a password: a wrongly typed value is reported by
+		// type only, never echoed into the error.
+		g = &GuardConf{}
+		v.Set("guard.k", []string{"redis://:s3cret@host"})
+		_, ok = guardRawString(v, "guard.k", g)
+		require.False(t, ok)
+		require.Error(t, g.Invalid)
+		require.NotContains(t, g.Invalid.Error(), "s3cret")
 	})
 }
 
@@ -198,6 +208,10 @@ func TestParseGuardConfigFailsClosedPerKey(t *testing.T) {
 		{"guard.redis_fail_open", "yes", "guard.redis_fail_open"},
 		{"guard.redis_url", 5, "guard.redis_url"},
 		{"guard.redis_prefix", 5, "guard.redis_prefix"},
+		{"guard.excluded_rules", "941100,abc", `guard.excluded_rules: "abc" is not a valid rule id`},
+		{"guard.excluded_rules", []interface{}{941100, 1.5}, "guard.excluded_rules: 1.5 is not a valid rule id"},
+		{"guard.excluded_rules", []interface{}{true}, "guard.excluded_rules: true is not a valid rule id"},
+		{"guard.excluded_rules", 941100, "guard.excluded_rules"},
 	}
 	for _, c := range cases {
 		t.Run(c.key+"="+c.want, func(t *testing.T) {
@@ -237,6 +251,30 @@ func TestParseGuardConfigValidValues(t *testing.T) {
 	require.True(t, g.AutoBan)
 	require.True(t, g.PenetrationDetection, "penetration detection defaults on")
 	require.True(t, g.RedisFailOpen, "redis fail-open defaults on")
+	require.Empty(t, g.ExcludedRules, "no CRS rule is excluded by default")
+}
+
+// TestParseGuardExcludedRules reads CRS rule exclusions from a config-file
+// array (TOML decodes integers as int64) and from a comma-separated env value.
+func TestParseGuardExcludedRules(t *testing.T) {
+	cases := []struct {
+		description string
+		value       any
+		want        []int
+	}{
+		{"toml array of integers", []interface{}{int64(941100), int64(920420)}, []int{941100, 920420}},
+		{"toml array mixing numeric strings", []interface{}{"930120", 942100}, []int{930120, 942100}},
+		{"env comma-separated list with blanks", " 941100, ,920420 ", []int{941100, 920420}},
+		{"go int slice", []int{941100}, []int{941100}},
+		{"empty env value", "", []int{}},
+	}
+	for _, c := range cases {
+		t.Run(c.description, func(t *testing.T) {
+			g := parseCacheGuard(t, map[string]any{"guard.excluded_rules": c.value})
+			require.NoError(t, g.Invalid)
+			require.Equal(t, c.want, g.ExcludedRules)
+		})
+	}
 }
 
 // TestParseGuardConfigWithoutRegisteredDefaults proves the window and body
@@ -248,4 +286,115 @@ func TestParseGuardConfigWithoutRegisteredDefaults(t *testing.T) {
 	require.Equal(t, defaultGuardRateLimitWindow, cfg.Guard.RateLimitWindow)
 	require.Equal(t, int64(defaultGuardMaxBodyBytes), cfg.Guard.MaxBodyBytes)
 	require.Equal(t, defaultGuardRedisPrefix, cfg.Guard.RedisPrefix)
+}
+
+func parseCacheGuard(t *testing.T, set map[string]any) GuardConf {
+	t.Helper()
+	v := viper.New()
+	setGuardDefaults(v)
+	for k, val := range set {
+		v.Set(k, val)
+	}
+	cfg := &Prest{}
+	parseGuardConfig(v, cfg)
+	return cfg.Guard
+}
+
+func TestGuardCacheDefaults(t *testing.T) {
+	g := parseCacheGuard(t, nil)
+	require.NoError(t, g.Invalid)
+	require.Equal(t, "", g.CacheURL)
+	require.Equal(t, defaultGuardRedisPrefix, g.CachePrefix)
+	require.True(t, g.CacheFailOpen)
+	require.Equal(t, defaultGuardRedisPrefix, g.RedisPrefix)
+	require.True(t, g.RedisFailOpen)
+}
+
+func TestGuardCacheKeysAndAliases(t *testing.T) {
+	t.Run("redis aliases feed cache fields", func(t *testing.T) {
+		g := parseCacheGuard(t, map[string]any{
+			"guard.redis_url": "redis://a", "guard.redis_prefix": "p", "guard.redis_fail_open": false,
+		})
+		require.NoError(t, g.Invalid)
+		require.Equal(t, "redis://a", g.CacheURL)
+		require.Equal(t, "p", g.CachePrefix)
+		require.False(t, g.CacheFailOpen)
+		require.Equal(t, "redis://a", g.RedisURL)
+	})
+	t.Run("cache keys alone", func(t *testing.T) {
+		g := parseCacheGuard(t, map[string]any{
+			"guard.cache_url": "redis://c", "guard.cache_prefix": "cp", "guard.cache_fail_open": false,
+		})
+		require.NoError(t, g.Invalid)
+		require.Equal(t, "redis://c", g.CacheURL)
+		require.Equal(t, "cp", g.CachePrefix)
+		require.False(t, g.CacheFailOpen)
+	})
+	t.Run("equal values do not conflict", func(t *testing.T) {
+		g := parseCacheGuard(t, map[string]any{
+			"guard.cache_url": "redis://c", "guard.redis_url": "redis://c",
+			"guard.cache_prefix": "p", "guard.redis_prefix": "p",
+			"guard.cache_fail_open": false, "guard.redis_fail_open": false,
+		})
+		require.NoError(t, g.Invalid)
+	})
+	t.Run("empty cache prefix falls back", func(t *testing.T) {
+		g := parseCacheGuard(t, map[string]any{"guard.cache_prefix": ""})
+		require.NoError(t, g.Invalid)
+		require.Equal(t, defaultGuardRedisPrefix, g.CachePrefix)
+	})
+}
+
+func TestGuardCacheConflictsFailClosed(t *testing.T) {
+	cases := []struct {
+		name     string
+		set      map[string]any
+		keys     []string
+		mustHide string
+	}{
+		{"url", map[string]any{"guard.cache_url": "redis://:s3cret@a", "guard.redis_url": "redis://:other@b"},
+			[]string{"guard.cache_url", "guard.redis_url"}, "s3cret"},
+		{"prefix", map[string]any{"guard.cache_prefix": "a", "guard.redis_prefix": "b"},
+			[]string{"guard.cache_prefix", "guard.redis_prefix"}, ""},
+		{"fail open", map[string]any{"guard.cache_fail_open": true, "guard.redis_fail_open": false},
+			[]string{"guard.cache_fail_open", "guard.redis_fail_open"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			g := parseCacheGuard(t, c.set)
+			require.Error(t, g.Invalid)
+			for _, k := range c.keys {
+				require.Contains(t, g.Invalid.Error(), k)
+			}
+			if c.mustHide != "" {
+				require.NotContains(t, g.Invalid.Error(), c.mustHide)
+				require.NotContains(t, g.Invalid.Error(), "other")
+			}
+		})
+	}
+}
+
+func TestGuardCacheMalformedValues(t *testing.T) {
+	for k, val := range map[string]any{
+		"guard.cache_url": 5, "guard.cache_prefix": 5, "guard.cache_fail_open": "yes",
+	} {
+		g := parseCacheGuard(t, map[string]any{k: val})
+		require.Error(t, g.Invalid, k)
+		require.Contains(t, g.Invalid.Error(), k)
+	}
+}
+
+func TestGuardCacheEnvPrecedence(t *testing.T) {
+	t.Setenv("PREST_GUARD_CACHE_URL", "redis://env")
+	t.Setenv("PREST_GUARD_REDIS_PREFIX", "legacy")
+	v := viper.New()
+	v.SetEnvPrefix("PREST")
+	v.AutomaticEnv()
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	setGuardDefaults(v)
+	cfg := &Prest{}
+	parseGuardConfig(v, cfg)
+	require.NoError(t, cfg.Guard.Invalid)
+	require.Equal(t, "redis://env", cfg.Guard.CacheURL)
+	require.Equal(t, "legacy", cfg.Guard.CachePrefix)
 }

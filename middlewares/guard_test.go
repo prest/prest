@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -26,7 +27,8 @@ func newGuardTestStack(t *testing.T, mutate func(*config.GuardConf)) *negroni.Ne
 	// middleware ever sees the struct, so tests start from the same state
 	// and mutate on top.
 	cfg.Guard.PenetrationDetection = true
-	cfg.Guard.RedisFailOpen = true
+	cfg.Guard.CacheFailOpen = true
+	cfg.Guard.CachePrefix = "prest_guard"
 	cfg.Guard.MaxBodyBytes = 8192
 	if mutate != nil {
 		mutate(&cfg.Guard)
@@ -50,7 +52,8 @@ func newGuardOnlyStack(t *testing.T, mutate func(*config.GuardConf)) *negroni.Ne
 	conf := config.GuardConf{
 		// Production defaults from parseGuardConfig (see newGuardTestStack).
 		PenetrationDetection: true,
-		RedisFailOpen:        true,
+		CacheFailOpen:        true,
+		CachePrefix:          "prest_guard",
 		MaxBodyBytes:         8192,
 	}
 	if mutate != nil {
@@ -294,6 +297,7 @@ func TestGuardBodyScan(t *testing.T) {
 		n := newGuardOnlyStack(t, func(g *config.GuardConf) {})
 		req := httptest.NewRequest(http.MethodPost, "/teste",
 			strings.NewReader(`{"name": "1' OR '1'='1"}`))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "198.51.100.7:54321"
 		rec := httptest.NewRecorder()
 		n.ServeHTTP(rec, req)
@@ -309,6 +313,7 @@ func TestGuardBodyScan(t *testing.T) {
 		})
 		payload := `abcdefgh-"harmless"`
 		req := httptest.NewRequest(http.MethodPost, "/teste", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "198.51.100.7:54321"
 		rec := httptest.NewRecorder()
 		n.ServeHTTP(rec, req)
@@ -323,6 +328,7 @@ func TestGuardBodyScan(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodPost, "/teste",
 			strings.NewReader(`{"name": "1' OR '1'='1"}`))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "198.51.100.7:54321"
 		rec := httptest.NewRecorder()
 		n.ServeHTTP(rec, req)
@@ -430,7 +436,27 @@ func TestGuardMiddlewareRejectsUnusableConfig(t *testing.T) {
 	})
 	t.Run("unknown cloud provider", func(t *testing.T) {
 		_, err := GuardMiddleware(config.GuardConf{BlockCloudProviders: []string{"not-a-provider"}})
-		require.Error(t, err)
+		require.ErrorContains(t, err, "guard config invalid")
+		require.ErrorContains(t, err, "not-a-provider")
+	})
+	t.Run("known cloud provider builds without network access", func(t *testing.T) {
+		// Ranges load lazily on the first request, so building the guard
+		// never waits on or fails because of the providers' endpoints.
+		_, err := GuardMiddleware(config.GuardConf{BlockCloudProviders: []string{"AWS", "GCP:!us-central1"}})
+		require.NoError(t, err)
+	})
+	t.Run("bad whitelist entry", func(t *testing.T) {
+		_, err := GuardMiddleware(config.GuardConf{Whitelist: []string{"10.0.0.1", "nope"}})
+		require.ErrorContains(t, err, `whitelist[1]: "nope" is not an IP or CIDR`)
+	})
+	t.Run("bad blacklist entry", func(t *testing.T) {
+		_, err := GuardMiddleware(config.GuardConf{Blacklist: []string{"300.1.1.1"}})
+		require.ErrorContains(t, err, `blacklist[0]: "300.1.1.1" is not an IP or CIDR`)
+	})
+	t.Run("cache url with no registered store", func(t *testing.T) {
+		_, err := GuardMiddleware(config.GuardConf{RateLimit: 1, RateLimitWindow: 60, CacheURL: "http://not-a-store"})
+		require.ErrorContains(t, err, "cache_url")
+		require.NotContains(t, err.Error(), "not-a-store")
 	})
 }
 
@@ -438,6 +464,7 @@ func TestGuardZeroMaxBodyBytesStillScansBody(t *testing.T) {
 	n := newGuardOnlyStack(t, func(g *config.GuardConf) { g.MaxBodyBytes = 0 })
 	req := httptest.NewRequest(http.MethodPost, "/teste",
 		strings.NewReader(`{"name": "1' OR '1'='1"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.0.2.1:1234"
 	rec := httptest.NewRecorder()
 	n.ServeHTTP(rec, req)
@@ -509,19 +536,203 @@ func TestPathExclusionsNormalizeAndMatch(t *testing.T) {
 	require.False(t, newPathExclusions(nil).matches("/health"))
 }
 
-func TestLogOnBlockWritesMetadataOnly(t *testing.T) {
+func TestLogGuardBlockEventWritesMetadataOnly(t *testing.T) {
 	logs := captureSlog(t)
-	logOnBlock(nil, map[string]any{
-		"passive_mode": true, "check_name": "rate_limit", "reason": "too many",
-		"trigger_info": "t", "client_ip": "192.0.2.1", "method": "GET", "path": "/x",
-		"secret": "hunter2",
-	})
+	// The guard logs only metadata it chose itself: request headers, query
+	// strings and bodies never reach the log line.
+	req := httptest.NewRequest(http.MethodGet, "/x?secret=hunter2", nil)
+	req.RemoteAddr = "192.0.2.1:1234"
+	logGuardRequestBlock(req, true, "rate_limit", "too many", "t")
 	out := logs.String()
-	for _, want := range []string{"passive=true", "check=rate_limit", "client_ip=192.0.2.1", "path=/x"} {
+	for _, want := range []string{"passive=true", "check=rate_limit", "client_ip=192.0.2.1", "path=/x", "method=GET"} {
 		require.Contains(t, out, want)
 	}
 	require.NotContains(t, out, "hunter2")
+}
 
-	require.Equal(t, "", strVal(5))
-	require.False(t, boolVal("x"))
+// TestGuardPassiveModeNeverBlocksOnFailures verifies passive preview mode
+// logs store and inspection failures but still forwards the request, while
+// active mode keeps rejecting them.
+func TestGuardPassiveModeNeverBlocksOnFailures(t *testing.T) {
+	t.Run("rate limit store failure", func(t *testing.T) {
+		logs := captureSlog(t)
+		for _, passive := range []bool{true, false} {
+			h := guardHandlerFor(t, func(g *config.GuardConf) {
+				g.Passive = passive
+				g.RateLimit = 5
+				g.CacheURL = "fail://x"
+				g.CacheFailOpen = false
+			})
+			rec := serveGuardHandler(h, guardRequestFrom("/teste", "192.0.2.1"))
+			if passive {
+				// Passive: the failing store is logged, the request is served.
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Contains(t, logs.String(), "guard cache store unavailable")
+			} else {
+				// Active: fail closed with 503 as before.
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			}
+		}
+	})
+
+	t.Run("inspection failure", func(t *testing.T) {
+		logs := captureSlog(t)
+		for _, passive := range []bool{true, false} {
+			h := guardHandlerFor(t, func(g *config.GuardConf) { g.Passive = passive })
+			req := guardRequestFrom("/teste", "192.0.2.1")
+			req.Method = http.MethodPost
+			req.Body = failingBody{}
+			req.ContentLength = 10
+			rec := serveGuardHandler(h, req)
+			if passive {
+				// Passive: the unreadable body is logged, the request is served.
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.Contains(t, logs.String(), "guard request inspection failed")
+				require.Contains(t, logs.String(), "passive=true")
+			} else {
+				// Active: fail closed with 500 as before.
+				require.Equal(t, http.StatusInternalServerError, rec.Code)
+				require.Equal(t, "Security check failed", rec.Body.String())
+			}
+		}
+	})
+}
+
+// TestGuardSecurityHeaders verifies guard-core's default security header set
+// is written on pass-through and guard-generated responses, and that excluded
+// paths are left untouched as before.
+func TestGuardSecurityHeaders(t *testing.T) {
+	want := map[string]string{
+		"X-Content-Type-Options":            "nosniff",
+		"X-Frame-Options":                   "SAMEORIGIN",
+		"X-XSS-Protection":                  "1; mode=block",
+		"Referrer-Policy":                   "strict-origin-when-cross-origin",
+		"Permissions-Policy":                "geolocation=(), microphone=(), camera=()",
+		"X-Permitted-Cross-Domain-Policies": "none",
+		"X-Download-Options":                "noopen",
+		"Cross-Origin-Embedder-Policy":      "require-corp",
+		"Cross-Origin-Opener-Policy":        "same-origin",
+		"Cross-Origin-Resource-Policy":      "same-origin",
+		"Strict-Transport-Security":         "max-age=31536000; includeSubDomains",
+	}
+	requireHeaders := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		for name, value := range want {
+			require.Equal(t, value, rec.Header().Get(name), name)
+		}
+	}
+
+	t.Run("pass-through response", func(t *testing.T) {
+		n := newGuardOnlyStack(t, func(g *config.GuardConf) { g.Enabled = true })
+		rec := serveGuardRequest(n, "/teste?name=alice")
+		require.Equal(t, http.StatusOK, rec.Code)
+		requireHeaders(t, rec)
+	})
+	t.Run("blocked response", func(t *testing.T) {
+		n := newGuardOnlyStack(t, func(g *config.GuardConf) { g.Enabled = true })
+		rec := serveGuardRequest(n, "/teste?name=1%27%20OR%20%271%27%3D%271")
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		requireHeaders(t, rec)
+	})
+	t.Run("passive response", func(t *testing.T) {
+		n := newGuardOnlyStack(t, func(g *config.GuardConf) { g.Enabled = true; g.Passive = true })
+		rec := serveGuardRequest(n, "/teste?name=1%27%20OR%20%271%27%3D%271")
+		require.Equal(t, http.StatusOK, rec.Code)
+		requireHeaders(t, rec)
+	})
+	t.Run("excluded path is untouched", func(t *testing.T) {
+		n := newGuardOnlyStack(t, func(g *config.GuardConf) { g.Enabled = true; g.ExcludePaths = []string{"/health"} })
+		rec := serveGuardRequest(n, "/health")
+		require.Equal(t, http.StatusOK, rec.Code)
+		for name := range want {
+			require.Empty(t, rec.Header().Get(name), name)
+		}
+	})
+}
+
+// newGuardCloudStack builds a guard-only stack that blocks AWS and preloads
+// the AWS ranges, so the requests below never reach the real AWS endpoint.
+// 203.0.113.0/24 stands in for an AWS range in us-east-1 and
+// 198.51.100.0/24 for one in eu-west-1.
+func newGuardCloudStack(t *testing.T, mutate func(*config.GuardConf)) *negroni.Negroni {
+	t.Helper()
+	conf := config.GuardConf{
+		BlockCloudProviders: []string{"AWS"},
+		CacheFailOpen:       true,
+		CachePrefix:         "prest_guard",
+		MaxBodyBytes:        8192,
+	}
+	if mutate != nil {
+		mutate(&conf)
+	}
+	handler, err := GuardMiddleware(conf)
+	require.NoError(t, err)
+	h, ok := handler.(*guardHandler)
+	require.True(t, ok)
+	require.NotNil(t, h.cloud)
+	h.cloud.install("AWS", map[netip.Prefix]string{
+		netip.MustParsePrefix("203.0.113.0/24"):  "us-east-1",
+		netip.MustParsePrefix("198.51.100.0/24"): "eu-west-1",
+	})
+	return negroni.New(handler, negroni.HandlerFunc(func(w http.ResponseWriter, _ *http.Request, _ http.HandlerFunc) {
+		w.WriteHeader(http.StatusOK)
+	}))
+}
+
+func serveGuardFrom(n http.Handler, remoteAddr, target string, header http.Header) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req.RemoteAddr = remoteAddr
+	for name, values := range header {
+		req.Header[name] = values
+	}
+	rec := httptest.NewRecorder()
+	n.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestGuardBlocksCloudProviderIPs covers block_cloud_providers end to end
+// inside the guard: clients in a blocked provider's ranges get 403, other
+// clients pass, and the usual guard exemptions still apply.
+func TestGuardBlocksCloudProviderIPs(t *testing.T) {
+	t.Run("client in a blocked provider range is rejected", func(t *testing.T) {
+		logs := captureSlog(t)
+		n := newGuardCloudStack(t, nil)
+		rec := serveGuardFrom(n, "203.0.113.9:4000", "/teste", nil)
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Equal(t, "Cloud provider IP not allowed", rec.Body.String())
+		// The block is logged with the provider that matched.
+		require.Contains(t, logs.String(), "check=cloud_provider")
+		require.Contains(t, logs.String(), "trigger=AWS")
+	})
+	t.Run("client outside every blocked range passes", func(t *testing.T) {
+		n := newGuardCloudStack(t, nil)
+		require.Equal(t, http.StatusOK, serveGuardFrom(n, "192.0.2.10:4000", "/teste", nil).Code)
+	})
+	t.Run("real client behind a trusted proxy is the one checked", func(t *testing.T) {
+		n := newGuardCloudStack(t, func(g *config.GuardConf) { g.TrustedProxies = []string{"10.0.0.0/8"} })
+		// The proxy itself is not a cloud address, the forwarded client is.
+		rec := serveGuardFrom(n, "10.0.0.2:4000", "/teste", http.Header{"X-Forwarded-For": {"203.0.113.9"}})
+		require.Equal(t, http.StatusForbidden, rec.Code)
+	})
+	t.Run("region carve-out lets that region through", func(t *testing.T) {
+		n := newGuardCloudStack(t, func(g *config.GuardConf) { g.BlockCloudProviders = []string{"AWS:!eu-west-1"} })
+		// eu-west-1 is carved out, us-east-1 is still blocked.
+		require.Equal(t, http.StatusOK, serveGuardFrom(n, "198.51.100.9:4000", "/teste", nil).Code)
+		require.Equal(t, http.StatusForbidden, serveGuardFrom(n, "203.0.113.9:4000", "/teste", nil).Code)
+	})
+	t.Run("whitelisted client is never cloud-blocked", func(t *testing.T) {
+		n := newGuardCloudStack(t, func(g *config.GuardConf) { g.Whitelist = []string{"203.0.113.9"} })
+		require.Equal(t, http.StatusOK, serveGuardFrom(n, "203.0.113.9:4000", "/teste", nil).Code)
+	})
+	t.Run("excluded paths skip the check", func(t *testing.T) {
+		n := newGuardCloudStack(t, func(g *config.GuardConf) { g.ExcludePaths = []string{"/health"} })
+		require.Equal(t, http.StatusOK, serveGuardFrom(n, "203.0.113.9:4000", "/health", nil).Code)
+	})
+	t.Run("passive mode only logs", func(t *testing.T) {
+		logs := captureSlog(t)
+		n := newGuardCloudStack(t, func(g *config.GuardConf) { g.Passive = true })
+		require.Equal(t, http.StatusOK, serveGuardFrom(n, "203.0.113.9:4000", "/teste", nil).Code)
+		require.Contains(t, logs.String(), "check=cloud_provider")
+		require.Contains(t, logs.String(), "passive=true")
+	})
 }

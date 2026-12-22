@@ -115,3 +115,38 @@ func envURL(t *testing.T, key string) string {
 	}
 	return strings.TrimRight(u, "/")
 }
+
+// GuardServerURL returns the base URL for the guard-enabled prestd service
+// backed by the in-memory cache store.
+func GuardServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_GUARD_TEST_URL")
+}
+
+// GuardRedisServerURLs returns the base URLs of the two guard-enabled prestd
+// services that share one Redis cache store.
+func GuardRedisServerURLs(t *testing.T) (string, string) {
+	t.Helper()
+	return envURL(t, "PREST_GUARD_REDIS_A_TEST_URL"), envURL(t, "PREST_GUARD_REDIS_B_TEST_URL")
+}
+
+// GuardPassiveServerURL returns the base URL for the guard-enabled prestd
+// service in passive mode, which logs what it would block and blocks nothing.
+func GuardPassiveServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_GUARD_PASSIVE_TEST_URL")
+}
+
+// GuardStoreDownServerURLs returns the base URLs of the enforcing and the
+// passive guard services whose cache store is unreachable, with no fallback.
+func GuardStoreDownServerURLs(t *testing.T) (string, string) {
+	t.Helper()
+	return envURL(t, "PREST_GUARD_STORE_DOWN_TEST_URL"), envURL(t, "PREST_GUARD_PASSIVE_STORE_DOWN_TEST_URL")
+}
+
+// GuardPolicyServerURL returns the base URL of the guard service tuned by the
+// operator: some CRS rules excluded and AWS clients refused.
+func GuardPolicyServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_GUARD_POLICY_TEST_URL")
+}
