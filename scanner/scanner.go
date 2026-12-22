@@ -61,6 +61,7 @@ func (p *PrestScanner) scanQuery(ref reflect.Value, i interface{}) (l int, err e
 		l = ref.Elem().Len()
 		return
 	}
+	decoder.UseNumber()
 	ret := make([]map[string]interface{}, 0)
 	if err = decoder.Decode(&ret); err != nil {
 		return
@@ -73,6 +74,9 @@ func (p *PrestScanner) scanQuery(ref reflect.Value, i interface{}) (l int, err e
 		err = errLength
 		return
 	}
+	for k, v := range ret[0] {
+		ret[0][k] = floatUnlessInt64(v)
+	}
 	var byt []byte
 	byt, err = json.Marshal(ret[0])
 	if err != nil {
@@ -80,6 +84,30 @@ func (p *PrestScanner) scanQuery(ref reflect.Value, i interface{}) (l int, err e
 	}
 	err = json.Unmarshal(byt, &i)
 	return
+}
+
+// floatUnlessInt64 keeps a json.Number only when it is an exact int64, so large
+// integers survive the round trip. Any other number goes back to a float64, as
+// before UseNumber, so values like 1.0 or 1e3 still scan into integer fields.
+func floatUnlessInt64(v interface{}) interface{} {
+	switch t := v.(type) {
+	case json.Number:
+		if _, err := t.Int64(); err == nil {
+			return t
+		}
+		if f, err := t.Float64(); err == nil {
+			return f
+		}
+	case map[string]interface{}:
+		for k, e := range t {
+			t[k] = floatUnlessInt64(e)
+		}
+	case []interface{}:
+		for idx, e := range t {
+			t[idx] = floatUnlessInt64(e)
+		}
+	}
+	return v
 }
 
 func (p *PrestScanner) scanNotQuery(ref reflect.Value, i interface{}) (l int, err error) {
