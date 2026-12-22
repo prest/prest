@@ -98,6 +98,23 @@ func TestPrestScanQueryPreservesLargeInteger(t *testing.T) {
 	}
 }
 
+func TestPrestScanQueryIntegralDecimal(t *testing.T) {
+	t.Parallel()
+
+	for _, in := range []string{`[{"id":1.0}]`, `[{"id":1e0}]`} {
+		s := &PrestScanner{Buff: bytes.NewBufferString(in), IsQuery: true}
+		var row struct {
+			ID int64 `json:"id"`
+		}
+		if _, err := s.Scan(&row); err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if row.ID != 1 {
+			t.Errorf("%s: scanned ID = %d, want 1", in, row.ID)
+		}
+	}
+}
+
 func TestPrestScanNotQuery(t *testing.T) {
 	t.Parallel()
 
