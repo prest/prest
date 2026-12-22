@@ -50,7 +50,7 @@ integration-go-cache:
 test-integration: test-integration-postgres
 
 test-integration-postgres: integration-go-cache
-	$(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose && \
+	$(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose redis && \
 	$(POSTGRES_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
 	$(POSTGRES_COMPOSE) down -v --remove-orphans --timeout 2; \
@@ -78,7 +78,7 @@ test-integration-log:
 test-integration-postgres-log: integration-go-cache
 	@echo "Writing full Postgres integration output to $(INTEGRATION_LOG)"
 	@{ \
-	  $(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose && \
+	  $(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose redis && \
 	  $(POSTGRES_COMPOSE) run --rm --no-deps tests; \
 	  echo $$? > .integration-status.$$$$; \
 	  $(POSTGRES_COMPOSE) down -v --remove-orphans --timeout 2; \

@@ -328,6 +328,17 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3006/_health || exit 1"]
       <<: *prestd-healthcheck
 
+  # Cache store backend. Its user is denied scripting (EVAL, EVALSHA,
+  # FUNCTION): the store must work with plain commands.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--user", "prest_guard", "on", ">guardpass", "~*", "&*", "+@all", "-@scripting"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
   tests:
     <<: *toolbox-service
     # The go volumes plus the stack's prestd binary, which the startup tests
@@ -356,6 +367,8 @@ services:
         condition: service_healthy
       prestd-expose:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       <<: *prest-env
       PREST_CONF: /workspace/testdata/prest.toml
@@ -372,6 +385,7 @@ services:
       PRESTD_BIN: /prestd-bin/prestd
       PREST_CACHE_SETTINGS_TEST_URL: http://prestd-cache-settings:3007
       PREST_EXPOSE_TEST_URL: http://prestd-expose:3008
+      PREST_CACHE_REDIS_TEST_URL: redis://prest_guard:guardpass@redis:6379/0
     command: ["bash", "-x", "./testdata/runtest.sh", "./integration/suites/...", "./integration/postgres/..."]
 
 volumes:

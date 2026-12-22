@@ -100,6 +100,13 @@ func ExposeServerURL(t *testing.T) string {
 	return envURL(t, "PREST_EXPOSE_TEST_URL")
 }
 
+// CacheRedisURL returns the URL of the Redis cache store backend, reached as
+// a user that is denied scripting.
+func CacheRedisURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_CACHE_REDIS_TEST_URL")
+}
+
 func envURL(t *testing.T, key string) string {
 	t.Helper()
 	u := strings.TrimSpace(os.Getenv(key))
