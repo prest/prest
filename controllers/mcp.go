@@ -37,29 +37,31 @@ const (
 
 // MCPHandler serves a read-only MCP-style HTTP endpoint.
 type MCPHandler struct {
-	catalog  adapters.CatalogQuerier
-	builder  adapters.RequestQueryBuilder
-	executor adapters.QueryExecutor
-	dialect  adapters.Dialect
-	registry adapters.Registry
-	db       adapters.DatabaseRegistry
-	perms    adapters.PermissionsChecker
-	pgDB     string
-	expose   config.ExposeConf
+	catalog      adapters.CatalogQuerier
+	builder      adapters.RequestQueryBuilder
+	executor     adapters.QueryExecutor
+	dialect      adapters.Dialect
+	registry     adapters.Registry
+	db           adapters.DatabaseRegistry
+	registryMode bool
+	perms        adapters.PermissionsChecker
+	pgDB         string
+	expose       config.ExposeConf
 }
 
 // NewMCPHandler creates an MCPHandler.
 func NewMCPHandler(deps Deps) *MCPHandler {
 	return &MCPHandler{
-		catalog:  deps.Catalog,
-		builder:  deps.Builder,
-		executor: deps.Executor,
-		dialect:  deps.Dialect,
-		registry: deps.AdapterRegistry,
-		db:       deps.DB,
-		perms:    deps.Perms,
-		pgDB:     deps.PGDatabase,
-		expose:   deps.Expose,
+		catalog:      deps.Catalog,
+		builder:      deps.Builder,
+		executor:     deps.Executor,
+		dialect:      deps.Dialect,
+		registry:     deps.AdapterRegistry,
+		db:           deps.DB,
+		registryMode: deps.RegistryMode,
+		perms:        deps.Perms,
+		pgDB:         deps.PGDatabase,
+		expose:       deps.Expose,
 	}
 }
 
@@ -68,6 +70,7 @@ type mcpBackend struct {
 	catalog  adapters.CatalogQuerier
 	executor adapters.QueryExecutor
 	dialect  adapters.Dialect
+	perms    adapters.PermissionsChecker
 }
 
 // backend returns the adapter registered for database so mixed-engine setups
@@ -81,9 +84,9 @@ func (h *MCPHandler) backend(database string) mcpBackend {
 		if !ok {
 			dialect = h.dialect
 		}
-		return mcpBackend{catalog: a, executor: a, dialect: dialect}
+		return mcpBackend{catalog: a, executor: a, dialect: dialect, perms: a}
 	}
-	return mcpBackend{catalog: h.catalog, executor: h.executor, dialect: h.dialect}
+	return mcpBackend{catalog: h.catalog, executor: h.executor, dialect: h.dialect, perms: h.perms}
 }
 
 // Handler returns an http.HandlerFunc for route registration.
@@ -463,7 +466,7 @@ func (h *MCPHandler) listSchemas(r *http.Request, args mcpListSchemasArgs) (any,
 		if schema == "" {
 			continue
 		}
-		if h.perms == nil || schemas[schema] {
+		if schemas[schema] {
 			filtered = append(filtered, row)
 		}
 	}
@@ -496,6 +499,9 @@ func (h *MCPHandler) listTables(r *http.Request, args mcpListTablesArgs) (any, e
 }
 
 func (h *MCPHandler) describeTable(r *http.Request, args mcpDescribeArgs) (any, error) {
+	if !h.expose.TableListingAllowed() {
+		return nil, errUnauthorizedListing
+	}
 	if args.Database == "" {
 		args.Database = h.defaultDatabase()
 	}
@@ -610,6 +616,9 @@ func (h *MCPHandler) selectTable(r *http.Request, args mcpSelectArgs) (any, erro
 		return nil, err
 	}
 
+	if !h.expose.TableListingAllowed() {
+		selectedColumns = nil
+	}
 	return mcpSelectResult{
 		Database: args.Database,
 		Schema:   args.Schema,
@@ -655,6 +664,7 @@ func (h *MCPHandler) tools(r *http.Request) ([]mcpTool, error) {
 
 	seen := make(map[string]struct{})
 	for _, database := range aliases {
+		rd := h.listingDatabases(database)
 		var (
 			rows           []map[string]any
 			columnsByTable map[string][]mcpColumn
@@ -674,11 +684,7 @@ func (h *MCPHandler) tools(r *http.Request) ([]mcpTool, error) {
 			continue
 		}
 		for _, row := range rows {
-			ref, ok := tableRefFromRow(database, row)
-			if !ok || !isQueryableTableType(ref.Type) {
-				continue
-			}
-			columns, err := h.filterColumnsByPermissions(r, ref.Database, ref.Schema, ref.Table, columnsByTable[tableColumnsKey(ref.Schema, ref.Table)])
+			ref, columns, err := h.readableRowColumns(r, rd, row, columnsByTable)
 			if err != nil || len(columns) == 0 {
 				continue
 			}
@@ -751,14 +757,6 @@ func (h *MCPHandler) describeColumns(r *http.Request, database, schema, table st
 }
 
 func (h *MCPHandler) tableRows(r *http.Request, database, schema string) ([]map[string]any, error) {
-	if h.perms == nil {
-		rows, err := h.rawTableRows(r, database, schema)
-		if err != nil {
-			return nil, err
-		}
-		return h.filterAccessibleTablesWithColumns(r, database, rows, nil)
-	}
-
 	var (
 		rows           []map[string]any
 		columnsByTable map[string][]mcpColumn
@@ -823,13 +821,9 @@ func (h *MCPHandler) filterAccessibleTables(r *http.Request, database string, ro
 		return []map[string]any{}, nil
 	}
 
-	var columnsByTable map[string][]mcpColumn
-	if h.perms != nil {
-		var err error
-		columnsByTable, err = h.columnsByTable(r, database)
-		if err != nil {
-			return nil, err
-		}
+	columnsByTable, err := h.columnsByTable(r, database)
+	if err != nil {
+		return nil, err
 	}
 	return h.filterAccessibleTablesWithColumns(r, database, rows, columnsByTable)
 }
@@ -839,24 +833,59 @@ func (h *MCPHandler) filterAccessibleTablesWithColumns(r *http.Request, database
 		return []map[string]any{}, nil
 	}
 
+	rd := h.listingDatabases(database)
 	filtered := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		ref, ok := tableRefFromRow(database, row)
-		if !ok || !isQueryableTableType(ref.Type) {
-			continue
+		_, columns, err := h.readableRowColumns(r, rd, row, columnsByTable)
+		if err != nil {
+			return nil, err
 		}
-		if h.perms != nil {
-			columns, err := h.filterColumnsByPermissions(r, ref.Database, ref.Schema, ref.Table, columnsByTable[tableColumnsKey(ref.Schema, ref.Table)])
-			if err != nil {
-				return nil, err
-			}
-			if len(columns) == 0 {
-				continue
-			}
+		if len(columns) == 0 {
+			continue
 		}
 		filtered = append(filtered, row)
 	}
 	return filtered, nil
+}
+
+func (h *MCPHandler) listingDatabases(alias string) rowDatabases {
+	return rowDatabases{
+		served:    alias,
+		physical:  func() string { return h.aliasPhysicalName(alias) },
+		isServed:  servedBy(h.db),
+		scoperFor: h.registryAdapter,
+	}
+}
+
+func (h *MCPHandler) registryAdapter(database string) any {
+	if a, err := GetAdapterFromRegistry(h.registry, database); err == nil {
+		return a
+	}
+	if h.db == nil {
+		return nil
+	}
+	return h.db
+}
+
+func (h *MCPHandler) aliasPhysicalName(alias string) string {
+	if a, err := GetAdapterFromRegistry(h.registry, alias); err == nil {
+		return a.PhysicalName(alias)
+	}
+	return physicalName(h.db, alias)
+}
+
+func (h *MCPHandler) readableRowColumns(r *http.Request, rd rowDatabases, row map[string]any, columnsByTable map[string][]mcpColumn) (mcpTableRef, []mcpColumn, error) {
+	ref, ok := tableRefFromRow(rd.served, row)
+	if !ok || !isQueryableTableType(ref.Type) {
+		return ref, nil, nil
+	}
+	database, ok := rd.resolve(row)
+	if !ok {
+		return ref, nil, nil
+	}
+	ref.Database = database
+	columns, err := h.filterColumnsByPermissions(r, database, ref.Schema, ref.Table, columnsByTable[tableColumnsKey(ref.Schema, ref.Table)])
+	return ref, columns, err
 }
 
 func (h *MCPHandler) accessibleSchemas(r *http.Request, database string) (map[string]bool, error) {
@@ -875,31 +904,43 @@ func (h *MCPHandler) accessibleSchemas(r *http.Request, database string) (map[st
 }
 
 func (h *MCPHandler) selectableColumns(r *http.Request, database, schema, table string) ([]mcpColumn, error) {
+	fields, err := h.readFields(r, database, schema, table)
+	if err != nil || len(fields) == 0 {
+		return nil, err
+	}
 	columns, err := h.describeColumns(r, database, schema, table)
 	if err != nil {
 		return nil, err
 	}
-	return h.filterColumnsByPermissions(r, database, schema, table, columns)
+	return permittedColumns(columns, fields), nil
 }
 
 func (h *MCPHandler) filterColumnsByPermissions(r *http.Request, database, schema, table string, columns []mcpColumn) ([]mcpColumn, error) {
-	if h.perms == nil {
-		return columns, nil
+	fields, err := h.readFields(r, database, schema, table)
+	if err != nil || len(fields) == 0 {
+		return nil, err
 	}
+	return permittedColumns(columns, fields), nil
+}
 
-	userName := currentUserName(r)
-	if !h.perms.TablePermissions(database, schema, table, "read", userName) {
+func (h *MCPHandler) readFields(r *http.Request, database, schema, table string) ([]string, error) {
+	checker := h.backend(database).perms
+	if !tableReadable(checker, r, database, schema, table) {
 		return nil, nil
 	}
-	fields, err := h.perms.FieldsPermissions(permissionRequest(r), database, schema, table, "read", userName)
+	fields, err := checker.FieldsPermissions(permissionRequest(r), database, schema, table, "read", currentUserName(r))
 	if err != nil {
 		return nil, err
 	}
 	if len(fields) == 0 {
 		return nil, nil
 	}
+	return fields, nil
+}
+
+func permittedColumns(columns []mcpColumn, fields []string) []mcpColumn {
 	if containsString(fields, "*") {
-		return columns, nil
+		return columns
 	}
 	allowed := make(map[string]bool, len(fields))
 	for _, field := range fields {
@@ -911,7 +952,7 @@ func (h *MCPHandler) filterColumnsByPermissions(r *http.Request, database, schem
 			filtered = append(filtered, col)
 		}
 	}
-	return filtered, nil
+	return filtered
 }
 
 func (h *MCPHandler) validateToolTarget(database, schema, table string) error {
@@ -939,13 +980,7 @@ func (h *MCPHandler) databaseAliases() []string {
 }
 
 func (h *MCPHandler) defaultDatabase() string {
-	if h.pgDB != "" {
-		return h.pgDB
-	}
-	if h.db != nil {
-		return h.db.GetDatabase()
-	}
-	return ""
+	return servedDatabase(h.registryMode, h.pgDB, h.db)
 }
 
 func (h *MCPHandler) writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -1005,7 +1040,7 @@ func columnsFromRows(rows []map[string]any) []mcpColumn {
 			MaxLength:    firstString(row, "max_length"),
 			Generated:    yesNoBool(firstString(row, "is_generated")),
 			Updatable:    yesNoBool(firstString(row, "is_updatable")),
-			DefaultValue: firstString(row, "default_value"),
+			DefaultValue: columnDefaultValue(row["default_value"]),
 			Position:     intValue(row["position"]),
 		})
 	}
@@ -1292,9 +1327,8 @@ func describeToolDescription(ref mcpTableRef, columns []mcpColumn) string {
 }
 
 func tableRefFromRow(database string, row map[string]any) (mcpTableRef, bool) {
-	schema := firstString(row, "schema", "schemaname", "schema_name")
-	table := firstString(row, "name", "tablename", "table_name")
-	if schema == "" || table == "" {
+	schema, table, ok := tableIdentity(row)
+	if !ok {
 		return mcpTableRef{}, false
 	}
 	rowDB := firstString(row, "database", "catalog_name")

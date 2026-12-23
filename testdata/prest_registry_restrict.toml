@@ -1,0 +1,70 @@
+[http]
+port = 3016
+
+[pg]
+host = "postgres"
+port = 5432
+user = "postgres"
+pass = "postgres"
+database = "prest-test"
+
+[[databases]]
+alias = "main"
+host = "postgres"
+port = 5432
+database = "prest-test"
+user = "postgres"
+pass = "postgres"
+ssl.mode = "disable"
+
+[access]
+restrict = true
+
+[[access.tables]]
+name = "test"
+permissions = ["read"]
+
+[[access.tables]]
+database = "main"
+schema = "public"
+name = "test"
+permissions = ["write"]
+
+[[access.tables]]
+name = "test2"
+permissions = ["read"]
+
+[[access.tables]]
+schema = "join_api"
+name = "join_orders"
+permissions = ["read"]
+
+[[access.tables]]
+schema = "join_api"
+name = "join_customers"
+permissions = ["read"]
+
+[[access.tables]]
+database = "main"
+schema = "join_api"
+name = "join_orders"
+permissions = ["write"]
+
+[[access.tables]]
+database = "main"
+schema = "join_api"
+name = "join_customers"
+permissions = ["write"]
+
+[[access.tables]]
+database = "main"
+schema = "public"
+name = "test3"
+permissions = ["read"]
+fields = ["id", "name"]
+
+[[access.tables]]
+database = "main"
+schema = "join-api"
+name = "join_customers"
+permissions = ["read"]

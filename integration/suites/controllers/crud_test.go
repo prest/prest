@@ -52,12 +52,27 @@ func TestGetTables(t *testing.T) {
 		{"Get tables with distinct clause", "/tables?_distinct=true", "GET", http.StatusOK},
 		{"Get tables with custom where invalid clause", "/tables?0c.relname=$eq.test", "GET", http.StatusBadRequest},
 		{"Get tables with ORDER BY and invalid column", "/tables?_order=0c.relname", "GET", http.StatusBadRequest},
-		{"Get tables with noexistent column", "/tables?c.rolooo=$eq.test", "GET", http.StatusBadRequest},
+		{"Get tables with noexistent column: refused before SQL as 400 unsupported listing filter: c.rolooo", "/tables?c.rolooo=$eq.test", "GET", http.StatusBadRequest},
 	}
 
 	for _, tc := range testCases {
 		t.Log(tc.description)
 		testutils.DoRequest(t, base+tc.url, nil, tc.method, tc.status, "GetTables")
+	}
+
+	// Test the refused unknown listing column
+	// Expected to fail with 400 and the fixed body naming the key,
+	// with no driver text.
+	refused := helpers.GetListing(t, base+"/tables?"+url.Values{"c.rolooo": {"$eq.test"}}.Encode(), "")
+	if refused.Status != http.StatusBadRequest {
+		t.Fatalf("c.rolooo: status %d, body %s", refused.Status, refused.Body)
+	}
+	var refusedBody map[string]string
+	if err := json.Unmarshal(refused.Body, &refusedBody); err != nil {
+		t.Fatalf("c.rolooo: body %s: %v", refused.Body, err)
+	}
+	if refusedBody["error"] != "unsupported listing filter: c.rolooo" {
+		t.Fatalf("c.rolooo: body %s", refused.Body)
 	}
 }
 
@@ -79,7 +94,7 @@ func TestGetTablesByDatabaseAndSchema(t *testing.T) {
 		{"Get tables by database and schema with custom where invalid clause", "/%s/public?0t.tablename=$eq.test", "GET", http.StatusBadRequest},
 		{"Get tables by databases and schema with custom where and pagination invalid", "/%s/public?t.tablename=$eq.test&_page=A&_page_size=20", "GET", http.StatusBadRequest},
 		{"Get tables by databases and schema with ORDER BY and column invalid", "/%s/public?_order=0t.tablename", "GET", http.StatusBadRequest},
-		{"Get tables by databases with noexistent column", "/%s/public?t.taababa=$eq.test", "GET", http.StatusBadRequest},
+		{"Get tables by databases with noexistent column: refused before SQL as 400 unsupported listing filter: t.taababa", "/%s/public?t.taababa=$eq.test", "GET", http.StatusBadRequest},
 		{"Get tables by databases with not configured database", "/random/public?t.taababa=$eq.test", "GET", http.StatusBadRequest},
 	}
 

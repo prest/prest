@@ -12,6 +12,8 @@ func TestServiceURLHelpers(t *testing.T) {
 	}{
 		{"cache request settings", "PREST_CACHE_SETTINGS_TEST_URL", CacheRequestSettingsServerURL},
 		{"expose", "PREST_EXPOSE_TEST_URL", ExposeServerURL},
+		{"registry restrict", "PREST_REGISTRY_RESTRICT_TEST_URL", RegistryRestrictServerURL},
+		{"mysql listing acl", "PREST_MYSQL_LISTING_ACL_TEST_URL", MySQLListingACLServerURL},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

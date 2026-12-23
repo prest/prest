@@ -1,0 +1,16 @@
+[access]
+restrict = true
+
+[[access.tables]]
+database = "shop"
+schema = "shop"
+name = "items"
+permissions = ["read"]
+fields = ["*"]
+
+[[access.tables]]
+database = "shop"
+schema = "other"
+name = "tags"
+permissions = ["read"]
+fields = ["id", "name"]

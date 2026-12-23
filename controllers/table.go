@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
@@ -104,6 +105,62 @@ func (h *TableHandler) Show(w http.ResponseWriter, r *http.Request) {
 }
 
 func permittedColumnRows(raw []byte, fields []string) ([]byte, error) {
+	body, err := fieldFilteredRows(raw, fields)
+	if err != nil {
+		return nil, err
+	}
+	return redactColumnDefaults(body)
+}
+
+func redactColumnDefaults(body []byte) ([]byte, error) {
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, fmt.Errorf("decode table columns: %w", err)
+	}
+	changed := false
+	for i, row := range rows {
+		redacted, ok, err := redactRowDefault(row)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			rows[i] = redacted
+			changed = true
+		}
+	}
+	if !changed {
+		return body, nil
+	}
+	return json.Marshal(rows)
+}
+
+func redactRowDefault(row json.RawMessage) (json.RawMessage, bool, error) {
+	var column map[string]json.RawMessage
+	if err := json.Unmarshal(row, &column); err != nil {
+		return nil, false, fmt.Errorf("decode table column: %w", err)
+	}
+	value, ok := column["default_value"]
+	if !ok || !defaultValueRedacted(value) {
+		return row, false, nil
+	}
+	column["default_value"] = json.RawMessage(strconv.Quote(redactedDefault))
+	encoded, err := json.Marshal(column)
+	return encoded, true, err
+}
+
+func defaultValueRedacted(raw json.RawMessage) bool {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return true
+	}
+	if value == nil {
+		return false
+	}
+	text, ok := value.(string)
+	return !ok || columnDefault(text) != text
+}
+
+func fieldFilteredRows(raw []byte, fields []string) ([]byte, error) {
 	if slices.Contains(fields, "*") {
 		return raw, nil
 	}

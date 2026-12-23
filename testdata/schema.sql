@@ -145,3 +145,11 @@ INSERT INTO request_settings_tenant_rows(tenant_id, note) VALUES ('t1', 't1 row'
 CREATE VIEW request_settings_tenant_view AS
     SELECT id, tenant_id, note FROM request_settings_tenant_rows
     WHERE tenant_id = current_setting('request.jwt.claims', true)::json->>'tenant_id';
+
+-- Writable views over relations a caller never names: a refused write must not
+-- echo the inner view or base table back in its error text.
+CREATE TABLE refusal_base(id serial PRIMARY KEY, name text);
+CREATE VIEW refusal_hidden_filter AS SELECT * FROM refusal_base WHERE name <> 'blocked' WITH CHECK OPTION;
+CREATE VIEW refusal_rw AS SELECT * FROM refusal_hidden_filter WITH CASCADED CHECK OPTION;
+CREATE VIEW refusal_hidden_distinct AS SELECT DISTINCT id, name FROM refusal_base;
+CREATE VIEW refusal_rw_nested AS SELECT * FROM refusal_hidden_distinct;

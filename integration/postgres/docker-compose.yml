@@ -271,6 +271,28 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3008/_health || exit 1"]
       <<: *prestd-healthcheck
 
+  # Registry mode with access.restrict=true and rules scoped to the alias
+  # "main" (testdata/prest_registry_restrict.toml): catalog listings must
+  # decide with the served alias, as the CRUD path does.
+  prestd-registry-restrict:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest_registry_restrict.toml
+      PREST_DEBUG: "true"
+      PREST_JWT_DEFAULT: "false"
+      PREST_AUTH_ENABLED: "false"
+      PREST_CACHE_ENABLED: "false"
+      PREST_HTTP_PORT: "3016"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3016/_health || exit 1"]
+      <<: *prestd-healthcheck
+
   prestd-queries:
     <<: *prestd-service
     depends_on:
@@ -505,6 +527,8 @@ services:
         condition: service_healthy
       prestd-expose:
         condition: service_healthy
+      prestd-registry-restrict:
+        condition: service_healthy
       redis:
         condition: service_healthy
       prestd-guard:
@@ -537,6 +561,7 @@ services:
       PRESTD_BIN: /prestd-bin/prestd
       PREST_CACHE_SETTINGS_TEST_URL: http://prestd-cache-settings:3007
       PREST_EXPOSE_TEST_URL: http://prestd-expose:3008
+      PREST_REGISTRY_RESTRICT_TEST_URL: http://prestd-registry-restrict:3016
       PREST_CACHE_REDIS_TEST_URL: redis://prest_guard:guardpass@redis:6379/0
       PREST_GUARD_TEST_URL: http://prestd-guard:3009
       PREST_GUARD_REDIS_A_TEST_URL: http://prestd-guard-redis-a:3010

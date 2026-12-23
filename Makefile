@@ -50,7 +50,7 @@ integration-go-cache:
 test-integration: test-integration-postgres
 
 test-integration-postgres: integration-go-cache
-	$(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose redis prestd-guard prestd-guard-redis-a prestd-guard-redis-b prestd-guard-passive prestd-guard-store-down prestd-guard-passive-store-down prestd-guard-policy && \
+	$(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose prestd-registry-restrict redis prestd-guard prestd-guard-redis-a prestd-guard-redis-b prestd-guard-passive prestd-guard-store-down prestd-guard-passive-store-down prestd-guard-policy && \
 	$(POSTGRES_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
 	$(POSTGRES_COMPOSE) down -v --remove-orphans --timeout 2; \
@@ -78,7 +78,7 @@ test-integration-log:
 test-integration-postgres-log: integration-go-cache
 	@echo "Writing full Postgres integration output to $(INTEGRATION_LOG)"
 	@{ \
-	  $(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose redis prestd-guard prestd-guard-redis-a prestd-guard-redis-b prestd-guard-passive prestd-guard-store-down prestd-guard-passive-store-down prestd-guard-policy && \
+	  $(POSTGRES_COMPOSE) up -d --wait postgres postgres-b prestd-build db-init prestd prestd-multicluster prestd-auth prestd-queries prestd-cache prestd-samehost prestd-timezone prestd-cache-settings prestd-expose prestd-registry-restrict redis prestd-guard prestd-guard-redis-a prestd-guard-redis-b prestd-guard-passive prestd-guard-store-down prestd-guard-passive-store-down prestd-guard-policy && \
 	  $(POSTGRES_COMPOSE) run --rm --no-deps tests; \
 	  echo $$? > .integration-status.$$$$; \
 	  $(POSTGRES_COMPOSE) down -v --remove-orphans --timeout 2; \
@@ -113,7 +113,7 @@ MYSQL_IMAGE ?= mysql:8.4
 export MYSQL_IMAGE
 
 test-integration-mysql: integration-go-cache
-	$(MYSQL_COMPOSE) up -d --wait mysql prestd-build db-init prestd prestd-auth prestd-queries prestd-registry && \
+	$(MYSQL_COMPOSE) up -d --wait mysql prestd-build db-init prestd prestd-auth prestd-queries prestd-registry prestd-listing-acl && \
 	$(MYSQL_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
 	$(MYSQL_COMPOSE) down -v --remove-orphans --timeout 2; \

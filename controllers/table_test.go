@@ -196,20 +196,26 @@ func TestTableHandler_Show_FiltersColumnsByFieldACL(t *testing.T) {
 		want        string
 	}{
 		{
-			"an allowlist returns only its columns, unchanged",
+			"an allowlist returns only its columns, with the sequence default redacted",
 			[]string{"id"}, rows,
-			`[{"position": 1, "column_name": "id", "default_value": "nextval('s'::regclass)"}]`,
+			`[{"position": 1, "column_name": "id", "default_value": "redacted"}]`,
 		},
 		{
 			"several allowed columns keep the catalog order",
 			[]string{"name", "id"}, rows,
-			`[{"position": 1, "column_name": "id", "default_value": "nextval('s'::regclass)"},` +
+			`[{"position": 1, "column_name": "id", "default_value": "redacted"},` +
 				`{"position": 2, "column_name": "name", "default_value": null}]`,
 		},
 		{"an allowlist matching no column returns an empty list", []string{"gone"}, rows, `[]`},
 		{"a row without a column name is dropped", []string{"id"}, `[{"data_type": "text"}]`, `[]`},
 		{"an empty catalog answer stays an empty list", []string{"id"}, `[]`, `[]`},
-		{"the wildcard returns the body untouched", []string{"*"}, rows, rows},
+		{
+			"the wildcard returns every column, with the sequence default redacted",
+			[]string{"*"}, rows,
+			`[{"position": 1, "column_name": "id", "default_value": "redacted"}, ` +
+				`{"position": 2, "column_name": "name", "default_value": null}, ` +
+				`{"position": 3, "column_name": "api_key", "default_value": "'sk_live'::text"}]`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.description, func(t *testing.T) {
@@ -228,12 +234,93 @@ func TestTableHandler_Show_FiltersColumnsByFieldACL(t *testing.T) {
 				Show(rec, showRequest(""))
 
 			require.Equal(t, http.StatusOK, rec.Code)
-			if tc.fields[0] == "*" {
-				require.Equal(t, tc.want, rec.Body.String())
-				return
-			}
 			require.JSONEq(t, tc.want, rec.Body.String())
 		})
+	}
+}
+
+// S55: /show must not emit a column default that names a relation (the
+// sequence behind serial), with the wildcard or with an allowlist. A string
+// default the classifier accepts and a null default are kept; a non-string
+// default is redacted. When nothing is redacted the wildcard body is the
+// adapter's bytes, unchanged.
+func TestShowRedactsDefaultNamingUnreadableRelation(t *testing.T) {
+	t.Parallel()
+
+	const rows = `[{"position": 1, "column_name": "id", "default_value": "nextval('test_id_seq'::regclass)"}, ` +
+		`{"position": 2, "column_name": "name", "default_value": "'dflt'::text"}, ` +
+		`{"position": 3, "column_name": "note", "default_value": null}, ` +
+		`{"position": 4, "column_name": "qty", "default_value": 0}]`
+	const redactedRows = `[{"position": 1, "column_name": "id", "default_value": "redacted"}, ` +
+		`{"position": 2, "column_name": "name", "default_value": "'dflt'::text"}, ` +
+		`{"position": 3, "column_name": "note", "default_value": null}, ` +
+		`{"position": 4, "column_name": "qty", "default_value": "redacted"}]`
+	const accepted = `[ {"position": 2,  "column_name": "name", "default_value": "'dflt'::text"},` +
+		`{"position": 3, "column_name": "note", "default_value": null} ]`
+
+	cases := []struct {
+		description string
+		fields      []string
+		rows        string
+		want        string
+		sameBytes   bool
+	}{
+		{"wildcard: sequence and numeric defaults redacted", []string{"*"}, rows, redactedRows, false},
+		{"allowlist: sequence and numeric defaults redacted", []string{"qty", "note", "name", "id"}, rows, redactedRows, false},
+		{
+			"allowlist of the sequence column only: redacted",
+			[]string{"id"}, rows,
+			`[{"position": 1, "column_name": "id", "default_value": "redacted"}]`, false,
+		},
+		{"wildcard with accepted defaults only: the adapter bytes, unchanged", []string{"*"}, accepted, accepted, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			scanner := mockgen.NewMockScanner(ctrl)
+			scanner.EXPECT().Err().Return(nil)
+			scanner.EXPECT().Bytes().Return([]byte(tc.rows))
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(scanner)
+
+			rec := httptest.NewRecorder()
+			NewTableHandler(executor, showPerms(ctrl, tc.fields, nil), mockDatabaseRegistry(ctrl)).
+				Show(rec, showRequest(""))
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotContains(t, rec.Body.String(), "test_id_seq")
+			require.NotContains(t, rec.Body.String(), "nextval")
+			require.JSONEq(t, tc.want, rec.Body.String())
+			if tc.sameBytes {
+				require.Equal(t, tc.rows, rec.Body.String())
+			}
+		})
+	}
+}
+
+// A wildcard catalog answer that cannot be decoded keeps the 500 and is not
+// disclosed, as the allowlist path already did.
+func TestTableHandler_Show_WildcardUndecodableRowsAreNotDisclosed(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{`{"column_name":"api_key"}`, `[1]`} {
+		ctrl := gomock.NewController(t)
+		scanner := mockgen.NewMockScanner(ctrl)
+		scanner.EXPECT().Err().Return(nil)
+		scanner.EXPECT().Bytes().Return([]byte(body))
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(scanner)
+
+		rec := httptest.NewRecorder()
+		NewTableHandler(executor, showPerms(ctrl, []string{"*"}, nil), mockDatabaseRegistry(ctrl)).
+			Show(rec, showRequest(""))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code, body)
+		require.NotContains(t, rec.Body.String(), "api_key", body)
+		ctrl.Finish()
 	}
 }
 

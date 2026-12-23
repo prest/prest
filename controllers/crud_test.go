@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/prest/prest/v2/dberr"
@@ -1455,6 +1456,99 @@ func TestCRUDHandler_Insert_ExecutorError(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "InsertInTables")
+}
+
+// S34: every CRUD write that fails on an integrity constraint answers 400 with
+// the category message and none of the driver text.
+func TestCRUDWritesAnswerGenericIntegrityError(t *testing.T) {
+	t.Parallel()
+
+	params := map[string]string{"database": "prest-test", "schema": "public", "table": "test"}
+	writes := []struct {
+		name   string
+		prefix string
+		run    func(ctrl *gomock.Controller, sc *mockgen.MockScanner) *httptest.ResponseRecorder
+	}{
+		{"insert", "could not perform InsertInTables: ", func(ctrl *gomock.Controller, sc *mockgen.MockScanner) *httptest.ResponseRecorder {
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			builder.EXPECT().ParseInsertRequest(gomock.Any()).Return(`"name"`, "$1", []interface{}{"x"}, nil)
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			sqlBuilder.EXPECT().InsertSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`INSERT`)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().InsertCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(sc)
+			h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+			rec := httptest.NewRecorder()
+			h.Insert(rec, crudRequest(http.MethodPost, "/prest-test/public/test", params))
+			return rec
+		}},
+		{"update", "", func(ctrl *gomock.Controller, sc *mockgen.MockScanner) *httptest.ResponseRecorder {
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			builder.EXPECT().SetByRequest(gomock.Any(), 1).Return(`name=$1`, []interface{}{"new"}, nil)
+			builder.EXPECT().WhereByRequest(gomock.Any(), 2).Return("id=$2", []interface{}{1}, nil)
+			builder.EXPECT().ReturningByRequest(gomock.Any()).Return("", nil)
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			sqlBuilder.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`UPDATE test SET name=$1`)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(sc)
+			h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+			rec := httptest.NewRecorder()
+			h.Update(rec, crudRequest(http.MethodPatch, "/prest-test/public/test", params))
+			return rec
+		}},
+		{"delete", "could not perform DeleteFromTable: ", func(ctrl *gomock.Controller, sc *mockgen.MockScanner) *httptest.ResponseRecorder {
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("id=$1", []interface{}{1}, nil)
+			builder.EXPECT().ReturningByRequest(gomock.Any()).Return("", nil)
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			sqlBuilder.EXPECT().DeleteSQL(gomock.Any(), gomock.Any(), gomock.Any()).Return(`DELETE FROM test`)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().DeleteCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(sc)
+			h := NewCRUDHandler(Deps{Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+			rec := httptest.NewRecorder()
+			h.Delete(rec, crudRequest(http.MethodDelete, "/prest-test/public/test", params))
+			return rec
+		}},
+		{"batch insert", "could not perform BatchInsertInTables: ", func(ctrl *gomock.Controller, sc *mockgen.MockScanner) *httptest.ResponseRecorder {
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			builder.EXPECT().ParseBatchInsertRequest(gomock.Any()).Return(`"name"`, "$1", []interface{}{"a"}, nil)
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			sqlBuilder.EXPECT().InsertSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`INSERT`)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().BatchInsertValuesCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(sc)
+			h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+			rec := httptest.NewRecorder()
+			h.BatchInsert(rec, crudRequest(http.MethodPost, "/prest-test/public/test", params))
+			return rec
+		}},
+	}
+	codes := []struct {
+		code string
+		msg  string
+	}{
+		{"23503", "the write violates a foreign key constraint"},
+		{"23505", "the write violates a unique constraint"},
+	}
+
+	for _, w := range writes {
+		for _, c := range codes {
+			ctrl := gomock.NewController(t)
+			sc := mockgen.NewMockScanner(ctrl)
+			sc.EXPECT().Err().Return(sqlStateError{c.code}).AnyTimes()
+
+			rec := w.run(ctrl, sc)
+			ctrl.Finish()
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, "%s %s", w.name, c.code)
+			var body struct {
+				Error string `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s %s", w.name, c.code)
+			require.Equal(t, w.prefix+c.msg, body.Error, "%s %s", w.name, c.code)
+			for _, leak := range integrityLeaks {
+				require.NotContains(t, rec.Body.String(), leak, "%s %s", w.name, c.code)
+			}
+		}
+	}
 }
 
 func TestCRUDHandler_BatchInsert_InvalidPath(t *testing.T) {

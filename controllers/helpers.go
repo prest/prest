@@ -44,16 +44,20 @@ func validateSchema(r *http.Request, database, schema string) error {
 // checkSchemaScope prefers the database-aware scoper and falls back to the
 // one-argument SchemaScoper.
 func checkSchemaScope(a adapters.DatabaseRegistry, database, schema string) error {
-	if scoper, ok := a.(adapters.DatabaseSchemaScoper); ok {
-		if !scoper.AllowsDatabaseSchema(database, schema) {
-			return errSchemaNotInDatabase
-		}
-		return nil
-	}
-	if scoper, ok := a.(adapters.SchemaScoper); ok && !scoper.AllowsSchema(schema) {
+	if !schemaScopeAllows(a, database, schema) {
 		return errSchemaNotInDatabase
 	}
 	return nil
+}
+
+func schemaScopeAllows(scoper any, database, schema string) bool {
+	if s, ok := scoper.(adapters.DatabaseSchemaScoper); ok {
+		return s.AllowsDatabaseSchema(database, schema)
+	}
+	if s, ok := scoper.(adapters.SchemaScoper); ok {
+		return s.AllowsSchema(schema)
+	}
+	return true
 }
 
 // registryAliases lists the databases this server serves: registry aliases (or

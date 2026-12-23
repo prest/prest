@@ -34,7 +34,7 @@ func TestNewDepsFromConfig(t *testing.T) {
 		AuthEncrypt:  "MD5",
 		AuthTokenTTL: 30 * time.Minute,
 		Cache:        cache.Config{Enabled: true},
-		AccessConf:   config.AccessConf{AllowUnscopedWrites: true},
+		AccessConf:   config.AccessConf{AllowUnscopedWrites: true, Restrict: true},
 	}
 
 	deps := NewDepsFromConfig(p)
@@ -48,6 +48,8 @@ func TestNewDepsFromConfig(t *testing.T) {
 	require.Equal(t, "test-jwt-hmac-secret-key-32bytes", deps.Auth.JWTKey)
 	require.Equal(t, 30*time.Minute, deps.Auth.TokenTTL)
 	require.True(t, deps.AllowUnscopedWrites)
+	require.True(t, deps.AccessRestrict)
+	require.True(t, NewCatalogHandler(deps).restrict)
 }
 
 func TestNewDepsFromConfig_CacheDisabled(t *testing.T) {

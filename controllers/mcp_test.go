@@ -5,16 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/prest/prest/v2/registry"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/helpers"
+	prestscanner "github.com/prest/prest/v2/scanner"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -512,7 +519,7 @@ func TestMCPHandler_RPC_DescribeTable(t *testing.T) {
 	showScanner.EXPECT().Err().Return(nil)
 	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
 
-	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
+	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: allowUsersID(ctrl), DB: db, PGDatabase: "prest-test"})
 	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.describe_table","arguments":{"database":"prest-test","schema":"public","table":"users"}}}`)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", body))
@@ -537,10 +544,7 @@ func TestMCPHandler_DescribeTable_NoPermission(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	db := mockDatabaseRegistry(ctrl)
 
-	showScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
-	showScanner.EXPECT().Err().Return(nil)
-	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	// A denied table is refused before any column lookup.
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(false)
 
 	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
@@ -672,10 +676,7 @@ func TestMCPHandler_SelectTable_NoPermission(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	db := mockDatabaseRegistry(ctrl)
 
-	showScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
-	showScanner.EXPECT().Err().Return(nil)
-	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	// A denied table is refused before any column lookup.
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(false)
 
 	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
@@ -768,6 +769,8 @@ func TestMCPHandler_SelectTable_UsesRegistryAdapterDialect(t *testing.T) {
 	shop.EXPECT().ShowTableCtx(gomock.Any(), "shop", "items").Return(showScanner)
 	showScanner.EXPECT().Err().Return(nil)
 	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","position":1},{"column_name":"name","position":2}]`))
+	shop.EXPECT().TablePermissions("prest-test", "shop", "items", "read", "").Return(true)
+	shop.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "shop", "items", "read", "").Return([]string{"*"}, nil)
 
 	scanner := mockgen.NewMockScanner(ctrl)
 	shop.EXPECT().QueryCtx(gomock.Any(),
@@ -797,11 +800,20 @@ func TestMCPHandler_SelectTable_NoDialect(t *testing.T) {
 	showScanner.EXPECT().Err().Return(nil)
 	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","position":1}]`))
 
-	h := NewMCPHandler(Deps{Executor: executor, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
+	h := NewMCPHandler(Deps{Executor: executor, Perms: allowUsersID(ctrl), DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
 	_, err := h.selectTable(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpSelectArgs{
 		Database: "prest-test", Schema: "public", Table: "users",
 	})
 	require.ErrorIs(t, err, errMCPDialectMissing)
+}
+
+// allowUsersID grants read on prest-test.public.users, column id, to the
+// anonymous caller.
+func allowUsersID(ctrl *gomock.Controller) *mockgen.MockPermissionsChecker {
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true).AnyTimes()
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"id"}, nil).AnyTimes()
+	return perms
 }
 
 func TestMCPHandler_FilterAccessibleTables_SkipsNonQueryable(t *testing.T) {
@@ -810,7 +822,13 @@ func TestMCPHandler_FilterAccessibleTables_SkipsNonQueryable(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	h := NewMCPHandler(Deps{PGDatabase: "prest-test"})
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	expectShowColumns(t, ctrl, executor, `[{"table_schema":"public","table_name":"users","column_name":"id","position":1}]`)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"*"}, nil)
+
+	h := NewMCPHandler(Deps{Executor: executor, Perms: perms, PGDatabase: "prest-test"})
 	rows := []map[string]any{
 		{"schema": "public", "name": "seq", "type": "sequence"},
 		{"schema": "public", "name": "users", "type": "table"},
@@ -832,6 +850,64 @@ func TestMCPHandler_DefaultDatabaseFromRegistry(t *testing.T) {
 
 	h := NewMCPHandler(Deps{DB: db})
 	require.Equal(t, "registry-db", h.defaultDatabase())
+}
+
+// S41 / AC-11: in registry mode an MCP call without database is served by the
+// default adapter, so it queries and decides with that adapter's alias, the
+// same key CRUD and AccessControl use, never pg.database.
+func TestMCPDefaultDatabaseUsesServedAlias(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().GetDatabase().Return("main").AnyTimes()
+	db.EXPECT().IsRegistered("main").Return(true).AnyTimes()
+	db.EXPECT().PhysicalName(gomock.Any()).DoAndReturn(func(a string) string { return a }).AnyTimes()
+
+	catalog := mockgen.NewMockCatalogQuerier(ctrl)
+	catalog.EXPECT().TableClause().Return("SELECT table")
+	catalog.EXPECT().TableWhere("").Return("")
+	catalog.EXPECT().TableOrderBy("").Return("")
+
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	tables := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(tables)
+	tables.EXPECT().Err().Return(nil)
+	tables.EXPECT().Bytes().Return([]byte(`[{"schema":"public","name":"users","type":"table"},{"schema":"public","name":"test","type":"table"}]`))
+	columns := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().ShowColumnsCtx(gomock.Any()).Return(columns)
+	columns.EXPECT().Err().Return(nil)
+	columns.EXPECT().Bytes().Return([]byte(`[
+		{"table_schema":"public","table_name":"users","column_name":"id","data_type":"integer","position":1},
+		{"table_schema":"public","table_name":"test","column_name":"id","data_type":"integer","position":1}
+	]`))
+
+	// Strict checker: only decisions keyed on "main" are expected. A decision
+	// keyed on pg.database ("prest") is an unexpected call and fails the test.
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("main", "public", "users", "read", "").Return(true)
+	perms.EXPECT().TablePermissions("main", "public", "test", "read", "").Return(false)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "main", "public", "users", "read", "").Return([]string{"id"}, nil)
+
+	h := NewMCPHandler(Deps{
+		Catalog:      catalog,
+		Executor:     executor,
+		Dialect:      pgDialect{},
+		Perms:        perms,
+		DB:           db,
+		PGDatabase:   "prest",
+		RegistryMode: true,
+	})
+	require.Equal(t, "main", h.defaultDatabase())
+
+	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.list_tables","arguments":{}}}`)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"name":"users"`)
+	require.NotContains(t, rec.Body.String(), `"name":"test"`)
+	require.NotContains(t, rec.Body.String(), "not registered")
 }
 
 func TestMCPHandler_CallTool_InvalidArguments(t *testing.T) {
@@ -1253,12 +1329,13 @@ func TestMCPHandler_ListSchemas_DefaultDatabaseAndNilPerms(t *testing.T) {
 	tableScanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(tableScanner)
 	tableScanner.EXPECT().Err().Return(nil)
-	tableScanner.EXPECT().Bytes().Return([]byte(`[]`))
+	tableScanner.EXPECT().Bytes().Return([]byte(`[{"schema":"public","name":"users","type":"table"}]`))
+	allowShowColumns(executor, `[{"table_schema":"public","table_name":"users","column_name":"id","position":1}]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	result, err := h.listSchemas(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpListSchemasArgs{})
 	require.NoError(t, err)
-	require.Len(t, result.([]map[string]any), 1)
+	require.Empty(t, result.([]map[string]any), "a nil checker must not list any schema")
 }
 
 func TestMCPHandler_ListSchemas_QueryError(t *testing.T) {
@@ -1285,6 +1362,7 @@ func TestMCPHandler_ListSchemas_QueryError(t *testing.T) {
 	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(tableScanner)
 	tableScanner.EXPECT().Err().Return(nil)
 	tableScanner.EXPECT().Bytes().Return([]byte(`[]`))
+	allowShowColumns(executor, `[]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	_, err := h.listSchemas(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpListSchemasArgs{Database: "prest-test"})
@@ -1298,13 +1376,18 @@ func TestMCPHandler_DescribeTable_DefaultDatabaseAndErrors(t *testing.T) {
 	defer ctrl.Finish()
 
 	executor := mockgen.NewMockQueryExecutor(ctrl)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	db := mockDatabaseRegistry(ctrl)
 
+	// The lookup runs only once the table is readable, so its error is
+	// reported for a readable table.
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"*"}, nil)
 	showScanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
 	showScanner.EXPECT().Err().Return(errors.New("describe failed"))
 
-	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
+	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
 	_, err := h.describeTable(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpDescribeArgs{Schema: "public", Table: "users"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "describe table failed")
@@ -1364,10 +1447,7 @@ func TestMCPHandler_SelectTable_NoPermittedColumns(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	db := mockDatabaseRegistry(ctrl)
 
-	showScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
-	showScanner.EXPECT().Err().Return(nil)
-	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	// No permitted field: refused before any column lookup.
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
 	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{}, nil)
 
@@ -1451,17 +1531,19 @@ func TestMCPHandler_SelectableColumns_PartialFieldsAndErrors(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 
 	showScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner).Times(3)
-	showScanner.EXPECT().Err().Return(nil).Times(3)
+	// Only the readable call looks the columns up; the nil checker and the
+	// field ACL error refuse first.
+	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
+	showScanner.EXPECT().Err().Return(nil)
 	showScanner.EXPECT().Bytes().Return([]byte(`[
 		{"column_name":"id","data_type":"integer","position":1},
 		{"column_name":"name","data_type":"text","position":2}
-	]`)).Times(3)
+	]`))
 
 	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, PGDatabase: "prest-test"})
 	columns, err := h.selectableColumns(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", "public", "users")
 	require.NoError(t, err)
-	require.Len(t, columns, 2)
+	require.Empty(t, columns, "a nil checker must not grant any column")
 
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "alice").Return(true)
 	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "alice").Return([]string{"name"}, nil)
@@ -1496,6 +1578,20 @@ func TestMCPHandler_FilterAccessibleTables_SelectableError(t *testing.T) {
 	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return(nil, errors.New("fields failed"))
 
 	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, PGDatabase: "prest-test"})
+	rows := []map[string]any{{"schema": "public", "name": "users", "type": "table"}}
+	_, err := h.filterAccessibleTables(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", rows)
+	require.Error(t, err)
+}
+
+// A failed column lookup refuses the listing instead of skipping the check.
+func TestMCPHandler_FilterAccessibleTables_ColumnsError(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().ShowColumnsCtx(gomock.Any()).Return(&prestscanner.PrestScanner{Buff: &bytes.Buffer{}, Error: errors.New("columns failed")})
+
+	h := NewMCPHandler(Deps{Executor: executor, Perms: mockgen.NewMockPermissionsChecker(ctrl), PGDatabase: "prest-test"})
 	rows := []map[string]any{{"schema": "public", "name": "users", "type": "table"}}
 	_, err := h.filterAccessibleTables(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", rows)
 	require.Error(t, err)
@@ -1590,8 +1686,11 @@ func TestMCPHandler_Tools_BatchedColumnsBuildsTableTools(t *testing.T) {
 		{"table_schema":"public","table_name":"users","column_name":"id","data_type":"integer","position":1},
 		{"table_schema":"public","table_name":"teams","column_name":"slug","data_type":"text","position":1}
 	]`)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", gomock.Any(), "read", "").Return(true).Times(2)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", gomock.Any(), "read", "").Return([]string{"*"}, nil).Times(2)
 
-	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
+	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
 	tools, err := h.tools(httptest.NewRequest(http.MethodGet, "/_mcp", nil))
 	require.NoError(t, err)
 
@@ -1869,6 +1968,7 @@ func TestMCPHandler_AccessibleSchemas_Error(t *testing.T) {
 	scanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(errors.New("tables failed"))
+	allowShowColumns(executor, `[]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, PGDatabase: "prest-test"})
 	_, err := h.accessibleSchemas(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test")
@@ -1999,10 +2099,7 @@ func TestMCPHandler_SelectableColumns_TableDenied(t *testing.T) {
 	executor := mockgen.NewMockQueryExecutor(ctrl)
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 
-	showScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
-	showScanner.EXPECT().Err().Return(nil)
-	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	// A denied table is refused before any column lookup.
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(false)
 
 	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, PGDatabase: "prest-test"})
@@ -2052,10 +2149,7 @@ func TestMCPHandler_RPC_SelectTableAccessDenied(t *testing.T) {
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 	db := mockDatabaseRegistry(ctrl)
 
-	showScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
-	showScanner.EXPECT().Err().Return(nil)
-	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	// A denied table is refused before any column lookup.
 	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(false)
 
 	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
@@ -2092,7 +2186,9 @@ func TestMCPHandler_TableRows_WithPermissionsFetchesColumns(t *testing.T) {
 	require.Equal(t, "users", firstString(rows[0], "name"))
 }
 
-func TestMCPHandler_TableRows_WithoutPermissionsSkipsColumns(t *testing.T) {
+// Without a PermissionsChecker the table listing fails closed: the rows are
+// fetched but none is kept.
+func TestMCPHandler_TableRows_WithoutPermissionsListsNothing(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
@@ -2110,12 +2206,20 @@ func TestMCPHandler_TableRows_WithoutPermissionsSkipsColumns(t *testing.T) {
 	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"schema":"public","name":"users","type":"table"}]`))
+	allowShowColumns(executor, `[{"table_schema":"public","table_name":"users","column_name":"id","position":1}]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	rows, err := h.tableRows(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", "")
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, "users", firstString(rows[0], "name"))
+	require.Empty(t, rows)
+}
+
+// allowShowColumns lets the batched column lookup run (or not, when a
+// concurrent lookup fails first) without fixing its call count.
+func allowShowColumns(executor *mockgen.MockQueryExecutor, body string) {
+	executor.EXPECT().ShowColumnsCtx(gomock.Any()).DoAndReturn(func(context.Context) adapters.Scanner {
+		return jsonScanner(body)
+	}).AnyTimes()
 }
 
 func TestMCPHandler_ListSchemas_AccessibleSchemasError(t *testing.T) {
@@ -2142,6 +2246,7 @@ func TestMCPHandler_ListSchemas_AccessibleSchemasError(t *testing.T) {
 	tableScanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(tableScanner)
 	tableScanner.EXPECT().Err().Return(errors.New("tables failed"))
+	allowShowColumns(executor, `[]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	_, err := h.listSchemas(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpListSchemasArgs{Database: "prest-test"})
@@ -2216,6 +2321,258 @@ func TestMCPHandler_GetDiscovery_RespectsExposeConf(t *testing.T) {
 	require.Contains(t, body, "prest.describe_table")
 }
 
+// S9/S35: describe_table returns a table's column structure, which is what
+// GET /show refuses with expose.tables=false. It must refuse the same way,
+// before any lookup, so existing and missing tables look alike.
+func TestMCPDescribeTableRefusedWhenTablesHidden(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	// Strict mocks with no expectations: any catalog query or permission
+	// check fails the test.
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test", Expose: hiddenCatalogExpose})
+
+	for _, table := range []string{"users", "nosuch_zz"} {
+		result, err := h.describeTable(httptest.NewRequest(http.MethodPost, "/_mcp", nil), mcpDescribeArgs{
+			Database: "prest-test", Schema: "public", Table: table,
+		})
+		require.Nil(t, result, table)
+		require.ErrorIs(t, err, errUnauthorizedListing, table)
+	}
+
+	// The RPC answer carries the same message as /show.
+	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.describe_table","arguments":{"schema":"public","table":"users"}}}`)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", body))
+	require.Contains(t, rec.Body.String(), "unauthorized listing")
+	require.NotContains(t, rec.Body.String(), `"columns"`)
+
+	// With the catalog exposed, the read decision still comes before any
+	// column lookup: a table the caller cannot read and a missing name both
+	// answer the permission text with no executor call.
+	for _, tc := range mcpDecideCases() {
+		t.Run(tc.description, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			executor, perms := mcpDecideMocks(ctrl, tc)
+			h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
+
+			result, err := h.describeTable(httptest.NewRequest(http.MethodPost, "/_mcp", nil), mcpDescribeArgs{
+				Database: "prest-test", Schema: "public", Table: tc.table,
+			})
+			require.Nil(t, result)
+			require.EqualError(t, err, tc.wantErr)
+		})
+	}
+}
+
+// mcpPermissionText is the refusal MCP gives for a table the caller cannot read.
+const mcpPermissionText = "you don't have permission for this action, please check the permitted fields for this table"
+
+// mcpDecideCase is one read decision on prest-test.public.<table>. lookups is
+// the number of ShowTableCtx calls the strict executor mock allows.
+type mcpDecideCase struct {
+	description string
+	table       string
+	readable    bool
+	fields      []string
+	fieldsErr   error
+	lookups     int
+	wantErr     string
+}
+
+func mcpDecideCases() []mcpDecideCase {
+	return []mcpDecideCase{
+		// (a) The table ACL denies the table: no lookup runs.
+		{"a: table denied, no lookup", "users", false, nil, nil, 0, mcpPermissionText},
+		// (b) The table is readable but no field is: no lookup runs.
+		{"b: no permitted field, no lookup", "users", true, []string{}, nil, 0, mcpPermissionText},
+		// (c) The field ACL fails: its error is returned before any lookup.
+		{"c: field ACL error, no lookup", "users", true, nil, errors.New("acl down"), 0, "acl down"},
+		// (d) restrict=true: a missing name is denied like an existing one.
+		{"d: restrict=true missing name, no lookup", "nosuch_zz", false, nil, nil, 0, mcpPermissionText},
+		// (e) restrict=false: a reserved name is denied, so it skips the lookup
+		// (residual S56: an unreserved missing name still runs it, see f).
+		{"e: restrict=false reserved name, no lookup", "prest_users", false, nil, nil, 0, mcpPermissionText},
+		// (f) restrict=false: a missing name passes the ACL, runs exactly one
+		// lookup that finds no column, and answers the permission text.
+		{"f: restrict=false missing name, one lookup", "nosuch_zz", true, []string{"*"}, nil, 1, mcpPermissionText},
+	}
+}
+
+// mcpDecideMocks builds strict mocks for one decision: any executor call
+// beyond tc.lookups ShowTableCtx calls fails the test.
+func mcpDecideMocks(ctrl *gomock.Controller, tc mcpDecideCase) (*mockgen.MockQueryExecutor, *mockgen.MockPermissionsChecker) {
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", tc.table, "read", "").Return(tc.readable)
+	if tc.readable {
+		perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", tc.table, "read", "").Return(tc.fields, tc.fieldsErr)
+	}
+	if tc.lookups > 0 {
+		scanner := mockgen.NewMockScanner(ctrl)
+		executor.EXPECT().ShowTableCtx(gomock.Any(), "public", tc.table).Return(scanner).Times(tc.lookups)
+		scanner.EXPECT().Err().Return(nil).Times(tc.lookups)
+		scanner.EXPECT().Bytes().Return([]byte(`[]`)).Times(tc.lookups)
+	}
+	return executor, perms
+}
+
+// selectMocksWithRows wires a select_table call on public.users whose query
+// returns rows.
+func selectMocksWithRows(ctrl *gomock.Controller, rows string) (*mockgen.MockQueryExecutor, *mockgen.MockPermissionsChecker) {
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+
+	showScanner := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
+	showScanner.EXPECT().Err().Return(nil)
+	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1},{"column_name":"name","data_type":"text","position":2}]`))
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"*"}, nil)
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
+	scanner.EXPECT().Err().Return(nil)
+	scanner.EXPECT().Bytes().Return([]byte(rows))
+	return executor, perms
+}
+
+// S10/S35: with expose.tables=false select_table must not list the table's
+// columns; it returns rows only, as CRUD GET does.
+func TestMCPSelectTableOmitsColumnsWhenTablesHidden(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		description string
+		expose      config.ExposeConf
+		rows        string
+		count       int
+		columns     bool
+	}{
+		{"hidden tables, empty result: no columns key", hiddenCatalogExpose, `[]`, 0, false},
+		{"hidden tables, two rows: no columns key", hiddenCatalogExpose, `[{"id":1,"name":"a"},{"id":2,"name":"b"}]`, 2, false},
+		{"exposure allowed: columns stay", config.ExposeConf{Enabled: false}, `[{"id":1,"name":"a"}]`, 1, true},
+	}
+	for _, tc := range cases {
+		ctrl := gomock.NewController(t)
+		executor, perms := selectMocksWithRows(ctrl, tc.rows)
+		h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test", Expose: tc.expose})
+
+		result, err := h.selectTable(httptest.NewRequest(http.MethodPost, "/_mcp", nil), mcpSelectArgs{
+			Database: "prest-test", Schema: "public", Table: "users",
+		})
+		require.NoError(t, err, tc.description)
+		raw, err := json.Marshal(result)
+		require.NoError(t, err, tc.description)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(raw, &payload), tc.description)
+
+		_, hasColumns := payload["columns"]
+		require.Equal(t, tc.columns, hasColumns, tc.description)
+		require.EqualValues(t, tc.count, payload["count"], tc.description)
+		require.Len(t, payload["rows"], tc.count, tc.description)
+		ctrl.Finish()
+	}
+
+	// select_table and the per-table tool, without and with override
+	// arguments, decide before any column lookup: cases a, b and d make no
+	// executor call and answer the same permission text.
+	entries := []struct {
+		name string
+		call func(h *MCPHandler, table string) (any, error)
+	}{
+		{"select_table", func(h *MCPHandler, table string) (any, error) {
+			return h.selectTable(httptest.NewRequest(http.MethodPost, "/_mcp", nil), mcpSelectArgs{
+				Database: "prest-test", Schema: "public", Table: table,
+			})
+		}},
+		{"per-table tool", func(h *MCPHandler, table string) (any, error) {
+			return h.callTool(httptest.NewRequest(http.MethodPost, "/_mcp", nil),
+				json.RawMessage(`{"name":"prest.select.prest-test.public.`+table+`"}`))
+		}},
+		{"per-table tool with overrides", func(h *MCPHandler, table string) (any, error) {
+			return h.callTool(httptest.NewRequest(http.MethodPost, "/_mcp", nil),
+				json.RawMessage(`{"name":"prest.select.prest-test.public.`+table+`","arguments":{"columns":["id"],"limit":10}}`))
+		}},
+	}
+	for _, tc := range mcpDecideCases() {
+		if tc.lookups > 0 || tc.fieldsErr != nil || tc.table == "prest_users" {
+			continue
+		}
+		for _, entry := range entries {
+			t.Run(entry.name+" "+tc.description, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				defer ctrl.Finish()
+				executor, perms := mcpDecideMocks(ctrl, tc)
+				h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
+
+				result, err := entry.call(h, tc.table)
+				require.Nil(t, result)
+				require.EqualError(t, err, mcpPermissionText)
+			})
+		}
+	}
+}
+
+// A column default that names a relation (a sequence behind serial) must not
+// leave describe_table or the tools/list column cache. A numeric default is
+// shown as redacted, not dropped, and a relation-free default is kept.
+func TestMCPDescribeRedactsDefaultNamingUnreadableRelation(t *testing.T) {
+	t.Parallel()
+
+	const columns = `{"column_name":"id","data_type":"integer","position":1,"default_value":"nextval('test_id_seq'::regclass)"},` +
+		`{"column_name":"created","data_type":"timestamp","position":2,"default_value":"now()"},` +
+		`{"column_name":"qty","data_type":"integer","position":3,"default_value":0},` +
+		`{"column_name":"note","data_type":"text","position":4,"default_value":null}`
+	want := map[string]string{"id": redactedDefault, "created": "now()", "qty": redactedDefault, "note": ""}
+
+	t.Run("describe_table", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		scanner := mockgen.NewMockScanner(ctrl)
+		executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "test").Return(scanner)
+		scanner.EXPECT().Err().Return(nil)
+		scanner.EXPECT().Bytes().Return([]byte(`[` + columns + `]`))
+		perms := mockgen.NewMockPermissionsChecker(ctrl)
+		perms.EXPECT().TablePermissions("prest-test", "public", "test", "read", "").Return(true)
+		perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "test", "read", "").Return([]string{"*"}, nil)
+		h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
+
+		// The RPC answer is what an MCP client sees: no sequence name in it.
+		body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.describe_table","arguments":{"schema":"public","table":"test"}}}`)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", body))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.NotContains(t, rec.Body.String(), "test_id_seq")
+		require.NotContains(t, rec.Body.String(), "nextval")
+		require.Contains(t, rec.Body.String(), "now()")
+		require.Contains(t, rec.Body.String(), redactedDefault)
+	})
+
+	t.Run("tools/list column cache", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		withTable := strings.ReplaceAll(columns, `{"column_name"`, `{"table_schema":"public","table_name":"test","column_name"`)
+		expectShowColumns(t, ctrl, executor, `[`+withTable+`]`)
+		h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
+
+		byTable, err := h.columnsByTable(httptest.NewRequest(http.MethodPost, "/_mcp", nil), "prest-test")
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, col := range byTable[tableColumnsKey("public", "test")] {
+			got[col.Name] = col.DefaultValue
+		}
+		require.Equal(t, want, got)
+	})
+}
+
 // With [expose] disabled the flags carry no meaning, so nothing changes for the
 // default configuration.
 func TestMCPHandler_ExposeDisabledKeepsListing(t *testing.T) {
@@ -2269,10 +2626,540 @@ func TestMCPHandler_SelectTable_RegistryAdapterWithoutDialect(t *testing.T) {
 	shop.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
 	showScanner.EXPECT().Err().Return(nil)
 	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","position":1}]`))
+	shop.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	shop.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"id"}, nil)
 
 	h := NewMCPHandler(Deps{AdapterRegistry: registry, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
 	_, err := h.selectTable(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpSelectArgs{
 		Database: "prest-test", Schema: "public", Table: "users",
 	})
 	require.ErrorIs(t, err, errMCPDialectMissing)
+}
+
+func jsonScanner(body string) *prestscanner.PrestScanner {
+	return &prestscanner.PrestScanner{Buff: bytes.NewBufferString(body)}
+}
+
+// catalogExecutorAnswers makes a catalog querier and executor that answer
+// every catalog lookup MCP runs, so a test sees only the permission outcome.
+func catalogExecutorAnswers(catalog *mockgen.MockCatalogQuerier, executor *mockgen.MockQueryExecutor, tables, columns string) {
+	catalog.EXPECT().SchemaClause(gomock.Any()).Return("SELECT schema", false).AnyTimes()
+	catalog.EXPECT().SchemaOrderBy("", false).Return("").AnyTimes()
+	catalog.EXPECT().TableClause().Return("SELECT table").AnyTimes()
+	catalog.EXPECT().TableWhere("").Return("").AnyTimes()
+	catalog.EXPECT().TableOrderBy("").Return("").AnyTimes()
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, sql string, _ ...interface{}) adapters.Scanner {
+			if strings.HasPrefix(sql, "SELECT schema") {
+				return jsonScanner(`[{"schema":"public"}]`)
+			}
+			return jsonScanner(tables)
+		}).AnyTimes()
+	executor.EXPECT().ShowColumnsCtx(gomock.Any()).DoAndReturn(func(context.Context) adapters.Scanner {
+		return jsonScanner(columns)
+	}).AnyTimes()
+	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", gomock.Any()).DoAndReturn(
+		func(context.Context, string, string) adapters.Scanner {
+			return jsonScanner(`[{"column_name":"id","data_type":"integer","position":1}]`)
+		}).AnyTimes()
+}
+
+// S12 / AC-5: without a PermissionsChecker and without a registry, MCP lists,
+// describes and enumerates nothing.
+func TestMCPListTablesFailsClosedWithoutChecker(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	catalog := mockgen.NewMockCatalogQuerier(ctrl)
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	catalogExecutorAnswers(catalog, executor,
+		`[{"schema":"public","name":"users","type":"table"}]`,
+		`[{"table_schema":"public","table_name":"users","column_name":"id","data_type":"integer","position":1}]`)
+
+	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test"})
+	req := httptest.NewRequest(http.MethodGet, "/_mcp", nil)
+
+	tables, err := h.listTables(req, mcpListTablesArgs{Database: "prest-test"})
+	require.NoError(t, err)
+	require.Empty(t, tables)
+
+	schemas, err := h.listSchemas(req, mcpListSchemasArgs{Database: "prest-test"})
+	require.NoError(t, err)
+	require.Empty(t, schemas)
+
+	_, err = h.describeTable(req, mcpDescribeArgs{Database: "prest-test", Schema: "public", Table: "users"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "permission")
+
+	tools, err := h.tools(req)
+	require.NoError(t, err)
+	for _, tool := range tools {
+		require.False(t, strings.HasPrefix(tool.Name, mcpSelectPrefix), "unexpected table tool %s", tool.Name)
+	}
+}
+
+// S17 / B2 / AC-1: a registry alias is decided by that alias's adapter, keyed
+// on the alias, never on the physical name the row carries; Deps.Perms is
+// never consulted.
+func TestMCPListTablesFiltersByRequestAlias(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	alias := mockgen.NewMockAdapter(ctrl)
+	aliasCatalog := mockgen.NewMockCatalogQuerier(ctrl)
+	aliasExecutor := mockgen.NewMockQueryExecutor(ctrl)
+	catalogExecutorAnswers(aliasCatalog, aliasExecutor,
+		`[{"database":"physical-db","schema":"public","name":"orders","type":"table"},
+		  {"database":"physical-db","schema":"public","name":"secrets","type":"table"}]`,
+		`[{"table_schema":"public","table_name":"orders","column_name":"id","data_type":"integer","position":1},
+		  {"table_schema":"public","table_name":"secrets","column_name":"token","data_type":"text","position":1}]`)
+	alias.EXPECT().TableClause().DoAndReturn(aliasCatalog.TableClause).AnyTimes()
+	alias.EXPECT().TableWhere(gomock.Any()).DoAndReturn(aliasCatalog.TableWhere).AnyTimes()
+	alias.EXPECT().TableOrderBy(gomock.Any()).DoAndReturn(aliasCatalog.TableOrderBy).AnyTimes()
+	alias.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, sql string, _ ...interface{}) adapters.Scanner {
+			return aliasExecutor.QueryCtx(ctx, sql)
+		}).AnyTimes()
+	alias.EXPECT().ShowColumnsCtx(gomock.Any()).DoAndReturn(aliasExecutor.ShowColumnsCtx).AnyTimes()
+	alias.EXPECT().ShowTableCtx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(aliasExecutor.ShowTableCtx).AnyTimes()
+	alias.EXPECT().PhysicalName("alias-db").Return("physical-db").AnyTimes()
+	alias.EXPECT().TablePermissions("alias-db", "public", "orders", "read", "bob").Return(true).MinTimes(1)
+	alias.EXPECT().TablePermissions("alias-db", "public", "secrets", "read", "bob").Return(false).MinTimes(1)
+	alias.EXPECT().FieldsPermissions(gomock.Any(), "alias-db", "public", "orders", "read", "bob").Return([]string{"*"}, nil).MinTimes(1)
+
+	reg := registry.NewRegistry()
+	require.NoError(t, reg.Register("alias-db", alias))
+	strict := mockgen.NewMockPermissionsChecker(ctrl)
+
+	h := NewMCPHandler(Deps{
+		Catalog:         mockgen.NewMockCatalogQuerier(ctrl),
+		Executor:        mockgen.NewMockQueryExecutor(ctrl),
+		Dialect:         pgDialect{},
+		Perms:           strict,
+		AdapterRegistry: reg,
+		DB:              mockDatabaseRegistry(ctrl),
+		PGDatabase:      "prest-test",
+	})
+	req := httptest.NewRequest(http.MethodGet, "/_mcp", nil)
+	req = req.WithContext(withUser(req.Context(), auth.User{Username: "bob"}))
+
+	result, err := h.listTables(req, mcpListTablesArgs{Database: "alias-db"})
+	require.NoError(t, err)
+	rows := result.([]map[string]any)
+	require.Len(t, rows, 1)
+	require.Equal(t, "orders", rows[0]["name"])
+
+	described, err := h.describeTable(req, mcpDescribeArgs{Database: "alias-db", Schema: "public", Table: "orders"})
+	require.NoError(t, err)
+	require.Equal(t, "orders", described.(map[string]any)["table"])
+
+	_, err = h.describeTable(req, mcpDescribeArgs{Database: "alias-db", Schema: "public", Table: "secrets"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "permission")
+}
+
+// mysqlListingHandler is MySQL without a registry serving shop and other: one
+// adapter registered under both names, whose PhysicalName is the alias, whose
+// schema scope is schema == database, and whose catalog lists the rows of both
+// databases with a database column. Deps.Perms is a strict mock, so a decision
+// that skips the registry adapter fails the test.
+func mysqlListingHandler(t *testing.T) *MCPHandler {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	a := scopedAdapter{MockAdapter: mockgen.NewMockAdapter(ctrl), onlyDB: true}
+	a.EXPECT().PhysicalName(gomock.Any()).DoAndReturn(func(alias string) string { return alias }).AnyTimes()
+	a.EXPECT().TableClause().Return("SELECT table").AnyTimes()
+	a.EXPECT().TableWhere(gomock.Any()).Return("").AnyTimes()
+	a.EXPECT().TableOrderBy(gomock.Any()).Return("").AnyTimes()
+	a.EXPECT().SchemaClause(gomock.Any()).Return("SELECT schema", false).AnyTimes()
+	a.EXPECT().SchemaOrderBy(gomock.Any(), gomock.Any()).Return("").AnyTimes()
+	a.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, sql string, _ ...interface{}) adapters.Scanner {
+			if strings.HasPrefix(sql, "SELECT schema") {
+				return jsonScanner(`[{"schema_name":"other"},{"schema_name":"shop"}]`)
+			}
+			return jsonScanner(`[
+				{"schema":"shop","name":"items","type":"table","database":"shop"},
+				{"schema":"other","name":"tags","type":"table","database":"other"}
+			]`)
+		}).AnyTimes()
+	a.EXPECT().ShowColumnsCtx(gomock.Any()).DoAndReturn(func(context.Context) adapters.Scanner {
+		return jsonScanner(`[
+			{"table_schema":"shop","table_name":"items","column_name":"id","data_type":"int","position":1},
+			{"table_schema":"other","table_name":"tags","column_name":"name","data_type":"text","position":1}
+		]`)
+	}).AnyTimes()
+	a.EXPECT().TablePermissions("shop", "shop", "items", "read", "bob").Return(true).AnyTimes()
+	a.EXPECT().FieldsPermissions(gomock.Any(), "shop", "shop", "items", "read", "bob").Return([]string{"*"}, nil).AnyTimes()
+	a.EXPECT().TablePermissions("other", "other", "tags", "read", "bob").Return(false).AnyTimes()
+
+	reg := registry.NewRegistry()
+	require.NoError(t, reg.Register("shop", a))
+	require.NoError(t, reg.Register("other", a))
+
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().Aliases().Return([]string{"shop", "other"}).AnyTimes()
+	db.EXPECT().IsRegistered(gomock.Any()).DoAndReturn(func(name string) bool { return name == "shop" || name == "other" }).AnyTimes()
+	db.EXPECT().GetDatabase().Return("shop").AnyTimes()
+	db.EXPECT().PhysicalName(gomock.Any()).DoAndReturn(func(alias string) string { return alias }).AnyTimes()
+
+	return NewMCPHandler(Deps{
+		Catalog:         mockgen.NewMockCatalogQuerier(ctrl),
+		Executor:        mockgen.NewMockQueryExecutor(ctrl),
+		Dialect:         pgDialect{},
+		Perms:           mockgen.NewMockPermissionsChecker(ctrl),
+		AdapterRegistry: reg,
+		DB:              db,
+		PGDatabase:      "shop",
+	})
+}
+
+func rowNames(rows any) []string {
+	out := []string{}
+	for _, row := range rows.([]map[string]any) {
+		name, _ := row["name"].(string)
+		if name == "" {
+			name, _ = row["schema_name"].(string)
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+func toolNames(tools []mcpTool) []string {
+	out := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		out = append(out, tool.Name)
+	}
+	return out
+}
+
+// S52 / AC-19: MCP decides each listing row under its own database with that
+// database's adapter, whatever alias it loops over. The denied other.tags is
+// absent from list_tables, list_schemas, tools/list and GET /_mcp; no tool is
+// named after the wrong database; and the permission mocks are never asked
+// about (shop, other, tags) or (other, shop, items).
+func TestMCPMySQLListingDecidesUnderRowDatabase(t *testing.T) {
+	t.Parallel()
+
+	h := mysqlListingHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/_mcp", nil)
+	req = req.WithContext(withUser(req.Context(), auth.User{Username: "bob"}))
+
+	for _, args := range []mcpListTablesArgs{{}, {Database: "shop"}, {Database: "other"}} {
+		rows, err := h.listTables(req, args)
+		require.NoError(t, err, args.Database)
+		require.Equal(t, []string{"items"}, rowNames(rows), "list_tables %q", args.Database)
+	}
+
+	schemas, err := h.listSchemas(req, mcpListSchemasArgs{Database: "shop"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"shop"}, rowNames(schemas))
+
+	tools, err := h.tools(req)
+	require.NoError(t, err)
+	discovered := toolNames(h.discoveryPayload(req).Tools)
+	for _, names := range [][]string{toolNames(tools), discovered} {
+		require.Contains(t, names, "prest.select.shop.shop.items")
+		require.NotContains(t, names, "prest.select.shop.other.tags")
+		require.NotContains(t, names, "prest.select.other.other.tags")
+		require.NotContains(t, names, "prest.select.other.shop.items")
+	}
+}
+
+// S41 / S52: without a registry adapter for the alias, MCP maps a row's
+// physical database name back to the alias through Deps.DB, decides under the
+// alias, and drops a row naming a database Deps.DB does not serve.
+func TestMCPListingMapsPhysicalNameWithoutRegistry(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"*"}, nil)
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().PhysicalName("prest-test").Return("physical").AnyTimes()
+	db.EXPECT().IsRegistered("elsewhere").Return(false)
+
+	h := NewMCPHandler(Deps{Perms: perms, DB: db, PGDatabase: "prest-test"})
+	rows := []map[string]any{
+		{"database": "physical", "schema": "public", "name": "users", "type": "table"},
+		{"database": "elsewhere", "schema": "public", "name": "users", "type": "table"},
+	}
+	columns := map[string][]mcpColumn{"public.users": {{Name: "id"}}}
+
+	kept, err := h.filterAccessibleTablesWithColumns(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "prest-test", rows, columns)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{rows[0]}, kept)
+}
+
+// QA r1 loop-back: without a registry adapter, MCP scopes listing rows with
+// Deps.DB, the same source REST uses, so a row naming a served database whose
+// scoper refuses the row's schema is dropped before any permission call.
+func TestMCPListingScopesWithDBWithoutRegistry(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("other", "other", "tags", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "other", "other", "tags", "read", "").Return([]string{"*"}, nil)
+
+	h := NewMCPHandler(Deps{Perms: perms, DB: newListingRegistry(sameNameScope), PGDatabase: "shop"})
+	rows := []map[string]any{
+		{"database": "other", "schema": "shop", "name": "items", "type": "table"},
+		{"schema": "other", "name": "tags", "type": "table"},
+		{"database": "other", "schema": "other", "name": "tags", "type": "table"},
+	}
+	columns := map[string][]mcpColumn{"shop.items": {{Name: "id"}}, "other.tags": {{Name: "name"}}}
+
+	kept, err := h.filterAccessibleTablesWithColumns(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "shop", rows, columns)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{rows[2]}, kept)
+}
+
+// parityProbe is one read request, expressed once and sent through both CRUD
+// GET and MCP select. Filters use the MCP form; CRUD gets them as query
+// parameters.
+type parityProbe struct {
+	table   string
+	columns []string
+	orderBy []string
+	filters map[string]any
+}
+
+// parityTableColumns is the real column set of test_empty_table, the only
+// table that exists in the modelled database.
+var parityTableColumns = map[string]string{"id": "integer", "data": "text"}
+
+// parityIdentifiers are the catalog names an answer could leak.
+var parityIdentifiers = []string{"test_empty_table", "id", "data"}
+
+// answer is what PostgreSQL returns for the probe: a missing relation (42P01),
+// an undefined column (42703), a failed integer cast (22P02) or the empty
+// table's rows.
+func (p parityProbe) answer() (string, error) {
+	if p.table != "test_empty_table" {
+		return "", pqRefusal{"42P01", fmt.Sprintf(`pq: relation "public.%s" does not exist`, p.table)}
+	}
+	referenced := append(append([]string{}, p.columns...), p.orderBy...)
+	for key := range p.filters {
+		referenced = append(referenced, key)
+	}
+	for _, col := range referenced {
+		if _, ok := parityTableColumns[col]; !ok {
+			return "", pqRefusal{"42703", fmt.Sprintf(`pq: column "%s" does not exist`, col)}
+		}
+	}
+	if v, ok := p.filters["id"].(string); ok {
+		return "", pqRefusal{"22P02", fmt.Sprintf(`pq: invalid input syntax for type integer: "%s"`, v)}
+	}
+	return "[]", nil
+}
+
+// supplied lists every name and value the probe itself carries.
+func (p parityProbe) supplied() []string {
+	out := []string{p.table}
+	out = append(out, p.columns...)
+	out = append(out, p.orderBy...)
+	for key, value := range p.filters {
+		out = append(out, key, fmt.Sprint(value))
+	}
+	return out
+}
+
+func (p parityProbe) crudRequest() *http.Request {
+	q := url.Values{}
+	if len(p.columns) > 0 {
+		q.Set("_select", strings.Join(p.columns, ","))
+	}
+	if len(p.orderBy) > 0 {
+		q.Set("_order", strings.Join(p.orderBy, ","))
+	}
+	for key, value := range p.filters {
+		q.Set(key, fmt.Sprint(value))
+	}
+	path := "/prest-test/public/" + p.table + "?" + q.Encode()
+	return crudRequest(http.MethodGet, path, map[string]string{"database": "prest-test", "schema": "public", "table": p.table})
+}
+
+func (p parityProbe) mcpArguments() map[string]any {
+	args := map[string]any{}
+	if len(p.columns) > 0 {
+		args["columns"] = p.columns
+	}
+	if len(p.orderBy) > 0 {
+		args["order_by"] = p.orderBy
+	}
+	if len(p.filters) > 0 {
+		args["filters"] = p.filters
+	}
+	return args
+}
+
+type parityOutcome struct {
+	ok   bool
+	text string
+}
+
+// class is the outcome with every probe-supplied name removed, so two probes
+// that differ only in the name they supply compare equal.
+func (o parityOutcome) class(p parityProbe) parityOutcome {
+	text := o.text
+	for _, s := range p.supplied() {
+		text = strings.ReplaceAll(text, s, "")
+	}
+	return parityOutcome{ok: o.ok, text: text}
+}
+
+func parityScanner(body string, err error) adapters.Scanner {
+	return &prestscanner.PrestScanner{Buff: bytes.NewBufferString(body), Error: err}
+}
+
+// parityExecutor answers every statement for the probe from the model, and
+// describes a table with its real columns only when it exists.
+func parityExecutor(ctrl *gomock.Controller, p parityProbe) *mockgen.MockQueryExecutor {
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, string, ...interface{}) adapters.Scanner {
+			return parityScanner(p.answer())
+		}).AnyTimes()
+	executor.EXPECT().QueryCountCtx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, string, ...interface{}) adapters.Scanner {
+			return parityScanner(p.answer())
+		}).AnyTimes()
+	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, table string) adapters.Scanner {
+			if table != "test_empty_table" {
+				return parityScanner("[]", nil)
+			}
+			return parityScanner(`[{"column_name":"id","data_type":"integer","position":1},{"column_name":"data","data_type":"text","position":2}]`, nil)
+		}).AnyTimes()
+	return executor
+}
+
+func parityPerms(ctrl *gomock.Controller) *mockgen.MockPermissionsChecker {
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions("prest-test", "public", gomock.Any(), "read", gomock.Any()).Return(true).AnyTimes()
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", gomock.Any(), "read", gomock.Any()).Return([]string{"*"}, nil).AnyTimes()
+	return perms
+}
+
+func parityCRUD(t *testing.T, ctrl *gomock.Controller, p parityProbe) parityOutcome {
+	t.Helper()
+	sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+	sqlBuilder.EXPECT().SelectFields(gomock.Any()).Return("*", nil).AnyTimes()
+	sqlBuilder.EXPECT().SelectSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("SELECT * FROM t").AnyTimes()
+	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil).AnyTimes()
+	builder.EXPECT().CountByRequest(gomock.Any()).Return("", nil).AnyTimes()
+	builder.EXPECT().JoinByRequest(gomock.Any()).Return(nil, nil).AnyTimes()
+	builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("", nil, nil).AnyTimes()
+	builder.EXPECT().GroupByClause(gomock.Any()).Return("").AnyTimes()
+	builder.EXPECT().TimeBucketClause(gomock.Any()).Return("", nil).AnyTimes()
+	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil).AnyTimes()
+	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil).AnyTimes()
+
+	h := NewCRUDHandler(Deps{
+		Builder:  builder,
+		SQL:      sqlBuilder,
+		Executor: parityExecutor(ctrl, p),
+		Perms:    parityPerms(ctrl),
+		DB:       mockDatabaseRegistry(ctrl),
+	})
+	rec := httptest.NewRecorder()
+	h.Select(rec, p.crudRequest())
+	if rec.Code >= 200 && rec.Code < 300 {
+		return parityOutcome{ok: true}
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+	return parityOutcome{text: fmt.Sprintf("%d %s", rec.Code, body.Error)}
+}
+
+func parityMCP(t *testing.T, ctrl *gomock.Controller, p parityProbe, tool string) parityOutcome {
+	t.Helper()
+	h := NewMCPHandler(Deps{
+		Executor:   parityExecutor(ctrl, p),
+		Dialect:    pgDialect{},
+		Perms:      parityPerms(ctrl),
+		DB:         mockDatabaseRegistry(ctrl),
+		PGDatabase: "prest-test",
+		Expose:     config.ExposeConf{Enabled: true, TableListing: false},
+	})
+	args := p.mcpArguments()
+	if tool == "prest.select_table" {
+		args["database"] = "prest-test"
+		args["schema"] = "public"
+		args["table"] = p.table
+	}
+	params, err := json.Marshal(map[string]any{"name": tool, "arguments": args})
+	require.NoError(t, err)
+	result, err := h.callTool(httptest.NewRequest(http.MethodPost, "/_mcp", nil), params)
+	if err != nil {
+		return parityOutcome{text: err.Error()}
+	}
+	encoded, err := json.Marshal(result)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &fields))
+	require.NotContains(t, fields, "columns", "a hidden-exposure MCP result must not carry columns: %s", encoded)
+	return parityOutcome{ok: true}
+}
+
+var parityWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// S42 / AC-13 (pin): with expose.tables=false, MCP select reveals nothing
+// beyond CRUD GET of the same table. Each probe pair differs only in one
+// supplied name; wherever CRUD cannot tell the two apart, MCP cannot either,
+// no MCP error names a catalog identifier the probe did not supply, no MCP
+// success carries columns, and the per-table tool answers exactly as
+// prest.select_table does.
+func TestMCPSelectTableExposureParityWithCRUD(t *testing.T) {
+	t.Parallel()
+
+	const existing, missing = "test_empty_table", "nosuch_zz"
+	pairs := []struct {
+		name string
+		a, b parityProbe
+	}{
+		{"existing vs missing table", parityProbe{table: existing}, parityProbe{table: missing}},
+		{"existing vs missing column in columns", parityProbe{table: existing, columns: []string{"id"}}, parityProbe{table: existing, columns: []string{"nope_zz"}}},
+		{"existing vs missing column in order_by", parityProbe{table: existing, orderBy: []string{"id"}}, parityProbe{table: existing, orderBy: []string{"nope_zz"}}},
+		{"existing vs missing column in filters", parityProbe{table: existing, filters: map[string]any{"id": 1}}, parityProbe{table: existing, filters: map[string]any{"nope_zz": 1}}},
+		{"wrongly typed filter on existing vs missing column", parityProbe{table: existing, filters: map[string]any{"id": "abc"}}, parityProbe{table: existing, filters: map[string]any{"nope_zz": "abc"}}},
+		{"wrongly vs correctly typed filter", parityProbe{table: existing, filters: map[string]any{"id": "abc"}}, parityProbe{table: existing, filters: map[string]any{"id": 1}}},
+		{"missing table, existing vs missing column in columns", parityProbe{table: missing, columns: []string{"id"}}, parityProbe{table: missing, columns: []string{"nope_zz"}}},
+		{"missing table, existing vs missing column in order_by", parityProbe{table: missing, orderBy: []string{"id"}}, parityProbe{table: missing, orderBy: []string{"nope_zz"}}},
+		{"missing table, existing vs missing column in filters", parityProbe{table: missing, filters: map[string]any{"id": 1}}, parityProbe{table: missing, filters: map[string]any{"nope_zz": 1}}},
+		{"missing table, wrongly typed filter", parityProbe{table: missing, filters: map[string]any{"id": "abc"}}, parityProbe{table: missing, filters: map[string]any{"nope_zz": "abc"}}},
+	}
+	for _, pair := range pairs {
+		t.Run(pair.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+
+			mcpOutcome := func(p parityProbe) parityOutcome {
+				generic := parityMCP(t, ctrl, p, "prest.select_table")
+				perTable := parityMCP(t, ctrl, p, "prest.select.prest-test.public."+p.table)
+				require.Equal(t, generic, perTable, "the per-table tool must answer as prest.select_table for %+v", p)
+				if !generic.ok {
+					allowed := p.supplied()
+					for _, word := range parityWord.FindAllString(generic.text, -1) {
+						if slices.Contains(parityIdentifiers, word) {
+							require.Contains(t, allowed, word, "MCP error %q names %q, which the probe did not supply", generic.text, word)
+						}
+					}
+				}
+				return generic
+			}
+
+			crudA, crudB := parityCRUD(t, ctrl, pair.a).class(pair.a), parityCRUD(t, ctrl, pair.b).class(pair.b)
+			mcpA, mcpB := mcpOutcome(pair.a).class(pair.a), mcpOutcome(pair.b).class(pair.b)
+			if crudA == crudB {
+				require.Equal(t, mcpA, mcpB, "CRUD cannot tell %+v from %+v (%+v), so MCP must not either", pair.a, pair.b, crudA)
+			}
+		})
+	}
 }

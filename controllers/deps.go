@@ -51,6 +51,7 @@ type Deps struct {
 	Expose          config.ExposeConf
 	// AllowUnscopedWrites lets DELETE/PUT/PATCH run without a WHERE condition.
 	AllowUnscopedWrites bool
+	AccessRestrict      bool
 }
 
 // NewDepsFromConfig builds handler dependencies from application config.
@@ -90,6 +91,7 @@ func NewDepsFromConfig(p *config.Prest) Deps {
 		PGDatabase:          p.PGDatabase,
 		Expose:              p.ExposeConf,
 		AllowUnscopedWrites: p.AccessConf.AllowUnscopedWrites,
+		AccessRestrict:      p.AccessConf.Restrict,
 		Auth: AuthConfig{
 			Enabled:  p.AuthEnabled,
 			AuthType: p.AuthType,

@@ -14,6 +14,13 @@ func TableAllowed(cfg *config.Prest, database, schema, table, op, userName strin
 	if ReservedTable(cfg, table) {
 		return false
 	}
+	if SystemSchema(schema) {
+		if cfg == nil || !cfg.AccessConf.Restrict || !cfg.ExposeConf.TableListingAllowed() {
+			return false
+		}
+		return rulesAllow(cfg, database, schema, table, op, userName, true) &&
+			!schemalessUserDenies(cfg, database, table, op, userName)
+	}
 	if cfg == nil || !cfg.AccessConf.Restrict {
 		return true
 	}
@@ -22,9 +29,12 @@ func TableAllowed(cfg *config.Prest, database, schema, table, op, userName strin
 			return true
 		}
 	}
+	return rulesAllow(cfg, database, schema, table, op, userName, false)
+}
 
+func rulesAllow(cfg *config.Prest, database, schema, table, op, userName string, explicitOnly bool) bool {
 	access := false
-	if t, ok := matchTableConf(cfg.AccessConf.Tables, database, schema, table); ok {
+	if t, ok := matchRule(cfg.AccessConf.Tables, database, schema, table, explicitOnly); ok {
 		access = slices.Contains(t.Permissions, op)
 	}
 	if userName == "" {
@@ -34,7 +44,7 @@ func TableAllowed(cfg *config.Prest, database, schema, table, op, userName strin
 		if u.Name != userName {
 			continue
 		}
-		if t, ok := matchTableConf(u.Tables, database, schema, table); ok {
+		if t, ok := matchRule(u.Tables, database, schema, table, explicitOnly); ok {
 			return slices.Contains(t.Permissions, op)
 		}
 	}
@@ -49,7 +59,8 @@ func FieldsFor(cfg *config.Prest, database, schema, table, operation, userName s
 	if cfg == nil {
 		return fields
 	}
-	if t, ok := matchTableConf(cfg.AccessConf.Tables, database, schema, table); ok {
+	explicitOnly := SystemSchema(schema)
+	if t, ok := matchRule(cfg.AccessConf.Tables, database, schema, table, explicitOnly); ok {
 		for _, perm := range t.Permissions {
 			if perm == operation {
 				fields = t.Fields
@@ -63,12 +74,38 @@ func FieldsFor(cfg *config.Prest, database, schema, table, operation, userName s
 		if u.Name != userName {
 			continue
 		}
-		if t, ok := matchTableConf(u.Tables, database, schema, table); ok &&
+		if t, ok := matchRule(u.Tables, database, schema, table, explicitOnly); ok &&
 			slices.Contains(t.Permissions, operation) {
 			fields = t.Fields
 		}
 	}
 	return fields
+}
+
+func matchRule(tables []config.TablesConf, database, schema, table string, explicitOnly bool) (config.TablesConf, bool) {
+	t, ok := matchTableConf(tables, database, schema, table)
+	if ok && explicitOnly && t.Schema == "" {
+		return config.TablesConf{}, false
+	}
+	return t, ok
+}
+
+func schemalessUserDenies(cfg *config.Prest, database, table, op, userName string) bool {
+	if userName == "" {
+		return false
+	}
+	for _, u := range cfg.AccessConf.Users {
+		if u.Name != userName {
+			continue
+		}
+		for _, t := range u.Tables {
+			if t.Name == table && t.Schema == "" && (t.Database == "" || t.Database == database) &&
+				!slices.Contains(t.Permissions, op) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ScriptAllowed reports whether op is permitted on a stored script.

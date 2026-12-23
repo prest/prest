@@ -45,26 +45,56 @@ func jsonError(writer http.ResponseWriter, message string, status int) {
 // connection failures are 503 with a fixed message, a missing relation is 404
 // and anything else is 400 with the error text. A nil error is 200.
 func statusFor(err error, schema, table string) (int, string) {
-	switch {
-	case err == nil:
+	if err == nil {
 		return http.StatusOK, ""
-	case dberr.IsUnavailable(err):
-		return http.StatusServiceUnavailable, unavailableMsg
-	case isRelationNotFound(err, schema, table):
-		return http.StatusNotFound, err.Error()
-	default:
-		return http.StatusBadRequest, err.Error()
 	}
+	msg, unavailable := publicMessage(err)
+	switch {
+	case unavailable:
+		return http.StatusServiceUnavailable, msg
+	case isRelationNotFound(err, schema, table):
+		return http.StatusNotFound, msg
+	default:
+		return http.StatusBadRequest, msg
+	}
+}
+
+var integrityMessages = map[dberr.IntegrityKind]string{
+	dberr.IntegrityForeignKey: "the write violates a foreign key constraint",
+	dberr.IntegrityUnique:     "the write violates a unique constraint",
+	dberr.IntegrityNotNull:    "the write violates a not-null constraint",
+	dberr.IntegrityCheck:      "the write violates a check constraint",
+	dberr.IntegrityExclusion:  "the write violates an exclusion constraint",
+	dberr.IntegrityOther:      "the write violates an integrity constraint",
+
+	dberr.IntegrityViewCheck:       "the write violates a view check option",
+	dberr.IntegrityPrivilege:       "the database denied the operation",
+	dberr.IntegrityTriggeredChange: "the write conflicts with a triggered data change",
+	dberr.IntegrityViewInvalid:     "the view cannot be used",
+	dberr.IntegrityViewNotWritable: "the target cannot be written",
+}
+
+func publicMessage(err error) (msg string, unavailable bool) {
+	if dberr.IsUnavailable(err) {
+		return unavailableMsg, true
+	}
+	if k := dberr.Integrity(err); k != dberr.IntegrityNone {
+		if text, ok := integrityMessages[k]; ok {
+			return text, false
+		}
+		return integrityMessages[dberr.IntegrityOther], false
+	}
+	return err.Error(), false
 }
 
 // publicError returns the client-safe message for err: connection failures
 // become unavailableMsg (cause logged redacted), anything else is unchanged.
 func publicError(err error) (msg string, unavailable bool) {
-	if dberr.IsUnavailable(err) {
+	msg, unavailable = publicMessage(err)
+	if unavailable {
 		slog.Error(unavailableMsg, "err", logsafe.Error(err))
-		return unavailableMsg, true
 	}
-	return err.Error(), false
+	return msg, unavailable
 }
 
 // writeStatementError answers a failed statement using statusFor. The

@@ -54,8 +54,14 @@ func TestMySQLSameHostAllowList_WritesAreIsolated(t *testing.T) {
 func TestMySQLSameHostAllowList_UnlistedDatabaseRejected(t *testing.T) {
 	t.Parallel()
 	// A database that exists on the host but is not configured is not served.
+	// The schema segment is an ordinary name so the allow-list, not the
+	// table access decision, is what answers.
 	base := helpers.ServerURL(t)
-	testutils.DoRequest(t, base+"/mysql/mysql/user", nil, http.MethodGet, http.StatusBadRequest, "unlisted database", "database not registered")
+	testutils.DoRequest(t, base+"/mysql/shop/user", nil, http.MethodGet, http.StatusBadRequest, "unlisted database", "database not registered")
+
+	// The same database named as the schema is a reserved system schema:
+	// the access decision refuses it before the allow-list is consulted.
+	testutils.DoRequest(t, base+"/mysql/mysql/user", nil, http.MethodGet, http.StatusUnauthorized, "reserved system schema", "authorization required")
 }
 
 func TestMySQLSameHostAllowList_DatabasesListing(t *testing.T) {

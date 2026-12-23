@@ -6,6 +6,7 @@ import (
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
+	"github.com/stretchr/testify/require"
 )
 
 // TestCatalogRoutesRequireToken guards GHSA-fhf5-m388-4w4p: with auth.enabled
@@ -69,5 +70,29 @@ func TestCatalogRoutesWithToken(t *testing.T) {
 		helpers.DoAuthRequest(
 			t, base+tc.path,
 			nil, http.MethodGet, token, tc.status, tc.description)
+	}
+
+	// Listing routes must also filter their bodies by table ACL.
+	// Expected: granted table test listed; ungranted test7 and reserved
+	// prest_users absent. Names are decoded, never substring-matched.
+	for _, tc := range []struct {
+		description string
+		path        string
+	}{
+		{"GET /tables body lists test and hides test7 and prest_users", "/tables"},
+		{"GET /prest-test/public body lists test and hides test7 and prest_users", "/prest-test/public"},
+	} {
+		var rows []map[string]any
+		helpers.DoAuthRequestJSON(
+			t, base+tc.path,
+			nil, http.MethodGet, token, http.StatusOK, tc.description, &rows)
+		names := make([]string, 0, len(rows))
+		for _, row := range rows {
+			name, _ := row["name"].(string)
+			names = append(names, name)
+		}
+		require.Contains(t, names, "test", tc.description)
+		require.NotContains(t, names, "test7", tc.description)
+		require.NotContains(t, names, "prest_users", tc.description)
 	}
 }

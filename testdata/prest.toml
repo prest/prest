@@ -232,6 +232,17 @@ permissions = ["write", "delete"]
 name = "no_user_read_write_delete_table"
 permissions = ["read", "write", "delete"]
 
+[[access.tables]]
+name = "schemata"
+schema = "information_schema"
+permissions = ["read"]
+fields = ["schema_name"]
+
+[[access.tables]]
+name = "pg_tables"
+permissions = ["read"]
+fields = ["schemaname", "tablename"]
+
 [[access.users]]
 name = "foo_read"
 [[access.users.tables]]

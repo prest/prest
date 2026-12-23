@@ -48,8 +48,46 @@ func wrapDriver(err error) error {
 			// Access denied / unknown database: the message names user@host.
 			return fmt.Errorf("%w", dberr.ErrRelationNotFound)
 		}
+		if kind := mysqlIntegrityKind(me); kind != dberr.IntegrityNone {
+			return &dberr.IntegrityError{Kind: kind}
+		}
 	}
 	return err
+}
+
+var mysqlIntegrityKinds = map[uint16]dberr.IntegrityKind{
+	1216: dberr.IntegrityForeignKey,
+	1217: dberr.IntegrityForeignKey,
+	1451: dberr.IntegrityForeignKey,
+	1452: dberr.IntegrityForeignKey,
+	1062: dberr.IntegrityUnique,
+	1022: dberr.IntegrityUnique,
+	1557: dberr.IntegrityUnique,
+	1586: dberr.IntegrityUnique,
+	1761: dberr.IntegrityUnique,
+	1762: dberr.IntegrityUnique,
+	1169: dberr.IntegrityUnique,
+	1048: dberr.IntegrityNotNull,
+	1364: dberr.IntegrityNotNull,
+	3819: dberr.IntegrityCheck,
+	1369: dberr.IntegrityViewCheck,
+	1143: dberr.IntegrityPrivilege,
+	1356: dberr.IntegrityViewInvalid,
+	1288: dberr.IntegrityViewNotWritable,
+	1393: dberr.IntegrityViewNotWritable,
+	1394: dberr.IntegrityViewNotWritable,
+	1395: dberr.IntegrityViewNotWritable,
+	1471: dberr.IntegrityViewNotWritable,
+}
+
+func mysqlIntegrityKind(me *mysql.MySQLError) dberr.IntegrityKind {
+	if kind, ok := mysqlIntegrityKinds[me.Number]; ok {
+		return kind
+	}
+	if me.SQLState[0] == '2' && me.SQLState[1] == '3' {
+		return dberr.IntegrityOther
+	}
+	return dberr.IntegrityNone
 }
 
 func (a *Adapter) Query(sql string, params ...any) adapters.Scanner {

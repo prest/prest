@@ -100,6 +100,19 @@ func ExposeServerURL(t *testing.T) string {
 	return envURL(t, "PREST_EXPOSE_TEST_URL")
 }
 
+func MySQLListingACLServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_MYSQL_LISTING_ACL_TEST_URL")
+}
+
+// RegistryRestrictServerURL returns the base URL for the prestd service in
+// registry mode with access.restrict=true and alias-scoped table rules
+// (testdata/prest_registry_restrict.toml).
+func RegistryRestrictServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_REGISTRY_RESTRICT_TEST_URL")
+}
+
 // CacheRedisURL returns the URL of the Redis cache store backend, reached as
 // a user that is denied scripting.
 func CacheRedisURL(t *testing.T) string {

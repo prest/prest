@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -20,17 +21,20 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/middlewares"
 	"github.com/prest/prest/v2/plugins"
+	"github.com/prest/prest/v2/scanner"
 )
 
 const testRouterJWTKey = "router-test-secret-key-at-least-32-bytes!"
 
 // routerFixture holds the mux plus the mocks a test may set expectations on.
 type routerFixture struct {
-	mux     *mux.Router
-	adapter *mockgen.MockAdapter
-	builder *mockgen.MockRequestQueryBuilder
-	db      *mockgen.MockDatabaseRegistry
-	pinger  *mockgen.MockDatabasePinger
+	mux      *mux.Router
+	adapter  *mockgen.MockAdapter
+	builder  *mockgen.MockRequestQueryBuilder
+	catalog  *mockgen.MockCatalogQuerier
+	executor *mockgen.MockQueryExecutor
+	db       *mockgen.MockDatabaseRegistry
+	pinger   *mockgen.MockDatabasePinger
 }
 
 // newTestRouter wires RegisterRoutes exactly as app.go does, but with mock
@@ -47,10 +51,12 @@ func newTestRouterWithRegistry(t *testing.T, authEnabled, withRegistry bool) *ro
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	f := &routerFixture{
-		adapter: mockgen.NewMockAdapter(ctrl),
-		builder: mockgen.NewMockRequestQueryBuilder(ctrl),
-		db:      mockgen.NewMockDatabaseRegistry(ctrl),
-		pinger:  mockgen.NewMockDatabasePinger(ctrl),
+		adapter:  mockgen.NewMockAdapter(ctrl),
+		builder:  mockgen.NewMockRequestQueryBuilder(ctrl),
+		catalog:  mockgen.NewMockCatalogQuerier(ctrl),
+		executor: mockgen.NewMockQueryExecutor(ctrl),
+		db:       mockgen.NewMockDatabaseRegistry(ctrl),
+		pinger:   mockgen.NewMockDatabasePinger(ctrl),
 	}
 	cfg := &config.Prest{
 		AuthEnabled: authEnabled,
@@ -65,9 +71,9 @@ func newTestRouterWithRegistry(t *testing.T, authEnabled, withRegistry bool) *ro
 		cfg.QueriesConf.Storage = config.QueriesStorageDatabase
 	}
 	deps := controllers.Deps{
-		Catalog:     mockgen.NewMockCatalogQuerier(ctrl),
+		Catalog:     f.catalog,
 		Builder:     f.builder,
-		Executor:    mockgen.NewMockQueryExecutor(ctrl),
+		Executor:    f.executor,
 		SQL:         mockgen.NewMockSQLBuilder(ctrl),
 		Perms:       f.adapter,
 		Scripts:     mockgen.NewMockScriptRunner(ctrl),
@@ -166,16 +172,56 @@ func TestRegisterRoutes_AuthEnabled_HealthIsPublic(t *testing.T) {
 
 // A valid token lets catalog listings through the stack to the handler; the
 // mocked builder fails, so reaching the handler shows up as 400, not 401.
+// /tables never hands the caller's clauses to WhereByRequest, so its stub is
+// PaginateIfPossible.
 func TestRegisterRoutes_AuthEnabled_ValidTokenReachesCatalogHandler(t *testing.T) {
 	f := newTestRouter(t, true)
 	f.builder.EXPECT().WhereByRequest(gomock.Any(), gomock.Any()).
-		Return("", nil, errors.New("builder stub")).Times(3)
+		Return("", nil, errors.New("builder stub")).Times(2)
+	f.builder.EXPECT().PaginateIfPossible(gomock.Any()).
+		Return("", errors.New("builder stub")).Times(1)
 	token := signRouterTestJWT(t, "alice")
 
 	for _, target := range []string{"/databases", "/schemas", "/tables"} {
 		rec := serve(f, http.MethodGet, target, token)
 		require.Equal(t, http.StatusBadRequest, rec.Code, "%s body: %s", target, rec.Body.String())
 	}
+}
+
+// Through the real router and catalog stack, an authenticated listing of
+// /{database}/{schema} returns only the tables the token's user may read.
+// The middleware lets the listing through; the handler makes the decision
+// with the same checker and the same user.
+func TestRegisterRoutes_AuthEnabled_ListingHidesDeniedTables(t *testing.T) {
+	f := newTestRouter(t, true)
+	token := signRouterTestJWT(t, "alice")
+
+	f.db.EXPECT().IsRegistered("prest-test").Return(true).AnyTimes()
+	f.builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
+	f.catalog.EXPECT().SchemaTablesClause().Return("SELECT schema_tables")
+	f.catalog.EXPECT().SchemaTablesWhere("").Return(" WHERE c=$1 AND s=$2")
+	f.catalog.EXPECT().SchemaTablesOrderBy("").Return(" ORDER BY name")
+	f.executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest-test", "public").Return(&scanner.PrestScanner{
+		Buff: bytes.NewBufferString(`[
+			{"database":"prest-test","schema":"public","name":"test"},
+			{"database":"prest-test","schema":"public","name":"prest_users"},
+			{"database":"prest-test","schema":"public","name":"test_readonly_access"}
+		]`),
+	})
+	// The listing decision: alice may read test and test_readonly_access only.
+	f.adapter.EXPECT().TablePermissions("prest-test", "public", "test", "read", "alice").Return(true)
+	f.adapter.EXPECT().TablePermissions("prest-test", "public", "prest_users", "read", "alice").Return(false)
+	f.adapter.EXPECT().TablePermissions("prest-test", "public", "test_readonly_access", "read", "alice").Return(true)
+	f.adapter.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "test", "read", "alice").Return([]string{"*"}, nil)
+	f.adapter.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "test_readonly_access", "read", "alice").Return([]string{"*"}, nil)
+
+	rec := serve(f, http.MethodGet, "/prest-test/public", token)
+
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	require.JSONEq(t, `[
+		{"database":"prest-test","schema":"public","name":"test"},
+		{"database":"prest-test","schema":"public","name":"test_readonly_access"}
+	]`, rec.Body.String())
 }
 
 // /show/{db}/{schema}/{table} applies the table ACL: an authenticated user
@@ -227,10 +273,10 @@ func TestRegisterRoutes_AuthDisabled_CatalogRoutesOpen(t *testing.T) {
 			},
 		},
 		{
-			description: "list tables reaches handler -> 400 from builder stub",
+			description: "list tables reaches handler -> 400 from pagination stub",
 			target:      "/tables",
 			setup: func(f *routerFixture) {
-				f.builder.EXPECT().WhereByRequest(gomock.Any(), gomock.Any()).Return("", nil, errors.New("stub"))
+				f.builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", errors.New("stub"))
 			},
 		},
 		{

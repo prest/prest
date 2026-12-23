@@ -35,6 +35,22 @@ SELECT ` + "`schema`, `name`, `type`, `owner`" + ` FROM (
     AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
 ) t`
 
+	TablesFromServed = `
+SELECT ` + "`schema`, `name`, `type`, `owner`, `database`" + ` FROM (
+  SELECT
+    TABLE_SCHEMA AS ` + "`schema`" + `,
+    TABLE_NAME AS ` + "`name`" + `,
+    CASE TABLE_TYPE
+      WHEN 'BASE TABLE' THEN 'table'
+      WHEN 'VIEW' THEN 'view'
+    END AS ` + "`type`" + `,
+    NULL AS ` + "`owner`" + `,
+    TABLE_SCHEMA AS ` + "`database`" + `
+  FROM information_schema.tables
+  WHERE TABLE_SCHEMA NOT IN (` + SystemSchemas + `)
+    AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+) t`
+
 	SchemaTablesFrom = `
 SELECT TABLE_NAME AS name, TABLE_SCHEMA AS ` + "`schema`" + `, ? AS ` + "`database`" + `
 FROM information_schema.tables`

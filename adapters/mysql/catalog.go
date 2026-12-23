@@ -70,7 +70,12 @@ func (a *Adapter) SchemaOrderBy(order string, hasCount bool) string {
 	return " ORDER BY schema_name ASC"
 }
 
-func (a *Adapter) TableClause() string { return statements.TablesFrom }
+func (a *Adapter) TableClause() string {
+	if a.cfg != nil && a.cfg.HasDatabaseRegistry() {
+		return statements.TablesFrom
+	}
+	return statements.TablesFromServed
+}
 
 // TableWhere limits table listings to the served databases' tables; the
 // MySQL user may see databases pREST does not serve.

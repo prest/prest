@@ -7,6 +7,8 @@ import (
 
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
+	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
 	"go.uber.org/mock/gomock"
@@ -57,7 +59,10 @@ func TestNewCatalogStack_ValidTokenListings(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
-	// Listing paths are not table paths, so the table ACL is never consulted.
+	// The middleware makes no table decision on a listing path: the gomock
+	// checker has no expectations, so any call fails the test. The decision
+	// belongs to the listing handler, which therefore must receive the
+	// token's user in the request context.
 	perms := mockgen.NewMockPermissionsChecker(ctrl)
 
 	stack := NewCatalogStack(catalogAuthConf(), perms)
@@ -65,9 +70,23 @@ func TestNewCatalogStack_ValidTokenListings(t *testing.T) {
 	for _, path := range []string{"/databases", "/schemas", "/tables", "/prest-test/public"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
-		rec, called := serveCatalogStack(t, stack, req)
-		require.True(t, called, path)
+
+		rec := httptest.NewRecorder()
+		var seen any
+		n := negroni.New()
+		for _, h := range stack.Handlers() {
+			n.Use(h)
+		}
+		n.UseHandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen = r.Context().Value(pctx.UserInfoKey)
+			w.WriteHeader(http.StatusOK)
+		})
+		n.ServeHTTP(rec, req)
+
 		require.Equal(t, http.StatusOK, rec.Code, path)
+		user, ok := seen.(auth.User)
+		require.True(t, ok, "%s: handler got no user in context (%T)", path, seen)
+		require.Equal(t, "alice", user.Username, path)
 	}
 }
 

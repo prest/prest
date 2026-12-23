@@ -20,20 +20,70 @@ type CatalogHandler struct {
 	registry     adapters.Registry
 	registryMode bool
 	expose       config.ExposeConf
+	perms        adapters.PermissionsChecker
+	pgDB         string
+	restrict     bool
 }
 
-func (h *CatalogHandler) ports(r *http.Request) (catalog adapters.CatalogQuerier, builder adapters.RequestQueryBuilder, executor adapters.QueryExecutor, db adapters.DatabaseRegistry) {
+func (h *CatalogHandler) ports(r *http.Request) (catalog adapters.CatalogQuerier, builder adapters.RequestQueryBuilder, executor adapters.QueryExecutor, db adapters.DatabaseRegistry, perms adapters.PermissionsChecker) {
 	if a := GetAdapterForRequest(r, nil); a != nil {
-		return a, a, a, a
+		return a, a, a, a, a
 	}
-	return h.catalog, h.builder, h.executor, h.db
+	return h.catalog, h.builder, h.executor, h.db, h.perms
 }
 
 func (h *CatalogHandler) bound(r *http.Request) *CatalogHandler {
-	catalog, builder, executor, db := h.ports(r)
+	catalog, builder, executor, db, perms := h.ports(r)
 	cp := *h
-	cp.catalog, cp.builder, cp.executor, cp.db = catalog, builder, executor, db
+	cp.catalog, cp.builder, cp.executor, cp.db, cp.perms = catalog, builder, executor, db, perms
 	return &cp
+}
+
+func (h *CatalogHandler) writeReadableTables(w http.ResponseWriter, r *http.Request, database string, body []byte, query listingQuery, window rowWindow) {
+	rows, err := decodeJSONRows(body)
+	if err != nil {
+		jsonError(w, errCatalogFilter.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeReadableRows(w, window.apply(query.apply(readableTableRows(h.perms, catalogRowDatabases(database, h.db), r, rows))))
+}
+
+func catalogRowDatabases(served string, db adapters.DatabaseRegistry) rowDatabases {
+	if db == nil {
+		return rowDatabases{served: served}
+	}
+	return rowDatabases{
+		served:    served,
+		physical:  func() string { return db.PhysicalName(served) },
+		isServed:  servedBy(db),
+		scoperFor: func(string) any { return db },
+	}
+}
+
+func (h *CatalogHandler) writeReadableSchemas(w http.ResponseWriter, r *http.Request, schemaBody []byte, query listingQuery, window rowWindow) {
+	schemaRows, err := decodeJSONRows(schemaBody)
+	if err != nil {
+		jsonError(w, errCatalogFilter.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(schemaRows) == 0 {
+		writeReadableRows(w, nil)
+		return
+	}
+	tables := h.executor.Query(strings.Join([]string{h.catalog.TableClause(), h.catalog.TableWhere(""), h.catalog.TableOrderBy("")}, " "))
+	tableRows, err := decodeJSONRows(listingRows(tables))
+	if err != nil {
+		jsonError(w, errCatalogFilter.Error(), http.StatusInternalServerError)
+		return
+	}
+	readable := readableSchemaSet(h.perms, catalogRowDatabases(servedDatabase(h.registryMode, h.pgDB, h.db), h.db), r, tableRows)
+	kept := make([]map[string]any, 0, len(schemaRows))
+	for _, row := range schemaRows {
+		if name, ok := schemaRowName(row); ok && readable[name] {
+			kept = append(kept, row)
+		}
+	}
+	writeReadableRows(w, window.apply(query.apply(kept)))
 }
 
 // NewCatalogHandler creates a CatalogHandler.
@@ -46,6 +96,9 @@ func NewCatalogHandler(deps Deps) *CatalogHandler {
 		registry:     deps.AdapterRegistry,
 		registryMode: deps.RegistryMode,
 		expose:       deps.Expose,
+		perms:        deps.Perms,
+		pgDB:         deps.PGDatabase,
+		restrict:     deps.AccessRestrict,
 	}
 }
 
@@ -132,33 +185,15 @@ func (h *CatalogHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
 // ListSchemas lists all (or filter) schemas.
 func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 	h = h.bound(r)
-	requestWhere, values, err := h.builder.WhereByRequest(r, 1)
+	if h.restrict {
+		h.listReadableSchemas(w, r)
+		return
+	}
+	sqlSchemas, values, err := h.schemaListingSQL(r)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	sqlSchemas, hasCount := h.catalog.SchemaClause(r)
-
-	if requestWhere != "" {
-		sqlSchemas = fmt.Sprint(sqlSchemas, " WHERE ", requestWhere)
-	}
-
-	distinct, err := h.builder.DistinctClause(r)
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if distinct != "" {
-		sqlSchemas = strings.Replace(sqlSchemas, "SELECT", distinct, 1)
-	}
-
-	order, err := h.builder.OrderByRequest(r)
-	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	order = h.catalog.SchemaOrderBy(order, hasCount)
 
 	page, err := h.builder.PaginateIfPossible(r)
 	if err != nil {
@@ -166,8 +201,7 @@ func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sqlSchemas = fmt.Sprint(sqlSchemas, order, " ", page)
-	sc := h.executor.Query(sqlSchemas, values...)
+	sc := h.executor.Query(fmt.Sprint(sqlSchemas, " ", page), values...)
 	if err := sc.Err(); err != nil {
 		writeStatementError(w, err, "", "", "", "")
 		return
@@ -175,52 +209,73 @@ func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 	writeBody(w, sc.Bytes())
 }
 
-// ListTables lists all (or filter) tables.
-func (h *CatalogHandler) ListTables(w http.ResponseWriter, r *http.Request) {
-	h = h.bound(r)
+func (h *CatalogHandler) schemaListingSQL(r *http.Request) (string, []interface{}, error) {
 	requestWhere, values, err := h.builder.WhereByRequest(r, 1)
 	if err != nil {
-		err = fmt.Errorf("could not perform WhereByRequest: %v", err)
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
+		return "", nil, err
 	}
-	requestWhere = h.catalog.TableWhere(requestWhere)
 
-	order, err := h.builder.OrderByRequest(r)
-	if err != nil {
-		err = fmt.Errorf("could not perform OrderByRequest: %v", err)
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
+	sqlSchemas, hasCount := h.catalog.SchemaClause(r)
+	if requestWhere != "" {
+		sqlSchemas = fmt.Sprint(sqlSchemas, " WHERE ", requestWhere)
 	}
-	order = h.catalog.TableOrderBy(order)
-
-	sqlTables := h.catalog.TableClause()
 
 	distinct, err := h.builder.DistinctClause(r)
 	if err != nil {
-		err = fmt.Errorf("could not perform Distinct: %v", err)
+		return "", nil, err
+	}
+	if distinct != "" {
+		sqlSchemas = strings.Replace(sqlSchemas, "SELECT", distinct, 1)
+	}
+
+	order, err := h.builder.OrderByRequest(r)
+	if err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprint(sqlSchemas, h.catalog.SchemaOrderBy(order, hasCount)), values, nil
+}
+
+func (h *CatalogHandler) listReadableSchemas(w http.ResponseWriter, r *http.Request) {
+	window, err := h.listingWindow(r)
+	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if distinct != "" {
-		sqlTables = strings.Replace(sqlTables, "SELECT", distinct, 1)
+	query, err := parseListingQuery(r.URL.Query(), columnsFor(listingSchemasRoute))
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
 	}
+	sqlSchemas, hasCount := h.catalog.SchemaClause(permissionRequest(r))
+	sc := h.executor.Query(fmt.Sprint(sqlSchemas, h.catalog.SchemaOrderBy("", hasCount)))
+	h.writeReadableSchemas(w, r, listingRows(sc), query, window)
+}
 
-	page, err := h.builder.PaginateIfPossible(r)
+// ListTables lists all (or filter) tables.
+func (h *CatalogHandler) ListTables(w http.ResponseWriter, r *http.Request) {
+	h = h.bound(r)
+	window, err := h.listingWindow(r)
 	if err != nil {
 		err = fmt.Errorf("could not perform PaginateIfPossible: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	sqlTables = strings.Join([]string{sqlTables, requestWhere, order, page}, " ")
-
-	sc := h.executor.Query(sqlTables, values...)
-	if err := sc.Err(); err != nil {
-		writeStatementError(w, err, "", "", "", "")
+	query, err := parseListingQuery(r.URL.Query(), columnsFor(listingTablesRoute))
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeBody(w, sc.Bytes())
+
+	sqlTables := strings.Join([]string{h.catalog.TableClause(), h.catalog.TableWhere(""), h.catalog.TableOrderBy("")}, " ")
+	sc := h.executor.Query(sqlTables)
+	h.writeReadableTables(w, r, servedDatabase(h.registryMode, h.pgDB, h.db), listingRows(sc), query, window)
+}
+
+func (h *CatalogHandler) listingWindow(r *http.Request) (rowWindow, error) {
+	if _, err := h.builder.PaginateIfPossible(r); err != nil {
+		return rowWindow{}, err
+	}
+	return requestRowWindow(r)
 }
 
 // ListTablesByDatabaseAndSchema lists tables for a database and schema.
@@ -249,44 +304,23 @@ func (h *CatalogHandler) ListTablesByDatabaseAndSchema(w http.ResponseWriter, r 
 		return
 	}
 
-	requestWhere, values, err := h.builder.WhereByRequest(r, 3)
-	if err != nil {
-		err = fmt.Errorf("could not perform WhereByRequest: %v", err)
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	requestWhere = h.catalog.SchemaTablesWhere(requestWhere)
-
-	sqlSchemaTables := h.catalog.SchemaTablesClause()
-
-	order, err := h.builder.OrderByRequest(r)
-	if err != nil {
-		err = fmt.Errorf("could not perform OrderByRequest: %v", err)
-		jsonError(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	order = h.catalog.SchemaTablesOrderBy(order)
-
-	page, err := h.builder.PaginateIfPossible(r)
+	window, err := h.listingWindow(r)
 	if err != nil {
 		err = fmt.Errorf("could not perform PaginateIfPossible: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	query, err := parseListingQuery(r.URL.Query(), columnsFor(listingSchemaTablesRoute))
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
-	sqlSchemaTables = fmt.Sprint(sqlSchemaTables, requestWhere, order, " ", page)
-
-	valuesAux := make([]interface{}, 0)
-	valuesAux = append(valuesAux, database, schema)
-	valuesAux = append(valuesAux, values...)
+	sqlSchemaTables := fmt.Sprint(h.catalog.SchemaTablesClause(), h.catalog.SchemaTablesWhere(""), h.catalog.SchemaTablesOrderBy(""))
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
 
-	sc := h.executor.QueryCtx(ctx, sqlSchemaTables, valuesAux...)
-	if err := sc.Err(); err != nil {
-		writeStatementError(w, err, schema, "", "", "")
-		return
-	}
-	writeBody(w, sc.Bytes())
+	sc := h.executor.QueryCtx(ctx, sqlSchemaTables, database, schema)
+	h.writeReadableTables(w, r, database, listingRows(sc), query, window)
 }
