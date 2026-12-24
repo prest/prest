@@ -1744,9 +1744,9 @@ func TestMCP_ValueSchemaForColumn(t *testing.T) {
 		"mediumint": "integer",
 		"double":    "number",
 		"float":     "number",
-		"datetime":  "date-time",
+		"datetime":  "string",
 		"timestamp": "date-time",
-		"time":      "time",
+		"time":      "string",
 		"varchar":   "string",
 	}
 	for dataType, format := range cases {

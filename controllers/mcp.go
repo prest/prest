@@ -1197,10 +1197,15 @@ func valueSchemaForColumn(col mcpColumn) map[string]any {
 	case "date":
 		return map[string]any{"type": "string", "format": "date"}
 	case "timestamp without time zone", "timestamp with time zone",
-		"datetime", "timestamp":
+		"timestamp":
 		return map[string]any{"type": "string", "format": "date-time"}
-	case "time without time zone", "time with time zone", "time":
+	case "time without time zone", "time with time zone":
 		return map[string]any{"type": "string", "format": "time"}
+	// MySQL DATETIME is returned without a timezone offset and MySQL TIME is a
+	// duration (e.g. "36:00:00" or "-12:00:00"), so neither matches the
+	// JSON Schema date-time/time formats; advertise them as plain strings.
+	case "datetime", "time":
+		return map[string]any{"type": "string"}
 	default:
 		return map[string]any{"type": "string"}
 	}
