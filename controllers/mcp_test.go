@@ -1757,6 +1757,7 @@ func TestMCP_ValueSchemaForColumn(t *testing.T) {
 			continue
 		}
 		require.Equal(t, format, schema["type"])
+		require.NotContains(t, schema, "format", dataType)
 	}
 }
 
