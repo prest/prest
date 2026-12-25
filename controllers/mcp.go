@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,13 +15,14 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/helpers"
+	"github.com/prest/prest/v2/rowbudget"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -47,6 +49,22 @@ type MCPHandler struct {
 	perms        adapters.PermissionsChecker
 	pgDB         string
 	expose       config.ExposeConf
+	maxRows      int
+}
+
+func (h *MCPHandler) rowCap() int {
+	return config.EffectiveMaxRows(h.maxRows)
+}
+
+func (h *MCPHandler) selectLimit() int {
+	return min(mcpMaxRows, h.rowCap())
+}
+
+func capRows(rows []map[string]any, limit int) []map[string]any {
+	if len(rows) > limit {
+		return rows[:limit]
+	}
+	return rows
 }
 
 // NewMCPHandler creates an MCPHandler.
@@ -62,6 +80,7 @@ func NewMCPHandler(deps Deps) *MCPHandler {
 		perms:        deps.Perms,
 		pgDB:         deps.PGDatabase,
 		expose:       deps.Expose,
+		maxRows:      deps.MaxRows,
 	}
 }
 
@@ -98,7 +117,12 @@ func (h *MCPHandler) Handler() http.HandlerFunc {
 func (h *MCPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		h.writeJSON(w, http.StatusOK, h.discoveryPayload(r))
+		payload, err := h.discover(r)
+		if errors.Is(err, dberr.ErrTooManyRows) {
+			jsonError(w, dberr.ErrTooManyRows.Error(), http.StatusBadRequest)
+			return
+		}
+		h.writeJSON(w, http.StatusOK, payload)
 	case http.MethodPost:
 		h.handleRPC(w, r)
 	default:
@@ -296,7 +320,7 @@ func negotiateMCPProtocolVersion(params json.RawMessage) string {
 	return mcpLatestProtocolVersion
 }
 
-func (h *MCPHandler) discoveryPayload(r *http.Request) mcpDiscoveryPayload {
+func (h *MCPHandler) discover(r *http.Request) (mcpDiscoveryPayload, error) {
 	tools, err := h.tools(r)
 	if err != nil {
 		msg, _ := publicError(err)
@@ -305,7 +329,7 @@ func (h *MCPHandler) discoveryPayload(r *http.Request) mcpDiscoveryPayload {
 			Protocol:    mcpProtocolVersion,
 			Endpoint:    r.URL.Path,
 			Description: msg,
-		}
+		}, err
 	}
 
 	return mcpDiscoveryPayload{
@@ -317,7 +341,7 @@ func (h *MCPHandler) discoveryPayload(r *http.Request) mcpDiscoveryPayload {
 		Capabilities: map[string]any{
 			"tools": map[string]any{"listChanged": false},
 		},
-	}
+	}, nil
 }
 
 func (h *MCPHandler) callTool(r *http.Request, params json.RawMessage) (result any, err error) {
@@ -368,7 +392,7 @@ func (h *MCPHandler) callTool(r *http.Request, params json.RawMessage) (result a
 		if !strings.HasPrefix(payload.Name, mcpSelectPrefix) {
 			return nil, fmt.Errorf("unsupported tool: %s", payload.Name)
 		}
-		args, err := parseSelectToolName(payload.Name)
+		args, err := parseSelectToolName(payload.Name, h.selectLimit())
 		if err != nil {
 			return nil, err
 		}
@@ -404,7 +428,7 @@ func (h *MCPHandler) listDatabases(r *http.Request) (any, error) {
 	aliases := h.databaseAliases()
 	if len(aliases) > 0 {
 		rows := make([]map[string]any, 0, len(aliases))
-		for _, alias := range aliases {
+		for _, alias := range aliases[:min(len(aliases), h.rowCap())] {
 			rows = append(rows, map[string]any{
 				"name":          alias,
 				"datname":       alias,
@@ -436,22 +460,12 @@ func (h *MCPHandler) listSchemas(r *http.Request, args mcpListSchemasArgs) (any,
 	query, hasCount := catalog.SchemaClause(httptest.NewRequest(http.MethodGet, "/schemas", nil))
 	query = fmt.Sprint(query, " ", catalog.SchemaOrderBy("", hasCount))
 
-	var (
-		result  any
-		schemas map[string]bool
-	)
-	var group errgroup.Group
-	group.Go(func() error {
-		var err error
-		result, err = h.queryRows(r, query, args.Database)
-		return err
-	})
-	group.Go(func() error {
-		var err error
-		schemas, err = h.accessibleSchemas(r, args.Database)
-		return err
-	})
-	if err := group.Wait(); err != nil {
+	result, err := h.queryRows(r, query, args.Database)
+	if err != nil {
+		return nil, err
+	}
+	schemas, err := h.accessibleSchemas(r, args.Database)
+	if err != nil {
 		return nil, err
 	}
 
@@ -530,8 +544,8 @@ func (h *MCPHandler) selectTable(r *http.Request, args mcpSelectArgs) (any, erro
 	if args.Database == "" {
 		args.Database = h.defaultDatabase()
 	}
-	if args.Limit <= 0 || args.Limit > mcpMaxRows {
-		args.Limit = mcpMaxRows
+	if limit := h.selectLimit(); args.Limit <= 0 || args.Limit > limit {
+		args.Limit = limit
 	}
 	if args.Offset < 0 {
 		args.Offset = 0
@@ -546,6 +560,9 @@ func (h *MCPHandler) selectTable(r *http.Request, args mcpSelectArgs) (any, erro
 	}
 	if len(columns) == 0 {
 		return nil, fmt.Errorf("you don't have permission for this action, please check the permitted fields for this table")
+	}
+	if budget, ok := rowbudget.FromContext(r.Context()); ok {
+		args.Limit = min(args.Limit, budget.Remaining())
 	}
 
 	columnSet := make(map[string]mcpColumn, len(columns))
@@ -608,7 +625,7 @@ func (h *MCPHandler) selectTable(r *http.Request, args mcpSelectArgs) (any, erro
 
 	sc := b.executor.QueryCtx(ctx, query, values...)
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("select table failed: %w", err)
+		return nil, statementFailure("select table failed", err)
 	}
 
 	rows, err := decodeJSONRows(sc.Bytes())
@@ -632,7 +649,7 @@ func (h *MCPHandler) selectTable(r *http.Request, args mcpSelectArgs) (any, erro
 func (h *MCPHandler) tools(r *http.Request) ([]mcpTool, error) {
 	tools := []mcpTool{
 		{Name: "prest.describe_table", Description: "Describe a table and return its columns.", InputSchema: mcpDescribeSchema()},
-		{Name: "prest.select_table", Description: "Read rows from a table in a read-only way.", InputSchema: mcpSelectSchema()},
+		{Name: "prest.select_table", Description: "Read rows from a table in a read-only way.", InputSchema: mcpSelectSchema(h.selectLimit())},
 	}
 	// A listing tool the caller is not allowed to invoke is not advertised.
 	if h.expose.DatabaseListingAllowed() {
@@ -665,22 +682,11 @@ func (h *MCPHandler) tools(r *http.Request) ([]mcpTool, error) {
 	seen := make(map[string]struct{})
 	for _, database := range aliases {
 		rd := h.listingDatabases(database)
-		var (
-			rows           []map[string]any
-			columnsByTable map[string][]mcpColumn
-		)
-		var group errgroup.Group
-		group.Go(func() error {
-			var err error
-			rows, err = h.rawTableRows(r, database, "")
-			return err
-		})
-		group.Go(func() error {
-			var err error
-			columnsByTable, err = h.columnsByTable(r, database)
-			return err
-		})
-		if err := group.Wait(); err != nil || len(rows) == 0 {
+		rows, columnsByTable, err := h.catalogFetch(r, database, "")
+		if errors.Is(err, dberr.ErrTooManyRows) {
+			return nil, dberr.ErrTooManyRows
+		}
+		if err != nil || len(rows) == 0 {
 			continue
 		}
 		for _, row := range rows {
@@ -696,7 +702,7 @@ func (h *MCPHandler) tools(r *http.Request) ([]mcpTool, error) {
 			tools = append(tools, mcpTool{
 				Name:        name,
 				Description: describeToolDescription(ref, columns),
-				InputSchema: mcpTableSelectSchema(columns),
+				InputSchema: mcpTableSelectSchema(columns, h.selectLimit()),
 			})
 		}
 	}
@@ -711,12 +717,13 @@ func (h *MCPHandler) columnsByTable(r *http.Request, database string) (map[strin
 
 	sc := h.backend(database).executor.ShowColumnsCtx(ctx)
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("list columns failed: %w", err)
+		return nil, statementFailure("list columns failed", err)
 	}
 	rows, err := decodeJSONRows(sc.Bytes())
 	if err != nil {
 		return nil, err
 	}
+	rows = capRows(rows, h.rowCap())
 
 	groupedRows := make(map[string][]map[string]any)
 	for _, row := range rows {
@@ -746,36 +753,41 @@ func (h *MCPHandler) describeColumns(r *http.Request, database, schema, table st
 
 	sc := h.backend(database).executor.ShowTableCtx(ctx, schema, table)
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("describe table failed: %w", err)
+		return nil, statementFailure("describe table failed", err)
 	}
 
 	rows, err := decodeJSONRows(sc.Bytes())
 	if err != nil {
 		return nil, err
 	}
-	return columnsFromRows(rows), nil
+	return columnsFromRows(capRows(rows, h.rowCap())), nil
+}
+
+func (h *MCPHandler) catalogFetch(r *http.Request, database, schema string) ([]map[string]any, map[string][]mcpColumn, error) {
+	rows, err := h.rawTableRows(r, database, schema)
+	if err != nil {
+		return nil, nil, err
+	}
+	columnsByTable, err := h.columnsByTable(r, database)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rows, columnsByTable, nil
 }
 
 func (h *MCPHandler) tableRows(r *http.Request, database, schema string) ([]map[string]any, error) {
-	var (
-		rows           []map[string]any
-		columnsByTable map[string][]mcpColumn
-	)
-	var group errgroup.Group
-	group.Go(func() error {
-		var err error
-		rows, err = h.rawTableRows(r, database, schema)
-		return err
-	})
-	group.Go(func() error {
-		var err error
-		columnsByTable, err = h.columnsByTable(r, database)
-		return err
-	})
-	if err := group.Wait(); err != nil {
+	rows, columnsByTable, err := h.catalogFetch(r, database, schema)
+	if err != nil {
 		return nil, err
 	}
 	return h.filterAccessibleTablesWithColumns(r, database, rows, columnsByTable)
+}
+
+func statementFailure(prefix string, err error) error {
+	if errors.Is(err, dberr.ErrTooManyRows) {
+		return dberr.ErrTooManyRows
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
 }
 
 func (h *MCPHandler) rawTableRows(r *http.Request, database, schema string) ([]map[string]any, error) {
@@ -813,7 +825,7 @@ func (h *MCPHandler) queryRows(r *http.Request, query string, database string, v
 	if err != nil {
 		return nil, err
 	}
-	return rows, nil
+	return capRows(rows, h.rowCap()), nil
 }
 
 func (h *MCPHandler) filterAccessibleTables(r *http.Request, database string, rows []map[string]any) ([]map[string]any, error) {
@@ -1129,14 +1141,14 @@ func mcpDescribeSchema() map[string]any {
 	}
 }
 
-func mcpSelectSchema() map[string]any {
+func mcpSelectSchema(limit int) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"database": map[string]any{"type": "string"},
 			"schema":   map[string]any{"type": "string"},
 			"table":    map[string]any{"type": "string"},
-			"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxRows},
+			"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": limit},
 			"offset":   map[string]any{"type": "integer", "minimum": 0},
 			"columns":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "uniqueItems": true},
 			"order_by": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "uniqueItems": true},
@@ -1172,7 +1184,7 @@ func genericFilterSchema() map[string]any {
 	}
 }
 
-func mcpTableSelectSchema(columns []mcpColumn) map[string]any {
+func mcpTableSelectSchema(columns []mcpColumn, limit int) map[string]any {
 	columnNames := make([]string, 0, len(columns))
 	orderValues := make([]string, 0, len(columns)*2)
 	filterProperties := make(map[string]any, len(columns))
@@ -1184,7 +1196,7 @@ func mcpTableSelectSchema(columns []mcpColumn) map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxRows},
+			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": limit},
 			"offset": map[string]any{"type": "integer", "minimum": 0},
 			"columns": map[string]any{
 				"type":        "array",
@@ -1400,7 +1412,7 @@ func uniqueStrings(items []string) []string {
 	return uniq
 }
 
-func parseSelectToolName(name string) (mcpSelectArgs, error) {
+func parseSelectToolName(name string, limit int) (mcpSelectArgs, error) {
 	trimmed := strings.TrimPrefix(name, mcpSelectPrefix)
 	parts := strings.Split(trimmed, ".")
 	if len(parts) != 3 {
@@ -1409,7 +1421,6 @@ func parseSelectToolName(name string) (mcpSelectArgs, error) {
 	if !validatePathSegments(parts...) {
 		return mcpSelectArgs{}, fmt.Errorf("invalid select tool name: %s", name)
 	}
-	limit := mcpMaxRows
 	if limit < 1 {
 		limit = mcpMaxRows
 	}

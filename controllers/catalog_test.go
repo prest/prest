@@ -23,8 +23,12 @@ import (
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/config"
+	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
+	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/rowbudget"
 	prestscanner "github.com/prest/prest/v2/scanner"
+	"github.com/prest/prest/v2/template"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -70,7 +74,7 @@ func TestCatalogHandler_ListDatabases_Success(t *testing.T) {
 	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil)
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
-	executor.EXPECT().Query(gomock.Any()).Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"datname":"prest-test"}]`))
 
@@ -107,7 +111,7 @@ func TestCatalogHandler_ListDatabases_WithOptions(t *testing.T) {
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("ORDER BY datname DESC", nil)
 	catalog.EXPECT().DatabaseOrderBy("ORDER BY datname DESC", false).Return("ORDER BY datname DESC")
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("LIMIT 5", nil)
-	executor.EXPECT().Query(gomock.Any(), "prest").Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest").Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"datname":"prest"}]`))
 
@@ -137,7 +141,7 @@ func TestCatalogHandler_ListDatabases_QueryError(t *testing.T) {
 	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil)
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
-	executor.EXPECT().Query(gomock.Any()).Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(errors.New("query failed"))
 
 	h := NewCatalogHandler(Deps{Catalog: catalog, Builder: builder, Executor: executor})
@@ -165,7 +169,7 @@ func TestCatalogHandler_ListSchemas_Success(t *testing.T) {
 	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil)
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
-	executor.EXPECT().Query(gomock.Any(), "public").Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "public").Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"nspname":"public"}]`))
 
@@ -194,7 +198,7 @@ func TestCatalogHandler_ListSchemas_WithOptions(t *testing.T) {
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("ORDER BY nspname DESC", nil)
 	catalog.EXPECT().SchemaOrderBy("ORDER BY nspname DESC", false).Return("ORDER BY nspname DESC")
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("LIMIT 10", nil)
-	executor.EXPECT().Query(gomock.Any(), "public").Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "public").Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"nspname":"public"}]`))
 
@@ -220,8 +224,7 @@ func TestCatalogHandler_ListTables_Success(t *testing.T) {
 	catalog.EXPECT().TableWhere("").Return("")
 	catalog.EXPECT().TableOrderBy("").Return("")
 	catalog.EXPECT().TableClause().Return("SELECT tablename FROM pg_tables")
-	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
-	executor.EXPECT().Query(gomock.Any()).Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"schemaname":"public","tablename":"users"}]`))
 
@@ -247,8 +250,7 @@ func TestCatalogHandler_ListTables_WithOptions(t *testing.T) {
 	catalog.EXPECT().TableWhere("").Return("WHERE has_schema_privilege(n.nspname, 'USAGE')")
 	catalog.EXPECT().TableOrderBy("").Return("ORDER BY 1, 2")
 	catalog.EXPECT().TableClause().Return("SELECT tablename FROM pg_tables")
-	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("LIMIT 1 OFFSET 0", nil)
-	executor.EXPECT().Query(gomock.Any()).DoAndReturn(func(sql string, _ ...interface{}) adapters.Scanner {
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, sql string, _ ...interface{}) adapters.Scanner {
 		require.Equal(t, "SELECT tablename FROM pg_tables WHERE has_schema_privilege(n.nspname, 'USAGE') ORDER BY 1, 2", sql)
 		return scanner
 	})
@@ -301,7 +303,6 @@ func TestCatalogHandler_ListTablesByDatabaseAndSchema_Success(t *testing.T) {
 	catalog.EXPECT().SchemaTablesWhere("").Return(" AND schemaname=$2")
 	catalog.EXPECT().SchemaTablesClause().Return("SELECT tablename FROM pg_tables WHERE table_catalog=$1")
 	catalog.EXPECT().SchemaTablesOrderBy("").Return("")
-	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest-test", "public").Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"schema":"public","name":"users"}]`))
@@ -330,7 +331,6 @@ func TestCatalogHandler_ListTablesByDatabaseAndSchema_WithOptions(t *testing.T) 
 	catalog.EXPECT().SchemaTablesWhere("").Return(" AND schemaname=$2")
 	catalog.EXPECT().SchemaTablesClause().Return("SELECT tablename FROM pg_tables WHERE table_catalog=$1")
 	catalog.EXPECT().SchemaTablesOrderBy("").Return(" ORDER BY tablename ASC")
-	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("LIMIT 5 OFFSET 5", nil)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest-test", "public").DoAndReturn(
 		func(_ context.Context, sql string, _ ...interface{}) adapters.Scanner {
 			require.Equal(t, "SELECT tablename FROM pg_tables WHERE table_catalog=$1 AND schemaname=$2 ORDER BY tablename ASC", sql)
@@ -413,6 +413,72 @@ func TestCatalogHandler_ListDatabases_RegistryMode(t *testing.T) {
 	]`, rec.Body.String())
 }
 
+func TestCatalogRegistryDatabasesMaxRows(t *testing.T) {
+	t.Parallel()
+
+	newHandler := func(t *testing.T, maxRows int, shopLookups, analyticsLookups int) *CatalogHandler {
+		ctrl := gomock.NewController(t)
+		shop := mockgen.NewMockAdapter(ctrl)
+		shop.EXPECT().PhysicalName("shop").Return("shop_prod").Times(shopLookups)
+		analytics := mockgen.NewMockAdapter(ctrl)
+		analytics.EXPECT().PhysicalName("analytics").Return("warehouse").Times(analyticsLookups)
+		reg := registry.NewRegistry()
+		require.NoError(t, reg.Register("shop", shop))
+		require.NoError(t, reg.Register("analytics", analytics))
+		return NewCatalogHandler(Deps{
+			Catalog:         mockgen.NewMockCatalogQuerier(ctrl),
+			Builder:         mockgen.NewMockRequestQueryBuilder(ctrl),
+			Executor:        mockgen.NewMockQueryExecutor(ctrl),
+			AdapterRegistry: reg,
+			RegistryMode:    true,
+			MaxRows:         maxRows,
+		})
+	}
+	get := func(h *CatalogHandler, query string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ListDatabases(rec, httptest.NewRequest(http.MethodGet, "/databases"+query, nil))
+		return rec
+	}
+
+	t.Run("cap", func(t *testing.T) {
+		t.Parallel()
+		rec := get(newHandler(t, 1, 0, 1), "")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `[{"datname":"analytics","name":"analytics","physical_name":"warehouse"}]`, rec.Body.String())
+	})
+
+	t.Run("window", func(t *testing.T) {
+		t.Parallel()
+		rec := get(newHandler(t, 5, 1, 0), "?_page=2&_page_size=1")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `[{"datname":"shop","name":"shop","physical_name":"shop_prod"}]`, rec.Body.String())
+
+		for _, q := range []string{"?_page_size=0", "?_page=3&_page_size=1"} {
+			rec := get(newHandler(t, 5, 0, 0), q)
+			require.Equal(t, http.StatusOK, rec.Code, q)
+			require.JSONEq(t, `[]`, rec.Body.String(), q)
+		}
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string]string{
+			"?_page_size=abc":            template.ErrInvalidPageSize.Error(),
+			"?_page_size=6":              template.ErrInvalidPageSize.Error(),
+			"?_page_size=-1":             template.ErrInvalidPageSize.Error(),
+			"?_page=x":                   template.ErrInvalidPage.Error(),
+			"?_page_size=1&_page_size=2": template.ErrInvalidPageSize.Error(),
+		}
+		for q, msg := range cases {
+			rec := get(newHandler(t, 5, 0, 0), q)
+			require.Equal(t, http.StatusBadRequest, rec.Code, q)
+			require.Contains(t, rec.Body.String(), msg, q)
+			require.NotContains(t, rec.Body.String(), "shop", q)
+			require.NotContains(t, rec.Body.String(), "analytics", q)
+		}
+	})
+}
+
 // A registry without registry mode (no registry mode) keeps
 // querying the server catalog.
 func TestCatalogHandler_ListDatabases_RegistryWithoutRegistryMode(t *testing.T) {
@@ -432,7 +498,7 @@ func TestCatalogHandler_ListDatabases_RegistryWithoutRegistryMode(t *testing.T) 
 	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil)
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
-	executor.EXPECT().Query(gomock.Any()).Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(`[{"datname":"prest-test"}]`))
 
@@ -462,7 +528,7 @@ func TestCatalogHandler_ListDatabases_Unavailable(t *testing.T) {
 	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil)
 	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil)
 	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
-	executor.EXPECT().Query(gomock.Any()).Return(scanner)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(dialError()).AnyTimes()
 
 	h := NewCatalogHandler(Deps{Catalog: catalog, Builder: builder, Executor: executor})
@@ -529,7 +595,6 @@ func TestCatalogHandler_ListTablesByDatabaseAndSchema_ExposeTablesAllowed(t *tes
 			catalog.EXPECT().SchemaTablesWhere("").Return(" AND schemaname=$2")
 			catalog.EXPECT().SchemaTablesClause().Return("SELECT tablename FROM pg_tables WHERE table_catalog=$1")
 			catalog.EXPECT().SchemaTablesOrderBy("").Return("")
-			builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
 			executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest-test", "public").Return(scanner)
 			scanner.EXPECT().Err().Return(nil)
 			scanner.EXPECT().Bytes().Return([]byte(`[{"schema":"public","name":"users"}]`))
@@ -564,6 +629,7 @@ type catalogFilterFixture struct {
 	catalog  *mockgen.MockCatalogQuerier
 	builder  *mockgen.MockRequestQueryBuilder
 	executor *mockgen.MockQueryExecutor
+	maxRows  int
 
 	mu      sync.Mutex
 	results map[string]cannedResult
@@ -595,7 +661,7 @@ func newCatalogFilterFixture(t *testing.T) *catalogFilterFixture {
 	f.catalog.EXPECT().SchemaTablesOrderBy("").Return(" ORDER BY name").AnyTimes()
 	f.catalog.EXPECT().SchemaClause(gomock.Any()).Return("SELECT schemas", false).AnyTimes()
 	f.catalog.EXPECT().SchemaOrderBy("", false).Return(" ORDER BY schema_name").AnyTimes()
-	f.executor.EXPECT().Query(gomock.Any()).DoAndReturn(func(sql string, values ...interface{}) adapters.Scanner {
+	f.executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, sql string, values ...interface{}) adapters.Scanner {
 		return f.answer(sql, values)
 	}).AnyTimes()
 	f.executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), "prest-test", "public").DoAndReturn(
@@ -658,6 +724,313 @@ func (f *catalogFilterFixture) handler(perms adapters.PermissionsChecker, restri
 		Perms:          perms,
 		PGDatabase:     "prest-test",
 		AccessRestrict: restrict,
+		MaxRows:        f.maxRows,
+	})
+}
+
+func TestCatalogTablesMaxRows(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFilterFixture(t)
+	f.maxRows = 3
+	f.respond("SELECT tables", maxRowsTables(5), nil)
+	rec := httptest.NewRecorder()
+	f.handler(permsDeciding(f.ctrl, "prest-test", "alice", allowAll), true).ListTables(rec, tablesRequest("", "alice"))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, []string{"t1", "t2", "t3"}, bodyValues(t, rec.Body.Bytes(), "name"))
+}
+
+func TestCatalogSchemaTablesMaxRows(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFilterFixture(t)
+	f.maxRows = 3
+	f.respond("SELECT schema_tables", maxRowsTables(5), nil)
+	rec := httptest.NewRecorder()
+	f.handler(permsDeciding(f.ctrl, "prest-test", "alice", allowAll), true).ListTablesByDatabaseAndSchema(rec, schemaTablesRequest("", "alice"))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, []string{"t1", "t2", "t3"}, bodyValues(t, rec.Body.Bytes(), "name"))
+}
+
+func TestCatalogRestrictedSchemasMaxRows(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFilterFixture(t)
+	f.maxRows = 3
+	schemas := make([]map[string]string, 0, 5)
+	tables := make([]map[string]string, 0, 5)
+	for i := 1; i <= 5; i++ {
+		name := fmt.Sprintf("s%d", i)
+		schemas = append(schemas, map[string]string{"schema_name": name})
+		tables = append(tables, map[string]string{"schema": name, "name": "t"})
+	}
+	rawSchemas, _ := json.Marshal(schemas)
+	rawTables, _ := json.Marshal(tables)
+	f.respond("SELECT schemas", string(rawSchemas), nil)
+	f.respond("SELECT tables", string(rawTables), nil)
+	rec := httptest.NewRecorder()
+	f.handler(permsDeciding(f.ctrl, "prest-test", "alice", allowAll), true).ListSchemas(rec, schemasRequest("", "alice"))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, []string{"s1", "s2", "s3"}, bodyValues(t, rec.Body.Bytes(), "schema_name"))
+}
+
+func budgetCatalogHandler(f *catalogFilterFixture, fake *budgetFake, restrict bool) *CatalogHandler {
+	return NewCatalogHandler(Deps{
+		Catalog:        f.catalog,
+		Builder:        f.builder,
+		Executor:       fake,
+		DB:             mockDatabaseRegistry(f.ctrl),
+		Perms:          permsDeciding(f.ctrl, "prest-test", "alice", allowAll),
+		PGDatabase:     "prest-test",
+		AccessRestrict: restrict,
+		MaxRows:        1000,
+	})
+}
+
+func schemaNameRows(n int) []map[string]any {
+	rows := make([]map[string]any, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, map[string]any{"schema_name": fmt.Sprintf("s%d", i)})
+	}
+	return rows
+}
+
+func publicTableRows(n int) []map[string]any {
+	rows := make([]map[string]any, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, map[string]any{"schema": "s0", "name": fmt.Sprintf("t%d", i)})
+	}
+	return rows
+}
+
+func TestCatalogRestrictedSchemasRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		schemas      int
+		tables       int
+		wantStatus   int
+		wantRemained int
+	}{
+		{"three plus three over a budget of five is refused", 3, 3, http.StatusBadRequest, 2},
+		{"two plus two inside a budget of five is served", 2, 2, http.StatusOK, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newCatalogFilterFixture(t)
+			fake := newBudgetFake(t)
+			fake.queries["SELECT schemas"] = budgetRows{rows: schemaNameRows(tc.schemas)}
+			fake.queries["SELECT tables"] = budgetRows{rows: publicTableRows(tc.tables)}
+			req, budget := withRequestBudget(schemasRequest("", "alice"), 5)
+			rec := httptest.NewRecorder()
+
+			budgetCatalogHandler(f, fake, true).ListSchemas(rec, req)
+
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			if tc.wantStatus == http.StatusBadRequest {
+				require.Contains(t, rec.Body.String(), dberr.ErrTooManyRows.Error())
+			}
+			require.Equal(t, tc.wantRemained, budget.Remaining())
+			require.Len(t, fake.contexts(), 2)
+			for _, ctx := range fake.contexts() {
+				got, ok := rowbudget.FromContext(ctx)
+				require.True(t, ok)
+				require.Same(t, budget, got)
+			}
+		})
+	}
+}
+
+func TestCatalogListingRefusesOverBudget(t *testing.T) {
+	t.Parallel()
+
+	routes := map[string]struct {
+		prefix string
+		call   func(h *CatalogHandler, w http.ResponseWriter, r *http.Request)
+		req    func() *http.Request
+	}{
+		"tables": {"SELECT tables", func(h *CatalogHandler, w http.ResponseWriter, r *http.Request) { h.ListTables(w, r) },
+			func() *http.Request { return tablesRequest("", "alice") }},
+		"schema tables": {"SELECT schema_tables", func(h *CatalogHandler, w http.ResponseWriter, r *http.Request) {
+			h.ListTablesByDatabaseAndSchema(w, r)
+		}, func() *http.Request { return schemaTablesRequest("", "alice") }},
+		"restricted schemas first statement": {"SELECT schemas", func(h *CatalogHandler, w http.ResponseWriter, r *http.Request) { h.ListSchemas(w, r) },
+			func() *http.Request { return schemasRequest("", "alice") }},
+	}
+	for name, route := range routes {
+		t.Run(name+" over budget is refused", func(t *testing.T) {
+			t.Parallel()
+
+			f := newCatalogFilterFixture(t)
+			fake := newBudgetFake(t)
+			fake.queries[route.prefix] = budgetRows{rows: publicTableRows(6)}
+			req, _ := withRequestBudget(route.req(), 5)
+			rec := httptest.NewRecorder()
+
+			route.call(budgetCatalogHandler(f, fake, true), rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), dberr.ErrTooManyRows.Error())
+		})
+		t.Run(name+" other sink error keeps the empty list", func(t *testing.T) {
+			t.Parallel()
+
+			f := newCatalogFilterFixture(t)
+			fake := newBudgetFake(t)
+			fake.queries[route.prefix] = budgetRows{err: errors.New("connection reset")}
+			req, _ := withRequestBudget(route.req(), 5)
+			rec := httptest.NewRecorder()
+
+			route.call(budgetCatalogHandler(f, fake, true), rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.JSONEq(t, `[]`, rec.Body.String())
+		})
+	}
+}
+
+func TestCatalogRestrictedSchemasSecondStatementOtherError(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFilterFixture(t)
+	fake := newBudgetFake(t)
+	fake.queries["SELECT schemas"] = budgetRows{rows: schemaNameRows(2)}
+	fake.queries["SELECT tables"] = budgetRows{err: errors.New("connection reset")}
+	req, _ := withRequestBudget(schemasRequest("", "alice"), 5)
+	rec := httptest.NewRecorder()
+
+	budgetCatalogHandler(f, fake, true).ListSchemas(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, `[]`, rec.Body.String())
+}
+
+func TestCatalogUsesCtxSinks(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFilterFixture(t)
+	f.allowBuilderClauses(nil)
+	f.catalog.EXPECT().DatabaseClause(gomock.Any()).Return("SELECT dbs", false).AnyTimes()
+	f.catalog.EXPECT().DatabaseWhere("").Return("").AnyTimes()
+	f.catalog.EXPECT().DatabaseOrderBy("", false).Return("").AnyTimes()
+	fake := newBudgetFake(t)
+	fake.queries["SELECT dbs"] = budgetRows{rows: syntheticRows(1, "datname")}
+	fake.queries["SELECT schemas"] = budgetRows{rows: schemaNameRows(1)}
+	fake.queries["SELECT tables"] = budgetRows{rows: publicTableRows(1)}
+	h := budgetCatalogHandler(f, fake, false)
+
+	req, budget := withRequestBudget(httptest.NewRequest(http.MethodGet, "/databases", nil), 100)
+	rec := httptest.NewRecorder()
+	h.ListDatabases(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	req, _ = withRequestBudget(httptest.NewRequest(http.MethodGet, "/schemas", nil), 100)
+	rec = httptest.NewRecorder()
+	h.ListSchemas(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	req, _ = withRequestBudget(tablesRequest("", "alice"), 100)
+	rec = httptest.NewRecorder()
+	budgetCatalogHandler(f, fake, true).ListTables(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	require.Empty(t, fake.plainCalls)
+	ctxs := fake.contexts()
+	require.Len(t, ctxs, 3)
+	for _, ctx := range ctxs {
+		_, ok := rowbudget.FromContext(ctx)
+		require.True(t, ok)
+		require.Nil(t, ctx.Value(pctx.DBNameKey))
+	}
+	require.Less(t, budget.Remaining(), 100)
+}
+
+func maxRowsTables(n int) string {
+	rows := make([]map[string]string, 0, n)
+	for i := 1; i <= n; i++ {
+		rows = append(rows, map[string]string{"schema": "public", "name": fmt.Sprintf("t%d", i)})
+	}
+	raw, _ := json.Marshal(rows)
+	return string(raw)
+}
+
+func TestCatalogOversizePageRefused(t *testing.T) {
+	t.Parallel()
+
+	listings := map[string]func(h *CatalogHandler, w http.ResponseWriter, query string){
+		"tables": func(h *CatalogHandler, w http.ResponseWriter, query string) {
+			h.ListTables(w, tablesRequest(query, "alice"))
+		},
+		"schema tables": func(h *CatalogHandler, w http.ResponseWriter, query string) {
+			h.ListTablesByDatabaseAndSchema(w, schemaTablesRequest(query, "alice"))
+		},
+		"schemas": func(h *CatalogHandler, w http.ResponseWriter, query string) {
+			h.ListSchemas(w, schemasRequest(query, "alice"))
+		},
+	}
+	queries := []string{
+		"_page_size=4611686018427387904",
+		"_page=3&_page_size=4611686018427387904",
+		"_page=9223372036854775807&_page_size=2",
+		"_page_size=10&_page_size=11",
+	}
+	for name, call := range listings {
+		for _, query := range queries {
+			t.Run(name+"/"+query, func(t *testing.T) {
+				t.Parallel()
+				f := newCatalogFilterFixture(t)
+				rec := httptest.NewRecorder()
+				call(f.handler(mockgen.NewMockPermissionsChecker(f.ctrl), true), rec, query)
+
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.NotContains(t, rec.Body.String(), "4611686018427387904")
+				require.Empty(t, f.statements())
+			})
+		}
+	}
+}
+
+func TestCatalogListingReadsPagingOnce(t *testing.T) {
+	t.Parallel()
+
+	newHandler := func(ctrl *gomock.Controller) (*CatalogHandler, *mockgen.MockQueryExecutor) {
+		catalog := mockgen.NewMockCatalogQuerier(ctrl)
+		catalog.EXPECT().TableClause().Return("SELECT tables").AnyTimes()
+		catalog.EXPECT().TableWhere("").Return("").AnyTimes()
+		catalog.EXPECT().TableOrderBy("").Return("").AnyTimes()
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		return NewCatalogHandler(Deps{
+			Catalog:    catalog,
+			Builder:    mockgen.NewMockRequestQueryBuilder(ctrl),
+			Executor:   executor,
+			DB:         mockDatabaseRegistry(ctrl),
+			Perms:      mockgen.NewMockPermissionsChecker(ctrl),
+			PGDatabase: "prest-test",
+		}), executor
+	}
+
+	t.Run("refuses a bad size without the builder", func(t *testing.T) {
+		t.Parallel()
+		h, _ := newHandler(gomock.NewController(t))
+		rec := httptest.NewRecorder()
+		h.ListTables(rec, tablesRequest("_page_size=x", "alice"))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("lists without the builder", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		h, executor := newHandler(ctrl)
+		executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(&prestscanner.PrestScanner{Buff: bytes.NewBufferString(`[]`)})
+		rec := httptest.NewRecorder()
+		h.ListTables(rec, tablesRequest("", "alice"))
+		require.Equal(t, http.StatusOK, rec.Code)
 	})
 }
 
@@ -1187,7 +1560,7 @@ func TestCatalogHandler_UsesRequestAdapterChecker(t *testing.T) {
 	selected.EXPECT().TableClause().Return("SELECT tables").AnyTimes()
 	selected.EXPECT().TableWhere("").Return("").AnyTimes()
 	selected.EXPECT().TableOrderBy("").Return("").AnyTimes()
-	selected.EXPECT().Query(gomock.Any()).Return(&prestscanner.PrestScanner{
+	selected.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(&prestscanner.PrestScanner{
 		Buff: bytes.NewBufferString(`[{"schema":"public","name":"customers"},{"schema":"public","name":"secret_tokens"}]`),
 	})
 	selected.EXPECT().TablePermissions("prest-test", "public", gomock.Any(), "read", "alice").DoAndReturn(
@@ -1282,12 +1655,10 @@ func TestCatalogHandler_PaginatesAfterFilter(t *testing.T) {
 		{"_page=3&_page_size=1", []string{}},
 		{"_page=1", []string{"b_ok", "d_ok"}},
 		{"", []string{"b_ok", "d_ok"}},
-		{"_page_size=1", []string{"b_ok", "d_ok"}},
+		{"_page_size=1", []string{"b_ok"}},
 		{"_page=0&_page_size=1", []string{"b_ok"}},
 		{"_page=-4&_page_size=1", []string{"b_ok"}},
 		{"_page=1&_page_size=0", []string{}},
-		{"_page=9223372036854775807&_page_size=2", []string{}},
-		{"_page=3&_page_size=4611686018427387904", []string{}},
 	}
 
 	for name, rt := range routes {
@@ -1451,8 +1822,8 @@ func TestCatalogHandler_ListSchemas_QueryErrorWithRestrict(t *testing.T) {
 	require.Len(t, f.statements(), 1)
 }
 
-// A bad _page still answers 400 from PaginateIfPossible on every listing,
-// before any SQL runs or any row is filtered.
+// A bad _page still answers 400 on every listing, from the one window parser
+// and without the builder's PaginateIfPossible, before any SQL runs.
 func TestCatalogHandler_Listings_BadPageIs400(t *testing.T) {
 	t.Parallel()
 
@@ -1474,7 +1845,6 @@ func TestCatalogHandler_Listings_BadPageIs400(t *testing.T) {
 			builder.EXPECT().WhereByRequest(gomock.Any(), gomock.Any()).Return("", nil, nil).AnyTimes()
 			builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil).AnyTimes()
 			builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil).AnyTimes()
-			builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", errors.New(`strconv.Atoi: parsing "x": invalid syntax`))
 			catalog := mockgen.NewMockCatalogQuerier(ctrl)
 			catalog.EXPECT().TableClause().Return("SELECT tables").AnyTimes()
 			catalog.EXPECT().TableWhere("").Return("").AnyTimes()
@@ -1738,7 +2108,7 @@ func FuzzListingQueryErrorReadsAsEmpty(f *testing.F) {
 			require.NotContains(t, hit.body, errText)
 		}
 		parsed := httptest.NewRequest(http.MethodGet, "/?"+query, nil)
-		_, windowErr := requestRowWindow(parsed)
+		_, windowErr := requestRowWindow(parsed, 10000)
 		_, parseErr := parseListingQuery(parsed.URL.Query(), columnsFor(route.route))
 		if reject || windowErr != nil || parseErr != nil {
 			require.Equal(t, http.StatusBadRequest, hit.status)

@@ -72,6 +72,43 @@ WHERE NOT EXISTS (SELECT 1 FROM test7 WHERE name = 'gopher');
 INSERT INTO test7 (name, surname)
 SELECT 'gopher2', 'x'
 WHERE NOT EXISTS (SELECT 1 FROM test7 WHERE name = 'gopher2');
+-- One row above the default http.max_rows (10000), so the cap is observable.
+-- max_rows_write_seed backs the RETURNING-over-cap refusal tests.
+SET SESSION cte_max_recursion_depth = 20000;
+CREATE TABLE IF NOT EXISTS max_rows_seed (
+  id INT PRIMARY KEY,
+  grp INT,
+  ts DATETIME
+);
+INSERT INTO max_rows_seed (id, grp, ts)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 10001
+)
+SELECT n, n % 10, TIMESTAMP('2026-01-01 00:00:00') + INTERVAL n MINUTE FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM max_rows_seed);
+CREATE TABLE IF NOT EXISTS max_rows_write_seed (
+  id INT PRIMARY KEY,
+  flag INT DEFAULT 0
+);
+INSERT INTO max_rows_write_seed (id)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 10001
+)
+SELECT n FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM max_rows_write_seed);
+-- VARCHAR key with only non-numeric values: MySQL compares such a key with the
+-- integer a JSON boolean binds to (false -> 0) numerically, so every row here
+-- matches `id = 0`. Backs the insert read-back bound test.
+CREATE TABLE IF NOT EXISTS readback_keys (
+  id VARCHAR(64) PRIMARY KEY,
+  v VARCHAR(64)
+);
+INSERT INTO readback_keys (id, v)
+SELECT k, CONCAT('seed-', k) FROM (
+  SELECT 'alpha' AS k UNION ALL SELECT 'beta' UNION ALL SELECT 'gamma'
+  UNION ALL SELECT 'delta' UNION ALL SELECT 'epsilon' UNION ALL SELECT 'zeta'
+) seeds
+WHERE NOT EXISTS (SELECT 1 FROM readback_keys);
 SQL
 
 mysql -h "$host" -P "$port" -u "${PREST_PG_USER}" other <<'SQL'

@@ -905,3 +905,26 @@ func TestBuntSetConnectError(t *testing.T) {
 		cfg.BuntSet("/prest/public/test", "value")
 	})
 }
+
+func TestBuntCacheKeyScopedByMaxRows(t *testing.T) {
+	t.Parallel()
+
+	const key = "/prest/public/scoped"
+	cfg := buntCacheConfig(t)
+	cfg.KeyScope = "max_rows=10000"
+	cfg.BuntSet(key, `[{"a":1}]`)
+
+	same := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet(key, same))
+	require.JSONEq(t, `[{"a":1}]`, same.Body.String())
+
+	other := *cfg
+	other.KeyScope = "max_rows=500"
+	miss := httptest.NewRecorder()
+	require.False(t, other.BuntGet(key, miss))
+	require.Empty(t, miss.Body.String())
+
+	unscoped := *cfg
+	unscoped.KeyScope = ""
+	require.False(t, unscoped.BuntGet(key, httptest.NewRecorder()))
+}

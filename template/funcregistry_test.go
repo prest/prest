@@ -1,6 +1,8 @@
 package template
 
 import (
+	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"text/template"
@@ -115,29 +117,94 @@ func TestUnEscape(t *testing.T) {
 func TestLimitOffset(t *testing.T) {
 	t.Parallel()
 
-	funcs := &FuncRegistry{TemplateData: map[string]interface{}{}}
+	funcs := &FuncRegistry{TemplateData: map[string]interface{}{}, MaxRows: DefaultMaxRows}
 	cases := []struct {
 		name, page, size, expected string
+		wantErr                    bool
 	}{
 		// first page starts at offset 0; OFFSET must be a literal for MySQL
-		{"first page", "1", "10", "LIMIT 10 OFFSET 0"},
-		{"third page", "3", "5", "LIMIT 5 OFFSET 10"},
+		{"first page", "1", "10", "LIMIT 10 OFFSET 0", false},
+		{"third page", "3", "5", "LIMIT 5 OFFSET 10", false},
 		// page below 1 is clamped to the first page
-		{"page zero", "0", "10", "LIMIT 10 OFFSET 0"},
-		{"negative page", "-4", "10", "LIMIT 10 OFFSET 0"},
-		// invalid input renders nothing
-		{"negative size", "1", "-1", ""},
-		{"non numeric page", "a", "10", ""},
-		{"non numeric size", "1", "a", ""},
+		{"page zero", "0", "10", "LIMIT 10 OFFSET 0", false},
+		{"negative page", "-4", "10", "LIMIT 10 OFFSET 0", false},
+		// invalid input is an error, never an empty clause
+		{"negative size", "1", "-1", "", true},
+		{"non numeric page", "a", "10", "", true},
+		{"non numeric size", "1", "a", "", true},
 	}
 	for _, tc := range cases {
-		if value := funcs.limitOffset(tc.page, tc.size); value != tc.expected {
-			t.Errorf("%s: expected '%s', but got '%s'", tc.name, tc.expected, value)
+		value, err := funcs.limitOffset(tc.page, tc.size)
+		if (err != nil) != tc.wantErr || value != tc.expected {
+			t.Errorf("%s: expected '%s' (err %v), but got '%s', %v", tc.name, tc.expected, tc.wantErr, value, err)
 		}
 	}
 
 	if _, err := LimitOffset("1", "-1"); err == nil {
 		t.Error("expected error for negative page size")
+	}
+}
+
+func TestLimitOffsetOverflowRefused(t *testing.T) {
+	t.Parallel()
+
+	if _, err := LimitOffsetMax("9223372036854775807", "2", DefaultMaxRows); !errors.Is(err, ErrInvalidPage) {
+		t.Fatalf("LimitOffsetMax err = %v", err)
+	}
+	if _, _, err := PageWindow(url.Values{"_page": {"9223372036854775807"}, "_page_size": {"2"}}, DefaultMaxRows); !errors.Is(err, ErrInvalidPage) {
+		t.Fatalf("PageWindow err = %v", err)
+	}
+}
+
+func TestLimitOffsetMaxRows(t *testing.T) {
+	t.Parallel()
+
+	if _, err := LimitOffsetMax("1", "10001", 10000); !errors.Is(err, ErrInvalidPageSize) {
+		t.Fatalf("oversize err = %v", err)
+	}
+	if got, err := LimitOffsetMax("2", "10", 10000); err != nil || got != "LIMIT 10 OFFSET 10" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := LimitOffsetMax("1", "10", 0); err == nil {
+		t.Fatal("maxRows 0 must be refused")
+	}
+	if _, err := LimitOffset("1", "10001"); err == nil {
+		t.Fatal("LimitOffset must cap at DefaultMaxRows")
+	}
+	if got, err := LimitOffset("2", "10"); err != nil || got != "LIMIT 10 OFFSET 10" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := LimitOffsetMax("x", "10", 10000); !errors.Is(err, ErrInvalidPage) {
+		t.Fatalf("bad page err = %v", err)
+	}
+	if _, err := LimitOffsetMax("1", "", 10000); !errors.Is(err, ErrInvalidPageSize) {
+		t.Fatalf("empty size err = %v", err)
+	}
+}
+
+func TestFuncRegistryLimitOffsetMaxRows(t *testing.T) {
+	t.Parallel()
+
+	render := func(maxRows int, text string) (string, error) {
+		fr := &FuncRegistry{TemplateData: map[string]interface{}{}, MaxRows: maxRows}
+		tpl, err := template.New("q").Funcs(fr.RegistryAllFuncs()).Parse(text)
+		if err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		err = tpl.Execute(&sb, nil)
+		return sb.String(), err
+	}
+
+	if _, err := render(10000, `{{limitOffset "1" "20000"}}`); err == nil {
+		t.Fatal("oversize must abort the render")
+	}
+	if _, err := render(0, `{{limitOffset "1" "10"}}`); err == nil {
+		t.Fatal("unset MaxRows must abort the render")
+	}
+	got, err := render(10000, `{{limitOffset "2" "10"}}`)
+	if err != nil || got != "LIMIT 10 OFFSET 10" {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 

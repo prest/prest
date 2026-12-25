@@ -26,8 +26,10 @@ import (
 	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/prest/prest/v2/scanner"
 	"github.com/prest/prest/v2/template"
 
@@ -43,12 +45,6 @@ type postgres struct {
 	stmts   *Stmt
 	stmtsMu sync.Mutex
 }
-
-const (
-	pageNumberKey   = "_page"
-	pageSizeKey     = "_page_size"
-	defaultPageSize = 10
-)
 
 var removeOperatorRegex *regexp.Regexp
 var insertTableNameQuotesRegex *regexp.Regexp
@@ -1068,35 +1064,79 @@ func (adapter *postgres) CountByRequest(req *http.Request) (countQuery string, e
 //
 // allows setting timeout
 func (adapter *postgres) QueryCtx(ctx context.Context, SQL string, params ...interface{}) (sc adapters.Scanner) {
+	if copyRefused(SQL) {
+		return &scanner.PrestScanner{Error: errCopyStatement}
+	}
 	// use the db_name that was set on request to avoid runtime collisions
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	SQL = fmt.Sprintf("SELECT %s(s) FROM (%s) s", adapter.cfg.JSONAggType, SQL)
 	// The statement itself is deliberately not logged here. Script templates render
 	// request headers and query parameters directly into the SQL text before it
 	// reaches this function, so the string is caller-controlled data rather than a
 	// fixed pREST-built statement. INSERT/UPDATE/DELETE, which scripts cannot reach
 	// through this path, still log their SQL at debug level.
 	slog.Debug("generated SQL", "parameter_count", len(params))
+	if b, ok := rowbudget.FromContext(ctx); ok {
+		return adapter.budgetedQuery(ctx, db, b, SQL, params...)
+	}
+	wrapped := adapter.cappedAggregate(SQL)
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
-		return adapter.query(ctx, db, tx, SQL, params...)
+		sc, _ := adapter.query(ctx, db, tx, SQL, wrapped, false, params...)
+		return sc
 	})
+}
+
+func (adapter *postgres) budgetedQuery(ctx context.Context, db *sqlx.DB, b *rowbudget.Budget, SQL string, params ...interface{}) adapters.Scanner {
+	granted, err := b.Reserve(adapter.cfg.MaxRows())
+	if err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
+	wrapped := budgetedSQL(adapter.cfg.JSONAggType, SQL, len(params))
+	args := append(append(make([]interface{}, 0, len(params)+2), params...), granted+1, granted)
+	used := 0
+	sc := adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		sc, n := adapter.query(ctx, db, tx, SQL, wrapped, true, args...)
+		if sc.Err() == nil && n > granted {
+			return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
+		}
+		used = n
+		return sc
+	})
+	if sc.Err() != nil {
+		_ = b.Settle(granted, 0)
+		return sc
+	}
+	if err := b.Settle(granted, used); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
+	return sc
+}
+
+func budgetedSQL(aggType, SQL string, nParams int) string {
+	return fmt.Sprintf("WITH prest_capped AS (SELECT * FROM (%s\n) s LIMIT $%d) "+
+		"SELECT (SELECT %s(c.*) FROM (SELECT * FROM prest_capped LIMIT $%d) c), "+
+		"(SELECT count(*) FROM prest_capped)", SQL, nParams+1, aggType, nParams+2)
 }
 
 // query runs the aggregated SELECT built by QueryCtx on tx, or on db when tx
 // is nil.
-func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
-	p, release, err := adapter.acquireCachedStmt(ctx, db, tx, SQL)
+func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bare, SQL string, counted bool, params ...interface{}) (adapters.Scanner, int) {
+	p, release, err := adapter.acquireGuardedStmt(ctx, db, tx, bare, SQL)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
-		return &scanner.PrestScanner{Error: err}
+		return &scanner.PrestScanner{Error: err}, 0
 	}
 	defer release()
 	var jsonData []byte
-	err = p.QueryRowContext(ctx, params...).Scan(&jsonData)
+	var n int
+	dest := []interface{}{&jsonData}
+	if counted {
+		dest = append(dest, &n)
+	}
+	err = p.QueryRowContext(ctx, params...).Scan(dest...)
 	if len(jsonData) == 0 {
 		jsonData = []byte("[]")
 	}
@@ -1104,20 +1144,22 @@ func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL
 		Error:   err,
 		Buff:    bytes.NewBuffer(jsonData),
 		IsQuery: true,
-	}
+	}, n
 }
 
 func (adapter *postgres) Query(SQL string, params ...interface{}) (sc adapters.Scanner) {
+	if copyRefused(SQL) {
+		return &scanner.PrestScanner{Error: errCopyStatement}
+	}
 	db, err := adapter.conn.Get()
 	if err != nil {
 		logErr(slog.LevelInfo, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	SQL = fmt.Sprintf("SELECT %s(s) FROM (%s) s", adapter.cfg.JSONAggType, SQL)
 	// Not logged, for the same reason as QueryCtx above: scripts render request
 	// data into this statement before it arrives.
 	slog.Debug("generated SQL", "parameter_count", len(params))
-	p, release, err := adapter.acquireCachedStmt(context.Background(), db, nil, SQL)
+	p, release, err := adapter.acquireGuardedStmt(context.Background(), db, nil, SQL, adapter.cappedAggregate(SQL))
 	if err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
@@ -1132,6 +1174,10 @@ func (adapter *postgres) Query(SQL string, params ...interface{}) (sc adapters.S
 		Buff:    bytes.NewBuffer(jsonData),
 		IsQuery: true,
 	}
+}
+
+func (adapter *postgres) cappedAggregate(SQL string) string {
+	return fmt.Sprintf("SELECT %s(s.*) FROM (SELECT * FROM (%s) s LIMIT %d) s", adapter.cfg.JSONAggType, SQL, adapter.cfg.MaxRows())
 }
 
 // QueryCount process queries with count
@@ -1206,23 +1252,7 @@ func (adapter *postgres) queryCount(ctx context.Context, db *sqlx.DB, tx *sql.Tx
 
 // PaginateIfPossible when passing non-valid paging parameters (conversion to integer) the query will be made with default value
 func (adapter *postgres) PaginateIfPossible(r *http.Request) (paginatedQuery string, err error) {
-	values := r.URL.Query()
-	if _, ok := values[pageNumberKey]; !ok {
-		paginatedQuery = ""
-		return
-	}
-	pageNumber, err := strconv.Atoi(values[pageNumberKey][0])
-	if err != nil {
-		return
-	}
-	pageSize := defaultPageSize
-	if size, ok := values[pageSizeKey]; ok {
-		pageSize, err = strconv.Atoi(size[0])
-		if err != nil {
-			return
-		}
-	}
-	return template.LimitOffset(fmt.Sprint(pageNumber), fmt.Sprint(pageSize))
+	return template.Paginate(r.URL.Query(), adapter.cfg.MaxRows())
 }
 
 // BatchInsertCopy execute batch insert sql into a table unsing copy
@@ -1378,42 +1408,7 @@ func (adapter *postgres) BatchInsertValues(SQL string, values ...interface{}) (s
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	stmt, release, err := adapter.fullInsert(context.Background(), db, nil, SQL)
-	if err != nil {
-		logErr(slog.LevelError, "log details", err)
-		return &scanner.PrestScanner{Error: err}
-	}
-	defer release()
-	jsonData := []byte("[")
-	rows, err := stmt.Query(batchvalues.BoundValues(values)...)
-	if err != nil {
-		logErr(slog.LevelError, "log details", err)
-		return &scanner.PrestScanner{Error: err}
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err = rows.Err(); err != nil {
-			logErr(slog.LevelError, "log details", err)
-			return &scanner.PrestScanner{Error: err}
-		}
-		var data []byte
-		err = rows.Scan(&data)
-		if err != nil {
-			logErr(slog.LevelError, "log details", err)
-			return &scanner.PrestScanner{Error: err}
-		}
-		if !bytes.Equal(jsonData, []byte("[")) {
-			obj := fmt.Sprintf("%s,%s", jsonData, data)
-			jsonData = []byte(obj)
-			continue
-		}
-		jsonData = append(jsonData, data...)
-	}
-	jsonData = append(jsonData, byte(']'))
-	return &scanner.PrestScanner{
-		Buff:    bytes.NewBuffer(jsonData),
-		IsQuery: true,
-	}
+	return adapter.batchInsertValues(context.Background(), db, nil, SQL, values...)
 }
 
 // BatchInsertValuesCtx execute batch insert sql into a table unsing multi values
@@ -1431,54 +1426,82 @@ func (adapter *postgres) BatchInsertValuesCtx(ctx context.Context, SQL string, v
 // batchInsertValues runs the multi-row INSERT of BatchInsertValuesCtx on tx,
 // or on db when tx is nil.
 func (adapter *postgres) batchInsertValues(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, values ...interface{}) adapters.Scanner {
-	stmt, release, err := adapter.fullInsert(ctx, db, tx, SQL)
+	return adapter.fullInsert(ctx, db, tx, SQL, batchvalues.BoundValues(values), func(objects [][]byte) adapters.Scanner {
+		jsonData := append([]byte("["), bytes.Join(objects, []byte(","))...)
+		jsonData = append(jsonData, ']')
+		return &scanner.PrestScanner{
+			Buff:    bytes.NewBuffer(jsonData),
+			IsQuery: true,
+		}
+	})
+}
+
+func (adapter *postgres) fullInsert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params []interface{}, encode func(objects [][]byte) adapters.Scanner) adapters.Scanner {
+	maxRows := adapter.cfg.MaxRows()
+	capped, err := insertReturningSQL(SQL, maxRows)
+	if err != nil {
+		logErr(slog.LevelError, "log details", err)
+		return &scanner.PrestScanner{Error: err}
+	}
+	if tx != nil {
+		return adapter.queryInsert(ctx, tx, capped, maxRows, params, encode)
+	}
+	own, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		logErr(slog.LevelError, "could not begin transaction", err)
+		return &scanner.PrestScanner{Error: err}
+	}
+	return finishTx(own, adapter.queryInsert(ctx, own, capped, maxRows, params, encode))
+}
+
+func (adapter *postgres) queryInsert(ctx context.Context, tx *sql.Tx, SQL string, maxRows int, params []interface{}, encode func(objects [][]byte) adapters.Scanner) adapters.Scanner {
+	stmt, release, err := adapter.acquireUncachedStmt(ctx, nil, tx, SQL)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer release()
-	jsonData := []byte("[")
-	rows, err := stmt.QueryContext(ctx, batchvalues.BoundValues(values)...)
+	rows, err := stmt.QueryContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer rows.Close()
+	var objects [][]byte
 	for rows.Next() {
-		if err = rows.Err(); err != nil {
+		var count int64
+		var object []byte
+		if err = rows.Scan(&count, &object); err != nil {
 			logErr(slog.LevelError, "log details", err)
 			return &scanner.PrestScanner{Error: err}
 		}
-		var data []byte
-		err = rows.Scan(&data)
-		if err != nil {
-			logErr(slog.LevelError, "log details", err)
-			return &scanner.PrestScanner{Error: err}
+		if count > int64(maxRows) {
+			return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
 		}
-		if !bytes.Equal(jsonData, []byte("[")) {
-			obj := fmt.Sprintf("%s,%s", jsonData, data)
-			jsonData = []byte(obj)
+		if count == 0 {
 			continue
 		}
-		jsonData = append(jsonData, data...)
+		objects = append(objects, object)
 	}
-	jsonData = append(jsonData, byte(']'))
-	return &scanner.PrestScanner{
-		Buff:    bytes.NewBuffer(jsonData),
-		IsQuery: true,
+	if err = rows.Err(); err != nil {
+		logErr(slog.LevelError, "log details", err)
+		return &scanner.PrestScanner{Error: err}
 	}
+	return encode(objects)
 }
 
-func (adapter *postgres) fullInsert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string) (*sql.Stmt, func(), error) {
+func insertReturningSQL(SQL string, maxRows int) (string, error) {
 	tableName := insertTableNameQuotesRegex.FindStringSubmatch(SQL)
 	if len(tableName) < 2 {
 		tableName = insertTableNameRegex.FindStringSubmatch(SQL)
 		if len(tableName) < 2 {
-			return nil, nil, ErrNoTableName
+			return "", ErrNoTableName
 		}
 	}
-	SQL = fmt.Sprintf(`%s RETURNING row_to_json("%s")`, SQL, tableName[2])
-	return adapter.acquireCachedStmt(ctx, db, tx, SQL)
+	return fmt.Sprintf(`WITH prest_insert AS (%s RETURNING row_to_json("%s") AS j) `+
+		`SELECT c.n, r.j FROM (SELECT count(*) AS n FROM prest_insert) c `+
+		`LEFT JOIN LATERAL (SELECT j FROM prest_insert LIMIT %d) r ON c.n <= %d`,
+		SQL, tableName[2], maxRows, maxRows), nil
 }
 
 // Insert execute insert sql into a table
@@ -1509,19 +1532,13 @@ func (adapter *postgres) InsertWithTransaction(tx *sql.Tx, SQL string, params ..
 }
 
 func (adapter *postgres) insert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
-	stmt, release, err := adapter.fullInsert(ctx, db, tx, SQL)
-	if err != nil {
-		logErr(slog.LevelError, "log details", err)
-		return &scanner.PrestScanner{Error: err}
-	}
-	defer release()
 	slog.Debug("generated SQL", "parameter_count", len(params))
-	var jsonData []byte
-	err = stmt.QueryRowContext(ctx, params...).Scan(&jsonData)
-	return &scanner.PrestScanner{
-		Error: err,
-		Buff:  bytes.NewBuffer(jsonData),
-	}
+	return adapter.fullInsert(ctx, db, tx, SQL, params, func(objects [][]byte) adapters.Scanner {
+		if len(objects) == 0 {
+			return &scanner.PrestScanner{Error: sql.ErrNoRows, Buff: &bytes.Buffer{}}
+		}
+		return &scanner.PrestScanner{Buff: bytes.NewBuffer(objects[0])}
+	})
 }
 
 // Delete execute delete sql into a table
@@ -1553,6 +1570,9 @@ func (adapter *postgres) DeleteWithTransaction(tx *sql.Tx, SQL string, params ..
 
 func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
+	if strings.Contains(SQL, "RETURNING") {
+		return adapter.returning(ctx, db, tx, SQL, params...)
+	}
 	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
 	if err != nil {
 		logErr(slog.LevelError, "could not prepare sql", err)
@@ -1560,9 +1580,6 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer release()
-	if strings.Contains(SQL, "RETURNING") {
-		return queryReturning(ctx, stmt, SQL, params...)
-	}
 	var result sql.Result
 	var rowsAffected int64
 	result, err = stmt.ExecContext(ctx, params...)
@@ -1589,7 +1606,15 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 // encodes the returned rows as a JSON array. A statement that fails, whether
 // when it starts (a constraint violation, a value of the wrong type) or while
 // its rows are read, is reported through the scanner like the Exec path does.
-func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...interface{}) adapters.Scanner {
+func (adapter *postgres) queryReturning(ctx context.Context, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+	maxRows := adapter.cfg.MaxRows()
+	stmt, release, err := adapter.acquireUncachedStmt(ctx, nil, tx, returningSQL(SQL, maxRows))
+	if err != nil {
+		logErr(slog.LevelError, "could not prepare sql", err)
+		logFailedSQL(SQL)
+		return &scanner.PrestScanner{Error: err}
+	}
+	defer release()
 	rows, err := stmt.QueryContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "could not execute sql", err)
@@ -1598,29 +1623,39 @@ func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...i
 	}
 	defer rows.Close()
 	cols, err := rows.Columns()
+	if err == nil && len(cols) == 0 {
+		err = errReturningShape
+	}
 	if err != nil {
 		logErr(slog.LevelError, "could not read returned columns", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	var data []map[string]interface{}
 	for rows.Next() {
+		var count int64
 		columns := make([]interface{}, len(cols))
 		columnPointers := make([]interface{}, len(cols))
-		for i := range columns {
+		columnPointers[0] = &count
+		for i := 1; i < len(columns); i++ {
 			columnPointers[i] = &columns[i]
 		}
 		if err = rows.Scan(columnPointers...); err != nil {
 			logErr(slog.LevelError, "row scan error", err)
 			return &scanner.PrestScanner{Error: err}
 		}
+		if count > int64(maxRows) {
+			return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
+		}
+		if count == 0 {
+			continue
+		}
 		m := make(map[string]interface{})
-		for i, colName := range cols {
-			val := columnPointers[i].(*interface{})
-			switch (*val).(type) {
+		for i := 1; i < len(cols); i++ {
+			switch v := columns[i].(type) {
 			case []uint8:
-				m[colName] = string((*val).([]byte))
+				m[cols[i]] = string(v)
 			default:
-				m[colName] = *val
+				m[cols[i]] = v
 			}
 		}
 		data = append(data, m)
@@ -1635,6 +1670,23 @@ func queryReturning(ctx context.Context, stmt *sql.Stmt, SQL string, params ...i
 		Error: err,
 		Buff:  bytes.NewBuffer(jsonData),
 	}
+}
+
+func (adapter *postgres) returning(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+	if tx != nil {
+		return adapter.queryReturning(ctx, tx, SQL, params...)
+	}
+	own, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		logErr(slog.LevelError, "could not begin transaction", err)
+		return &scanner.PrestScanner{Error: err}
+	}
+	return finishTx(own, adapter.queryReturning(ctx, own, SQL, params...))
+}
+
+func returningSQL(SQL string, maxRows int) string {
+	return fmt.Sprintf("WITH prest_returning AS (%s) SELECT c.n, r.* FROM (SELECT count(*) AS n FROM prest_returning) c "+
+		"LEFT JOIN LATERAL (SELECT * FROM prest_returning LIMIT %d) r ON c.n <= %d", SQL, maxRows, maxRows)
 }
 
 // Update execute update sql into a table
@@ -1665,6 +1717,10 @@ func (adapter *postgres) UpdateWithTransaction(tx *sql.Tx, SQL string, params ..
 }
 
 func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
+	if strings.Contains(SQL, "RETURNING") {
+		slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
+		return adapter.returning(ctx, db, tx, SQL, params...)
+	}
 	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
 	if err != nil {
 		logErr(slog.LevelError, "could not prepare sql", err)
@@ -1673,9 +1729,6 @@ func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	}
 	defer release()
 	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
-	if strings.Contains(SQL, "RETURNING") {
-		return queryReturning(ctx, stmt, SQL, params...)
-	}
 	var result sql.Result
 	var rowsAffected int64
 	result, err = stmt.ExecContext(ctx, params...)

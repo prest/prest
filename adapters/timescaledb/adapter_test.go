@@ -19,6 +19,32 @@ func testAdapter() adapters.Adapter {
 	return New(cfg)
 }
 
+// The timescaledb adapter inherits the postgres paging cap unchanged.
+func TestTimescalePaginateMaxRows(t *testing.T) {
+	t.Parallel()
+
+	a := testAdapter()
+
+	req, err := http.NewRequest(http.MethodGet, "/db/public/metrics", nil)
+	require.NoError(t, err)
+	page, err := a.PaginateIfPossible(req)
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10000 OFFSET 0", page)
+
+	req, err = http.NewRequest(http.MethodGet, "/db/public/metrics?_page_size=10001", nil)
+	require.NoError(t, err)
+	page, err = a.PaginateIfPossible(req)
+	require.Error(t, err)
+	require.Empty(t, page)
+
+	capped := New(&config.Prest{HTTPMaxRows: 25})
+	req, err = http.NewRequest(http.MethodGet, "/db/public/metrics", nil)
+	require.NoError(t, err)
+	page, err = capped.PaginateIfPossible(req)
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 25 OFFSET 0", page)
+}
+
 func TestAdapterImplementsOptionalDBInterfaces(t *testing.T) {
 	t.Parallel()
 
@@ -211,7 +237,8 @@ func TestTimescaleStmtBounded(t *testing.T) {
 
 	texts := []string{"SELECT 1", "SELECT 2", "SELECT 3"}
 	for i, q := range texts {
-		prep := mock.ExpectPrepare("SELECT json_agg(s) FROM (" + q + ") s")
+		mock.ExpectPrepare(q).WillBeClosed()
+		prep := mock.ExpectPrepare("SELECT json_agg(s.*) FROM (SELECT * FROM (" + q + ") s LIMIT 10000) s")
 		if i == 0 {
 			prep.WillBeClosed()
 		}

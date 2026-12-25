@@ -178,7 +178,7 @@ func TestBatchInsertCopyDefaultMarkers(t *testing.T) {
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
 		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
-	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?)").
+	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?) LIMIT 2").
 		WithArgs(int64(10), int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "qty"}).AddRow(int64(10), "a", int64(1)).AddRow(int64(11), "b", int64(2)))
 	mock.ExpectCommit()
@@ -199,7 +199,7 @@ func TestBatchInsertValuesDefaultMarkers(t *testing.T) {
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
 		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
-	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?)").
+	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?) LIMIT 2").
 		WithArgs(int64(10), int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "qty"}).AddRow(int64(10), "a", int64(1)).AddRow(int64(11), "b", int64(2)))
 	mock.ExpectCommit()

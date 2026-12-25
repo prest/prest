@@ -41,5 +41,8 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 | `pg.request_settings` not a boolean | Warn and leave request settings off |
 | `cache.maxentries` / `cache.maxbytes` `<= 0` or invalid | Warn and use the default (10000 / 67108864); never unlimited |
 | `cache.time` or `cache.endpoints[].time` `<= 0` | Warn and keep it; nothing is stored for that scope (not raised to the default, which would start caching) |
+| `http.max_rows` missing or empty | 10000. There is no unlimited value |
+| `http.max_rows` 0, negative or unparsable | Warn and use 10000; a bad value must not switch the row cap off |
+| `http.max_rows` above 2147483647 | Warn and use 10000, so `granted+1` can never overflow |
 
 Update this table when the behavior changes.

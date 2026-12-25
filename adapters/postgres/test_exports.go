@@ -126,3 +126,30 @@ func InjectDBExported(a adapters.Adapter, db *sqlx.DB) error {
 	p.conn.InjectDBForTest(p.conn.GetURI(name), db)
 	return nil
 }
+
+func SessionExecExported(ctx context.Context, a adapters.Adapter, sql string) error {
+	p, ok := a.(*postgres)
+	if !ok {
+		return ErrNotPostgresAdapter
+	}
+	db, err := p.dbFromCtx(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, sql)
+	return err
+}
+
+func SessionValueExported(ctx context.Context, a adapters.Adapter, sql string) (string, error) {
+	p, ok := a.(*postgres)
+	if !ok {
+		return "", ErrNotPostgresAdapter
+	}
+	db, err := p.dbFromCtx(ctx)
+	if err != nil {
+		return "", err
+	}
+	var v string
+	err = db.QueryRowContext(ctx, sql).Scan(&v)
+	return v, err
+}

@@ -178,11 +178,9 @@ func TestRegisterRoutes_AuthEnabled_ValidTokenReachesCatalogHandler(t *testing.T
 	f := newTestRouter(t, true)
 	f.builder.EXPECT().WhereByRequest(gomock.Any(), gomock.Any()).
 		Return("", nil, errors.New("builder stub")).Times(2)
-	f.builder.EXPECT().PaginateIfPossible(gomock.Any()).
-		Return("", errors.New("builder stub")).Times(1)
 	token := signRouterTestJWT(t, "alice")
 
-	for _, target := range []string{"/databases", "/schemas", "/tables"} {
+	for _, target := range []string{"/databases", "/schemas", "/tables?_page_size=x"} {
 		rec := serve(f, http.MethodGet, target, token)
 		require.Equal(t, http.StatusBadRequest, rec.Code, "%s body: %s", target, rec.Body.String())
 	}
@@ -197,7 +195,6 @@ func TestRegisterRoutes_AuthEnabled_ListingHidesDeniedTables(t *testing.T) {
 	token := signRouterTestJWT(t, "alice")
 
 	f.db.EXPECT().IsRegistered("prest-test").Return(true).AnyTimes()
-	f.builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil)
 	f.catalog.EXPECT().SchemaTablesClause().Return("SELECT schema_tables")
 	f.catalog.EXPECT().SchemaTablesWhere("").Return(" WHERE c=$1 AND s=$2")
 	f.catalog.EXPECT().SchemaTablesOrderBy("").Return(" ORDER BY name")
@@ -273,11 +270,9 @@ func TestRegisterRoutes_AuthDisabled_CatalogRoutesOpen(t *testing.T) {
 			},
 		},
 		{
-			description: "list tables reaches handler -> 400 from pagination stub",
-			target:      "/tables",
-			setup: func(f *routerFixture) {
-				f.builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", errors.New("stub"))
-			},
+			description: "list tables reaches handler -> 400 from refused page size",
+			target:      "/tables?_page_size=x",
+			setup:       func(f *routerFixture) {},
 		},
 		{
 			description: "list tables by database/schema reaches handler -> 400 unregistered db",

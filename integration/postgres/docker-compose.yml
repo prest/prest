@@ -161,6 +161,28 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/_health || exit 1"]
       <<: *prestd-healthcheck
 
+  prestd-budget:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest.toml
+      PREST_PG_DATABASE: prest-budget
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/prest-budget?sslmode=disable
+      PREST_JWT_DEFAULT: "false"
+      PREST_CACHE_ENABLED: "false"
+      PREST_ACCESS_RESTRICT: "false"
+      PREST_GUARD_ENABLED: "false"
+      PREST_HTTP_MAX_ROWS: "20"
+      PREST_HTTP_PORT: "3017"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3017/_health || exit 1"]
+      <<: *prestd-healthcheck
+
   prestd-multicluster:
     <<: *prestd-service
     depends_on:
@@ -612,6 +634,8 @@ services:
         condition: service_healthy
       prestd-guard-policy:
         condition: service_healthy
+      prestd-budget:
+        condition: service_healthy
     environment:
       <<: *prest-env
       PREST_CONF: /workspace/testdata/prest.toml
@@ -642,6 +666,7 @@ services:
       PREST_GUARD_STORE_DOWN_TEST_URL: http://prestd-guard-store-down:3013
       PREST_GUARD_PASSIVE_STORE_DOWN_TEST_URL: http://prestd-guard-passive-store-down:3014
       PREST_GUARD_POLICY_TEST_URL: http://prestd-guard-policy:3015
+      PREST_IT_BUDGET_URL: http://prestd-budget:3017
     command: ["bash", "-x", "./testdata/runtest.sh", "./integration/suites/...", "./integration/postgres/..."]
 
 volumes:

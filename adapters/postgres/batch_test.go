@@ -77,12 +77,14 @@ func TestBatchInsertValuesCtx_DropsDefaultMarkers(t *testing.T) {
 	adapter, defaultMock, ctxMock := withSQLMocks(t)
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
 	sql := `INSERT INTO "test"."public"."users"("a","b") VALUES($1,DEFAULT),(DEFAULT,$2)`
+	ctxMock.ExpectBegin()
 	ctxMock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("x", "y").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).
-			AddRow([]byte(`{"a":"x"}`)).
-			AddRow([]byte(`{"b":"y"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+			AddRow(int64(2), []byte(`{"a":"x"}`)).
+			AddRow(int64(2), []byte(`{"b":"y"}`)))
+	ctxMock.ExpectCommit()
 
 	sc := adapter.BatchInsertValuesCtx(ctx, sql, "x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y")
 	require.NoError(t, sc.Err())
@@ -95,11 +97,13 @@ func TestBatchInsertValuesCtx_DropsDefaultMarkers(t *testing.T) {
 func TestBatchInsertValues_DropsDefaultMarkers(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 	sql := `INSERT INTO "test"."public"."users"("a","b") VALUES($1,DEFAULT),(DEFAULT,$2)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("x", "y").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).
-			AddRow([]byte(`{"a":"x"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+			AddRow(int64(1), []byte(`{"a":"x"}`)))
+	mock.ExpectCommit()
 
 	sc := adapter.BatchInsertValues(sql, "x", batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, "y")
 	require.NoError(t, sc.Err())

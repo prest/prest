@@ -29,53 +29,23 @@ func logFailedSQL(sql string) {
 
 // WriteSQL perform INSERT's, UPDATE's, DELETE's operations
 func (adapter *postgres) WriteSQL(sql string, values []interface{}) (sc adapters.Scanner) {
+	if copyRefused(sql) {
+		return &scanner.PrestScanner{Error: errUncountedWriteRows}
+	}
 	db, err := adapter.conn.Get()
 	if err != nil {
 		slog.Error("connection get error", "err", logsafe.Error(err))
 		sc = &scanner.PrestScanner{Error: fmt.Errorf("connection get error: %w", err)}
 		return
 	}
-	stmt, release, err := adapter.acquireUncachedStmt(context.Background(), db, nil, sql)
-	if err != nil {
-		slog.Error("could not prepare sql", "err", logsafe.Error(err))
-		sc = &scanner.PrestScanner{Error: fmt.Errorf("could not prepare sql: %w", err)}
-		return
-	}
-	defer release()
-
-	valuesAux := make([]interface{}, 0, len(values))
-	for i := 0; i < len(values); i++ {
-		valuesAux = append(valuesAux, values[i])
-	}
-
-	result, err := stmt.Exec(valuesAux...)
-	if err != nil {
-		slog.Error("could not execute sql", "err", logsafe.Error(err))
-		err = fmt.Errorf("could not peform sql: %w", err)
-		sc = &scanner.PrestScanner{Error: err}
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		err = fmt.Errorf("could not rows affected: %v", err)
-		sc = &scanner.PrestScanner{Error: err}
-		return
-	}
-
-	data := make(map[string]interface{})
-	data["rows_affected"] = rowsAffected
-	var resultByte []byte
-	resultByte, err = json.Marshal(data)
-	sc = &scanner.PrestScanner{
-		Error: err,
-		Buff:  bytes.NewBuffer(resultByte),
-	}
-	return
+	return adapter.writeSQL(context.Background(), db, nil, sql, values)
 }
 
 // WriteSQLCtx perform INSERT's, UPDATE's, DELETE's operations
 func (adapter *postgres) WriteSQLCtx(ctx context.Context, SQL string, values []interface{}) (sc adapters.Scanner) {
+	if copyRefused(SQL) {
+		return &scanner.PrestScanner{Error: errUncountedWriteRows}
+	}
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
 		slog.Error("connection get error", "err", logsafe.Error(err))
@@ -90,43 +60,43 @@ func (adapter *postgres) WriteSQLCtx(ctx context.Context, SQL string, values []i
 // writeSQL runs the write statement of WriteSQLCtx on tx, or on db when tx is
 // nil.
 func (adapter *postgres) writeSQL(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, values []interface{}) (sc adapters.Scanner) {
-	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
-	if err != nil {
-		slog.Error("could not prepare sql", "err", logsafe.Error(err))
-		sc = &scanner.PrestScanner{Error: fmt.Errorf("could not prepare sql: %w", err)}
-		return
+	if copyRefused(SQL) {
+		return &scanner.PrestScanner{Error: errUncountedWriteRows}
 	}
-	defer release()
-
+	s, closeSession, err := openSession(ctx, db, tx)
+	if err != nil {
+		return &scanner.PrestScanner{Error: describeFailed(err)}
+	}
+	defer closeSession()
 	valuesAux := make([]interface{}, 0, len(values))
 	for i := 0; i < len(values); i++ {
 		valuesAux = append(valuesAux, values[i])
 	}
 
-	result, err := stmt.ExecContext(ctx, valuesAux...)
+	count, release, err := prepareWriteCount(ctx, s, tx, SQL)
 	if err != nil {
-		slog.Error("could not execute sql", "err", logsafe.Error(err))
-		err = fmt.Errorf("could not peform sql: %w", err)
-		sc = &scanner.PrestScanner{Error: err}
-		return
+		return &scanner.PrestScanner{Error: err}
 	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		err = fmt.Errorf("could not rows affected: %v", err)
-		sc = &scanner.PrestScanner{Error: err}
-		return
+	if count != nil {
+		defer release()
+		var n int64
+		if err = count.QueryRowContext(ctx, valuesAux...).Scan(&n); err != nil {
+			slog.Error("could not execute sql", "err", logsafe.Error(err))
+			return &scanner.PrestScanner{Error: fmt.Errorf("could not peform sql: %w", err)}
+		}
+		return rowsAffectedScanner(n)
 	}
+	return execFallback(ctx, s, tx, SQL, valuesAux)
+}
 
+func rowsAffectedScanner(rowsAffected int64) adapters.Scanner {
 	data := make(map[string]interface{})
 	data["rows_affected"] = rowsAffected
-	var resultByte []byte
-	resultByte, err = json.Marshal(data)
-	sc = &scanner.PrestScanner{
+	resultByte, err := json.Marshal(data)
+	return &scanner.PrestScanner{
 		Error: err,
 		Buff:  bytes.NewBuffer(resultByte),
 	}
-	return
 }
 
 // ExecuteScripts run sql templates created by users

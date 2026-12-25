@@ -3,7 +3,6 @@ package template
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"text/template"
 
@@ -26,6 +25,7 @@ const (
 type FuncRegistry struct {
 	TemplateData map[string]interface{}
 	Args         []interface{}
+	MaxRows      int
 	next         int
 
 	// Unscreened request values, reachable only through the binding helpers.
@@ -122,33 +122,21 @@ func (fr *FuncRegistry) split(orig, sep string) (values []string) {
 }
 
 // LimitOffset create and format limit query (offset, SQL ANSI) with literal values
-func LimitOffset(pageNumberStr, pageSizeStr string) (paginatedQuery string, err error) {
-	pageNumber, err := strconv.Atoi(pageNumberStr)
-	if err != nil {
-		return
-	}
-	pageSize, err := strconv.Atoi(pageSizeStr)
-	if err != nil {
-		return
-	}
-	if pageSize < 0 {
-		err = fmt.Errorf("invalid page size: %d", pageSize)
-		return
-	}
-	if pageNumber < 1 {
-		pageNumber = 1
-	}
-	// OFFSET is computed here: MySQL rejects an expression in OFFSET.
-	paginatedQuery = fmt.Sprintf("LIMIT %d OFFSET %d", pageSize, (pageNumber-1)*pageSize)
-	return
+func LimitOffset(pageNumberStr, pageSizeStr string) (string, error) {
+	return LimitOffsetMax(pageNumberStr, pageSizeStr, DefaultMaxRows)
 }
 
-func (fr *FuncRegistry) limitOffset(pageNumber, pageSize string) (value string) {
-	value, err := LimitOffset(pageNumber, pageSize)
+// OFFSET is computed here: MySQL rejects an expression in OFFSET.
+func LimitOffsetMax(pageNumberStr, pageSizeStr string, maxRows int) (string, error) {
+	offset, limit, err := window(&pageNumberStr, &pageSizeStr, maxRows)
 	if err != nil {
-		value = ""
+		return "", err
 	}
-	return
+	return clause(offset, limit), nil
+}
+
+func (fr *FuncRegistry) limitOffset(pageNumber, pageSize string) (string, error) {
+	return LimitOffsetMax(pageNumber, pageSize, fr.MaxRows)
 }
 
 // boundValue resolves the value to bind for key.

@@ -52,6 +52,14 @@ func TestNewDepsFromConfig(t *testing.T) {
 	require.True(t, NewCatalogHandler(deps).restrict)
 }
 
+func TestNewDepsFromConfigMaxRows(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 7, NewDepsFromConfig(&config.Prest{HTTPMaxRows: 7}).MaxRows)
+	require.Equal(t, 10000, NewDepsFromConfig(&config.Prest{}).MaxRows)
+	require.Equal(t, 10000, NewDepsFromConfig(&config.Prest{HTTPMaxRows: -3}).MaxRows)
+}
+
 func TestNewDepsFromConfig_CacheDisabled(t *testing.T) {
 	t.Parallel()
 

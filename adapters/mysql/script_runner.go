@@ -117,6 +117,7 @@ func queryLookupAliases(database string) []string {
 
 func (a *Adapter) ParseScriptTemplate(name, content string, templateData map[string]interface{}) (string, []interface{}, error) {
 	funcs := template.NewMySQLFuncRegistry(templateData)
+	funcs.MaxRows = a.cfg.MaxRows()
 	tpl := gotemplate.New(name).Funcs(funcs.RegistryAllFuncs())
 	tpl, err := tpl.Parse(content)
 	if err != nil {

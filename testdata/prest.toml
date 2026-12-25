@@ -243,6 +243,11 @@ name = "pg_tables"
 permissions = ["read"]
 fields = ["schemaname", "tablename"]
 
+[[access.tables]]
+name = "max_rows_seed"
+permissions = ["read"]
+fields = ["id","grp","ts"]
+
 [[access.users]]
 name = "foo_read"
 [[access.users.tables]]

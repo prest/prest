@@ -259,7 +259,7 @@ func TestQueriesDatabase_IdentHelper(t *testing.T) {
 
 // TestQueriesDatabase_LimitOffset covers both limitOffset fixtures: the one taking
 // caller-supplied pagination and the one with literal arguments. The bad-pagination
-// case pins a sharp edge rather than a fix — the clause vanishes instead of erroring.
+// case pins the fail-closed behavior: the render aborts with 400.
 func TestQueriesDatabase_LimitOffset(t *testing.T) {
 	t.Parallel()
 	base := helpers.QueriesServerURL(t)
@@ -273,13 +273,12 @@ func TestQueriesDatabase_LimitOffset(t *testing.T) {
 	helpers.DoAuthRequest(t, base+"/_QUERIES/fulltable/limitoffset",
 		nil, http.MethodGet, token, http.StatusOK, "DBLimitOffsetLiteral", `"name"`)
 
-	// Non-numeric page: the clause is dropped rather than erroring, and every row
-	// comes back. Documented-but-undesirable; pinned so it cannot change silently.
+	// Non-numeric page: expected to fail with 400 and return no rows,
+	// because the render aborts instead of dropping the LIMIT clause.
 	status, body := queriesRequest(t, http.MethodGet,
 		base+"/_QUERIES/fulltable/get_limitoffset_params?page=abc&size=1", token, nil)
-	require.Equal(t, http.StatusOK, status)
-	require.Contains(t, body, `"name"`,
-		"limitOffset drops the clause on a parse error, returning unpaginated rows")
+	require.Equal(t, http.StatusBadRequest, status)
+	require.NotContains(t, body, `"name"`, "a refused page must not return rows")
 }
 
 // TestQueriesDatabase_DefaultOrValue covers `defaultOrValue`, whose interaction with

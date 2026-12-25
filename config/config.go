@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/cache"
+	"github.com/prest/prest/v2/template"
 
 	"github.com/spf13/viper"
 )
@@ -18,6 +20,36 @@ const (
 	jsonAggDefault = "jsonb_agg"
 	jsonAgg        = "json_agg"
 )
+
+const DefaultHTTPMaxRows = template.DefaultMaxRows
+
+func EffectiveMaxRows(n int) int {
+	if n > 0 && n <= math.MaxInt32 {
+		return n
+	}
+	return DefaultHTTPMaxRows
+}
+
+func (c *Prest) MaxRows() int {
+	if c == nil {
+		return DefaultHTTPMaxRows
+	}
+	return EffectiveMaxRows(c.HTTPMaxRows)
+}
+
+func parseMaxRows(v *viper.Viper) int {
+	raw := strings.TrimSpace(v.GetString("http.max_rows"))
+	if raw == "" {
+		return DefaultHTTPMaxRows
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 || n > math.MaxInt32 {
+		slog.Warn("http.max_rows must be a positive integer up to 2147483647, using the default",
+			"key", "http.max_rows", "default", DefaultHTTPMaxRows)
+		return DefaultHTTPMaxRows
+	}
+	return n
+}
 
 // TablesConf informations
 
@@ -99,6 +131,7 @@ type Prest struct {
 	HTTPHost             string // HTTPHost Declare which http address the PREST used
 	HTTPPort             int    // HTTPPort Declare which http port the PREST used
 	HTTPTimeout          int
+	HTTPMaxRows          int
 	HTTPAllowedHosts     []string // http.allowed_hosts: Host header values served; nil serves every host, empty non-nil serves none
 	HTTPRequestIDHeader  string   // http.request_id_header: canonical header carrying the request ID; empty disables request IDs
 	PGHost               string
@@ -275,6 +308,7 @@ func setServerDefaults(v *viper.Viper) {
 	v.SetDefault("http.host", "0.0.0.0")
 	v.SetDefault("http.port", 3000)
 	v.SetDefault("http.timeout", 60)
+	v.SetDefault("http.max_rows", DefaultHTTPMaxRows)
 
 	v.SetDefault("json.agg.type", "jsonb_agg")
 
@@ -404,6 +438,7 @@ func parseHTTPConfig(v *viper.Viper, cfg *Prest) {
 	cfg.HTTPHost = v.GetString("http.host")
 	cfg.HTTPPort = v.GetInt("http.port")
 	cfg.HTTPTimeout = v.GetInt("http.timeout")
+	cfg.HTTPMaxRows = parseMaxRows(v)
 	cfg.HTTPAllowedHosts = parseAllowedHosts(v)
 	cfg.HTTPRequestIDHeader = parseRequestIDHeader(v)
 

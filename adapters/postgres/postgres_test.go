@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,11 +21,15 @@ import (
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"github.com/prest/prest/v2/access"
+	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/postgres/internal/connection"
 	"github.com/prest/prest/v2/adapters/postgres/statements"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1335,21 +1340,15 @@ func TestPaginateIfPossible(t *testing.T) {
 	adapter := testAdapter()
 
 	testCases := []struct {
-		name        string
-		url         string
-		expectEmpty bool
-		expectErr   bool
-		contains    []string
+		name      string
+		url       string
+		expectErr bool
+		contains  []string
 	}{
 		{
 			name:     "valid page and size",
 			url:      "/public/test?_page=1&_page_size=10",
 			contains: []string{"LIMIT", "OFFSET"},
-		},
-		{
-			name:        "missing page param",
-			url:         "/public/test?_page_size=10",
-			expectEmpty: true,
 		},
 		{
 			name:      "invalid page number",
@@ -1379,13 +1378,81 @@ func TestPaginateIfPossible(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if tc.expectEmpty {
-				require.Empty(t, page)
-				return
-			}
 			for _, fragment := range tc.contains {
 				require.Contains(t, page, fragment)
 			}
+		})
+	}
+}
+
+func paginate(t *testing.T, adapter *postgres, rawURL string) (string, error) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	require.NoError(t, err)
+	return adapter.PaginateIfPossible(req)
+}
+
+// An unpaged read is no longer unbounded: without _page the adapter still
+// emits a LIMIT equal to the configured maximum (10000 when unset).
+func TestPaginateDefaultLimit(t *testing.T) {
+	t.Parallel()
+
+	adapter := testAdapter()
+
+	page, err := paginate(t, adapter, "/public/test")
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10000 OFFSET 0", page)
+
+	page, err = paginate(t, adapter, "/public/test?_page_size=10")
+	require.NoError(t, err)
+	require.Contains(t, page, "OFFSET 0")
+}
+
+// The cap follows http.max_rows, and paged requests keep their window.
+func TestPaginateIfPossibleMaxRows(t *testing.T) {
+	t.Parallel()
+
+	cfg := defaultTestConf()
+	cfg.HTTPMaxRows = 50
+	adapter := testAdapter(cfg)
+
+	page, err := paginate(t, adapter, "/public/test")
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 50 OFFSET 0", page)
+
+	page, err = paginate(t, adapter, "/public/test?_page=3&_page_size=20")
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 20 OFFSET 40", page)
+
+	page, err = paginate(t, adapter, "/public/test?_page=2")
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10 OFFSET 10", page)
+}
+
+// Paging the adapter cannot honour within the cap is refused instead of being
+// coerced or wrapped around.
+func TestPaginateRefusesOversizePage(t *testing.T) {
+	t.Parallel()
+
+	adapter := testAdapter()
+
+	testCases := []struct {
+		description string
+		url         string
+	}{
+		{description: "page size above max with a page", url: "/public/test?_page=1&_page_size=10001"},
+		{description: "page size above max without a page", url: "/public/test?_page_size=10001"},
+		{description: "non-numeric page size", url: "/public/test?_page_size=x"},
+		{description: "offset that overflows int", url: "/public/test?_page=" + strconv.Itoa(int(^uint(0)>>1)) + "&_page_size=10"},
+		{description: "repeated page size", url: "/public/test?_page_size=10&_page_size=10001"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			page, err := paginate(t, adapter, tc.url)
+			require.Error(t, err)
+			require.Empty(t, page)
 		})
 	}
 }
@@ -2902,10 +2969,12 @@ func Test_postgres_delete(t *testing.T) {
 			name: "returning rows",
 			setup: func(t *testing.T) (*postgres, context.Context, *sqlx.DB, *sql.Tx) {
 				adapter, mock := withSQLMock(t)
+				mock.ExpectBegin()
 				mock.ExpectPrepare(`DELETE FROM`).
 					ExpectQuery().
 					WithArgs(1).
-					WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(1), "alice"))
+					WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(1), int64(1), "alice"))
+				mock.ExpectCommit()
 				db, err := adapter.DB()
 				require.NoError(t, err)
 				return adapter, context.Background(), db, nil
@@ -3078,10 +3147,12 @@ func Test_postgres_update(t *testing.T) {
 			name: "returning rows",
 			setup: func(t *testing.T) (*postgres, context.Context, *sqlx.DB, *sql.Tx) {
 				adapter, mock := withSQLMock(t)
+				mock.ExpectBegin()
 				mock.ExpectPrepare(`UPDATE "test"."public"."users"`).
 					ExpectQuery().
 					WithArgs("bob", 1).
-					WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(1), "bob"))
+					WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(1), int64(1), "bob"))
+				mock.ExpectCommit()
 				db, err := adapter.DB()
 				require.NoError(t, err)
 				return adapter, context.Background(), db, nil
@@ -3302,10 +3373,10 @@ func TestGetStmt(t *testing.T) {
 	withProcessCapacity(t, 2)
 	pg, mock, _ := withStmtSQLMock(t, true)
 	other, otherMock, _ := withStmtSQLMock(t, true)
-	otherMock.ExpectPrepare(aggSQL("SELECT 0")).ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
+	expectRead(otherMock, "SELECT 0").ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
 	require.NoError(t, other.QueryCtx(context.Background(), "SELECT 0").Err())
 	for _, q := range []string{"SELECT 1", "SELECT 2", "SELECT 3"} {
-		mock.ExpectPrepare(aggSQL(q)).ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
+		expectRead(mock, q).ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
 		require.NoError(t, pg.QueryCtx(context.Background(), q).Err())
 	}
 
@@ -3421,7 +3492,8 @@ func TestQuery_SuccessEmpty(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
-	mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+	expectBare(mock, "SELECT 1")
+	mock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT 1\) s`).
 		ExpectQuery().
 		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte{}))
 
@@ -3436,7 +3508,8 @@ func TestQuery_SuccessWithData(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
-	mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT \* FROM users\) s`).
+	expectBare(mock, "SELECT * FROM users")
+	mock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT \* FROM users\) s`).
 		ExpectQuery().
 		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[{"id":1}]`)))
 
@@ -3451,6 +3524,7 @@ func TestQuery_PrepareError(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
+	expectBare(mock, "SELECT 1")
 	mock.ExpectPrepare(`SELECT json_agg`).WillReturnError(errors.New("prepare failed"))
 
 	sc := adapter.Query("SELECT 1")
@@ -3464,6 +3538,7 @@ func TestQuery_ScanError(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
+	expectBare(mock, "SELECT 1")
 	mock.ExpectPrepare(`SELECT json_agg`).
 		ExpectQuery().
 		WillReturnError(errors.New("scan failed"))
@@ -3479,7 +3554,8 @@ func TestQueryCtx_WithDBNameKey(t *testing.T) {
 	adapter, defaultMock, ctxMock := withSQLMocks(t)
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
-	ctxMock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+	expectBare(ctxMock, "SELECT 1")
+	ctxMock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT 1\) s`).
 		ExpectQuery().
 		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
 
@@ -3496,10 +3572,12 @@ func TestInsert_Success(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 
 	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"alice"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(`{"name":"alice"}`)))
+	mock.ExpectCommit()
 
 	sc := adapter.Insert(sql, "alice")
 	require.NoError(t, sc.Err())
@@ -3513,7 +3591,9 @@ func TestInsert_PrepareError(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 
 	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO`).WillReturnError(errors.New("prepare failed"))
+	mock.ExpectRollback()
 
 	sc := adapter.Insert(sql, "alice")
 	require.Error(t, sc.Err())
@@ -3611,7 +3691,8 @@ func TestShowTable_Success(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
-	mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT table_schema`).
+	mock.ExpectPrepare(`^SELECT table_schema`)
+	mock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT table_schema`).
 		ExpectQuery().
 		WithArgs("users", "public").
 		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[{"column_name":"id"}]`)))
@@ -3646,7 +3727,10 @@ func TestQuery_WithStatementCache(t *testing.T) {
 	t.Cleanup(func() { adapter.conn.ResetPoolForTest() })
 	adapter.ClearStmt()
 	t.Cleanup(adapter.ClearStmt)
-	prep := mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`)
+	// The bare guard and the wrap are each prepared once; the second call
+	// finds both in the statement cache.
+	expectBare(mock, "SELECT 1")
+	prep := mock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT 1\) s`)
 	prep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
 	prep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
 
@@ -3664,9 +3748,11 @@ func TestQuery_WithStatementCachePerDatabase(t *testing.T) {
 	adapter, defaultMock, ctxMock := withSQLMocks(t)
 	adapter.getStmts().pgCache = true
 
-	sql := `SELECT json_agg\(s\) FROM \(SELECT 1\) s`
+	sql := `SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT 1\) s`
+	expectBare(defaultMock, "SELECT 1")
 	defaultPrep := defaultMock.ExpectPrepare(sql)
 	defaultPrep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+	expectBare(ctxMock, "SELECT 1")
 	ctxPrep := ctxMock.ExpectPrepare(sql)
 	ctxPrep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[2]`)))
 
@@ -3689,10 +3775,12 @@ func TestInsertCtx_Success(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
 	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	ctxMock.ExpectBegin()
 	ctxMock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"alice"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(`{"name":"alice"}`)))
+	ctxMock.ExpectCommit()
 
 	sc := adapter.InsertCtx(ctx, sql, "alice")
 	require.NoError(t, sc.Err())
@@ -3777,7 +3865,8 @@ func TestShowTableCtx_Success(t *testing.T) {
 	adapter, defaultMock, ctxMock := withSQLMocks(t)
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
-	ctxMock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT table_schema`).
+	ctxMock.ExpectPrepare(`^SELECT table_schema`)
+	ctxMock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT table_schema`).
 		ExpectQuery().
 		WithArgs("users", "public").
 		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[{"column_name":"id"}]`)))
@@ -3795,7 +3884,8 @@ func TestShowColumnsCtx_Success(t *testing.T) {
 	adapter, defaultMock, ctxMock := withSQLMocks(t)
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
-	ctxMock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT table_schema`).
+	ctxMock.ExpectPrepare(`^SELECT table_schema`)
+	ctxMock.ExpectPrepare(`SELECT json_agg\(s\.\*\) FROM \(SELECT \* FROM \(SELECT table_schema`).
 		ExpectQuery().
 		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[{"table_schema":"public","table_name":"users","column_name":"id"}]`)))
 
@@ -3842,7 +3932,7 @@ func TestInsertWithTransaction_Success(t *testing.T) {
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"alice"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(`{"name":"alice"}`)))
 
 	tx, err := adapter.GetTransaction()
 	require.NoError(t, err)
@@ -3898,12 +3988,14 @@ func TestBatchInsertValues_Success(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 
 	sql := `INSERT INTO "test"."public"."users"("name","age") VALUES($1,$2),($3,$4)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("a", 1, "b", 2).
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).
-			AddRow([]byte(`{"name":"a"}`)).
-			AddRow([]byte(`{"name":"b"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+			AddRow(int64(2), []byte(`{"name":"a"}`)).
+			AddRow(int64(2), []byte(`{"name":"b"}`)))
+	mock.ExpectCommit()
 
 	sc := adapter.BatchInsertValues(sql, "a", 1, "b", 2)
 	require.NoError(t, sc.Err())
@@ -3918,12 +4010,14 @@ func TestBatchInsertValuesCtx_Success(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
 	sql := `INSERT INTO "test"."public"."users"("name","age") VALUES($1,$2),($3,$4)`
+	ctxMock.ExpectBegin()
 	ctxMock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("a", 1, "b", 2).
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).
-			AddRow([]byte(`{"name":"a"}`)).
-			AddRow([]byte(`{"name":"b"}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+			AddRow(int64(2), []byte(`{"name":"a"}`)).
+			AddRow(int64(2), []byte(`{"name":"b"}`)))
+	ctxMock.ExpectCommit()
 
 	sc := adapter.BatchInsertValuesCtx(ctx, sql, "a", 1, "b", 2)
 	require.NoError(t, sc.Err())
@@ -3960,17 +4054,20 @@ func TestQueryCtx_PrepareError(t *testing.T) {
 	t.Parallel()
 
 	adapter, mock := withSQLMock(t)
+	expectBare(mock, "SELECT 1")
 	mock.ExpectPrepare(`SELECT json_agg`).WillReturnError(errors.New("prepare failed"))
 
 	sc := adapter.QueryCtx(context.Background(), "SELECT 1")
 	require.Error(t, sc.Err())
 	require.Contains(t, sc.Err().Error(), "prepare failed")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestQueryCtx_ScanError(t *testing.T) {
 	t.Parallel()
 
 	adapter, mock := withSQLMock(t)
+	expectBare(mock, "SELECT 1")
 	mock.ExpectPrepare(`SELECT json_agg`).
 		ExpectQuery().
 		WillReturnError(errors.New("scan failed"))
@@ -4072,10 +4169,13 @@ func TestBatchInsertValues_PrepareError(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).WillReturnError(errors.New("prepare failed"))
+	mock.ExpectRollback()
 
 	sc := adapter.BatchInsertValues(sql, "alice")
-	require.Error(t, sc.Err())
+	require.EqualError(t, sc.Err(), "prepare failed")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBatchInsertValues_QueryError(t *testing.T) {
@@ -4083,13 +4183,16 @@ func TestBatchInsertValues_QueryError(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice").
 		WillReturnError(errors.New("query failed"))
+	mock.ExpectRollback()
 
 	sc := adapter.BatchInsertValues(sql, "alice")
-	require.Error(t, sc.Err())
+	require.EqualError(t, sc.Err(), "query failed")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBatchInsertValues_ScanError(t *testing.T) {
@@ -4097,13 +4200,37 @@ func TestBatchInsertValues_ScanError(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json", "extra_col"}).AddRow([]byte(`{"name":"alice"}`), "x"))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j", "extra_col"}).AddRow(int64(1), []byte(`{"name":"alice"}`), "x"))
+	mock.ExpectRollback()
 
 	sc := adapter.BatchInsertValues(sql, "alice")
 	require.Error(t, sc.Err())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A driver error while the capped rows are read is returned and the insert
+// rolls back.
+func TestBatchInsertValues_RowError(t *testing.T) {
+	t.Parallel()
+
+	adapter, mock := withSQLMock(t)
+	sql := `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	mock.ExpectBegin()
+	mock.ExpectPrepare(`INSERT INTO "test"."public"."users"`).
+		ExpectQuery().
+		WithArgs("alice").
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+			AddRow(int64(1), []byte(`{"name":"alice"}`)).
+			RowError(0, errors.New("connection reset")))
+	mock.ExpectRollback()
+
+	sc := adapter.BatchInsertValues(sql, "alice")
+	require.EqualError(t, sc.Err(), "connection reset")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestBatchInsertValuesCtx_ConnectionError(t *testing.T) {
@@ -4146,10 +4273,12 @@ func TestDelete_ReturningByteColumn(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 	sql := `DELETE FROM "test"."public"."users" WHERE "id"=$1 RETURNING "name"`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`DELETE FROM`).
 		ExpectQuery().
 		WithArgs(1).
-		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow([]byte("alice")))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "name"}).AddRow(int64(1), []byte("alice")))
+	mock.ExpectCommit()
 
 	sc := adapter.Delete(sql, 1)
 	require.NoError(t, sc.Err())
@@ -4165,10 +4294,12 @@ func TestDelete_ReturningQueryError(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 	sql := `DELETE FROM "test"."public"."users" WHERE "id"=$1 RETURNING "id"`
 	queryErr := errors.New(`invalid input syntax for type integer: "abc"`)
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`DELETE FROM`).
 		ExpectQuery().
 		WithArgs("abc").
 		WillReturnError(queryErr)
+	mock.ExpectRollback()
 
 	sc := adapter.Delete(sql, "abc")
 	require.ErrorIs(t, sc.Err(), queryErr)
@@ -4181,10 +4312,12 @@ func TestUpdate_ReturningQueryError(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 	sql := `UPDATE "test"."public"."users" SET "name"=$1 WHERE "id"=$2 RETURNING *`
 	queryErr := errors.New(`duplicate key value violates unique constraint "users_name_key"`)
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`UPDATE "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice", 2).
 		WillReturnError(queryErr)
+	mock.ExpectRollback()
 
 	sc := adapter.UpdateCtx(context.Background(), sql, "alice", 2)
 	require.ErrorIs(t, sc.Err(), queryErr)
@@ -4200,11 +4333,13 @@ func TestUpdate_ReturningRowError(t *testing.T) {
 	adapter, mock := withSQLMock(t)
 	sql := `UPDATE "test"."public"."users" SET "name"=$1 RETURNING "id"`
 	rowErr := errors.New(`duplicate key value violates unique constraint "users_name_key"`)
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`UPDATE "test"."public"."users"`).
 		ExpectQuery().
 		WithArgs("alice").
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).RowError(1, rowErr)).
+		WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).AddRow(int64(2), 1).AddRow(int64(2), 2).RowError(1, rowErr)).
 		RowsWillBeClosed()
+	mock.ExpectRollback()
 
 	sc := adapter.Update(sql, "alice")
 	require.ErrorIs(t, sc.Err(), rowErr)
@@ -4216,11 +4351,13 @@ func TestDelete_ReturningRows(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 	sql := `DELETE FROM "test"."public"."users" WHERE "id"=$1 RETURNING "id", "name"`
+	mock.ExpectBegin()
 	mock.ExpectPrepare(`DELETE FROM`).
 		ExpectQuery().
 		WithArgs(1).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(1, "alice")).
+		WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(1), 1, "alice")).
 		RowsWillBeClosed()
+	mock.ExpectCommit()
 
 	sc := adapter.DeleteCtx(context.Background(), sql, 1)
 	require.NoError(t, sc.Err())
@@ -4812,7 +4949,7 @@ func withProcessCapacity(t *testing.T, n int) {
 // matching and a single connection, so a statement is prepared exactly once.
 func withStmtSQLMock(t *testing.T, cache bool) (*postgres, sqlmock.Sqlmock, *sqlx.DB) {
 	t.Helper()
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(describeBlindMatcher))
 	require.NoError(t, err)
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
@@ -4830,7 +4967,77 @@ func withStmtSQLMock(t *testing.T, cache bool) (*postgres, sqlmock.Sqlmock, *sql
 }
 
 func aggSQL(q string) string {
-	return fmt.Sprintf("SELECT json_agg(s) FROM (%s) s", q)
+	return fmt.Sprintf("SELECT json_agg(s.*) FROM (SELECT * FROM (%s) s LIMIT 10000) s", q)
+}
+
+const describeTestName = "prest_describe_test"
+
+var describeNameRegex = regexp.MustCompile(`prest_describe_[0-9a-f]{16}`)
+
+// describeBlindMatcher is QueryMatcherEqual with the random name of a describe
+// statement replaced by describeTestName.
+var describeBlindMatcher = sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+	return sqlmock.QueryMatcherEqual.Match(expected, describeNameRegex.ReplaceAllString(actual, describeTestName))
+})
+
+// expectRead expects the first run of a read: the bare text is prepared alone
+// and closed, then its capped wrap is prepared. The wrap is returned.
+func expectRead(mock sqlmock.Sqlmock, q string) *sqlmock.ExpectedPrepare {
+	mock.ExpectPrepare(q).WillBeClosed()
+	return mock.ExpectPrepare(aggSQL(q))
+}
+
+// expectWrite expects a write script that returns no rows: counting it fails,
+// so it is described and then executed. Every statement must be closed.
+func expectWrite(mock sqlmock.Sqlmock, q string) *sqlmock.ExpectedExec {
+	mock.ExpectPrepare(writeCountSQL(q)).WillReturnError(errors.New("no RETURNING clause"))
+	run := mock.ExpectPrepare(q).WillBeClosed()
+	mock.ExpectPrepare("PREPARE " + describeTestName + " AS " + q).WillBeClosed().
+		ExpectExec().WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(describeResultTypes).WillReturnRows(sqlmock.NewRows([]string{"result_types"}).AddRow(nil))
+	mock.ExpectExec("DEALLOCATE " + describeTestName).WillReturnResult(sqlmock.NewResult(0, 0))
+	return run.ExpectExec()
+}
+
+// expectCountedWrite expects a write script that returns rows: its counted
+// form and its bare text are prepared and closed, and only the count runs.
+func expectCountedWrite(mock sqlmock.Sqlmock, q string) *sqlmock.ExpectedQuery {
+	count := mock.ExpectPrepare(writeCountSQL(q)).WillBeClosed()
+	mock.ExpectPrepare(q).WillBeClosed()
+	return count.ExpectQuery()
+}
+
+// expectOwnTx expects a statement in the transaction the adapter opens for it.
+func expectOwnTx(mock sqlmock.Sqlmock, prepared string, failing bool, rows *sqlmock.Rows) {
+	mock.ExpectBegin()
+	q := mock.ExpectPrepare(prepared).WillBeClosed().ExpectQuery()
+	if failing {
+		q.WillReturnError(errors.New("boom"))
+		mock.ExpectRollback()
+		return
+	}
+	q.WillReturnRows(rows)
+	mock.ExpectCommit()
+}
+
+func cappedInsertText(stmt, table string, maxRows int) string {
+	return fmt.Sprintf(`WITH prest_insert AS (%s RETURNING row_to_json("%s") AS j) `+
+		`SELECT c.n, r.j FROM (SELECT count(*) AS n FROM prest_insert) c `+
+		`LEFT JOIN LATERAL (SELECT j FROM prest_insert LIMIT %d) r ON c.n <= %d`,
+		stmt, table, maxRows, maxRows)
+}
+
+func cappedReturningText(stmt string, maxRows int) string {
+	return fmt.Sprintf("WITH prest_returning AS (%s) SELECT c.n, r.* FROM (SELECT count(*) AS n FROM prest_returning) c "+
+		"LEFT JOIN LATERAL (SELECT * FROM prest_returning LIMIT %d) r ON c.n <= %d", stmt, maxRows, maxRows)
+}
+
+func insertRows(objects ...string) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{"n", "j"})
+	for _, o := range objects {
+		rows.AddRow(len(objects), []byte(o))
+	}
+	return rows
 }
 
 func snapshotLen(pg *postgres) int {
@@ -4854,7 +5061,7 @@ func assertQueryCtxBounded(t *testing.T, capacity int, texts []string) {
 	withProcessCapacity(t, capacity)
 	pg, mock, _ := withStmtSQLMock(t, true)
 	for i, q := range texts {
-		prep := mock.ExpectPrepare(aggSQL(q))
+		prep := expectRead(mock, q)
 		if i == 0 {
 			prep.WillBeClosed()
 		}
@@ -4892,7 +5099,7 @@ func TestDefaultCacheBounded(t *testing.T) {
 		texts := make([]string, 200)
 		for i := range texts {
 			texts[i] = sizedSQL(fmt.Sprintf("%03d", i), 3584)
-			prep := mock.ExpectPrepare(aggSQL(texts[i]))
+			prep := expectRead(mock, texts[i])
 			if i == 0 {
 				prep.WillBeClosed()
 			}
@@ -4958,12 +5165,12 @@ func TestScriptSQLBounded(t *testing.T) {
 		writes = append(writes, w)
 	}
 	for i := range reads {
-		prep := mock.ExpectPrepare(aggSQL(reads[i]))
+		prep := expectRead(mock, reads[i])
 		if i == 0 {
 			prep.WillBeClosed()
 		}
 		prep.ExpectQuery().WillReturnRows(jsonAggRows())
-		mock.ExpectPrepare(writes[i]).WillBeClosed().ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
+		expectWrite(mock, writes[i]).WillReturnResult(sqlmock.NewResult(0, 1))
 	}
 	ctx := context.Background()
 	for i := range reads {
@@ -5043,6 +5250,55 @@ func TestUncachedStmtClosed(t *testing.T) {
 	})
 }
 
+// The bare text of a read is checked alone when its wrap is not cached yet, and
+// is never cached itself: only the one-column wrap stays (S60).
+func TestReadGuardRunsOnlyOnCacheMiss(t *testing.T) {
+	ctx := context.Background()
+	const q = "SELECT *, *, * FROM t"
+
+	t.Run("a cached wrap skips the check and the bare text is not kept", func(t *testing.T) {
+		withProcessCapacity(t, 8)
+		pg, mock, _ := withStmtSQLMock(t, true)
+		expectRead(mock, q).ExpectQuery().WillReturnRows(jsonAggRows())
+		mock.ExpectQuery(aggSQL(q)).WillReturnRows(jsonAggRows())
+		mock.ExpectQuery(aggSQL(q)).WillReturnRows(jsonAggRows())
+
+		require.NoError(t, pg.QueryCtx(ctx, q).Err())
+		require.NoError(t, pg.QueryCtx(ctx, q).Err())
+		require.NoError(t, pg.Query(q).Err())
+		require.Equal(t, 1, processStmts.len())
+		for _, byText := range pg.GetStmt().PrepareMap {
+			require.Contains(t, byText, aggSQL(q))
+			require.NotContains(t, byText, q)
+		}
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a text that fails alone is refused every time and caches nothing", func(t *testing.T) {
+		withProcessCapacity(t, 8)
+		pg, mock, _ := withStmtSQLMock(t, true)
+		const breakout = "SELECT 1) s) s; SELECT (1"
+		for range 2 {
+			mock.ExpectPrepare(breakout).WillReturnError(errors.New("syntax error"))
+			require.Error(t, pg.QueryCtx(ctx, breakout).Err())
+		}
+		require.Equal(t, 0, processStmts.liveLen())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a full cache still checks the text", func(t *testing.T) {
+		withProcessCapacity(t, 1)
+		pg, mock, db := withStmtSQLMock(t, true)
+		mock.ExpectPrepare("SELECT 'held'")
+		_, release, err := pg.acquireCachedStmt(ctx, db, nil, "SELECT 'held'")
+		require.NoError(t, err)
+		defer release()
+		mock.ExpectPrepare(q).WillReturnError(errors.New("syntax error"))
+		require.Error(t, pg.QueryCtx(ctx, q).Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
 func TestQueryCtxClosesStmt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -5052,7 +5308,7 @@ func TestQueryCtxClosesStmt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pg, mock, _ := withStmtSQLMock(t, false)
-			q := mock.ExpectPrepare(aggSQL("SELECT 1")).WillBeClosed().ExpectQuery()
+			q := expectRead(mock, "SELECT 1").WillBeClosed().ExpectQuery()
 			if tc.failing {
 				q.WillReturnError(errors.New("boom"))
 			} else {
@@ -5074,7 +5330,7 @@ func TestQueryClosesStmt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pg, mock, _ := withStmtSQLMock(t, false)
-			q := mock.ExpectPrepare(aggSQL("SELECT 1")).WillBeClosed().ExpectQuery()
+			q := expectRead(mock, "SELECT 1").WillBeClosed().ExpectQuery()
 			if tc.failing {
 				q.WillReturnError(errors.New("boom"))
 			} else {
@@ -5140,7 +5396,7 @@ func TestWriteSQLClosesStmt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pg, mock, _ := withStmtSQLMock(t, false)
-			e := mock.ExpectPrepare("UPDATE t SET c = 1").WillBeClosed().ExpectExec()
+			e := expectWrite(mock, "UPDATE t SET c = 1")
 			if tc.failing {
 				e.WillReturnError(errors.New("boom"))
 			} else {
@@ -5162,7 +5418,7 @@ func TestWriteSQLCtxClosesStmt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pg, mock, _ := withStmtSQLMock(t, false)
-			e := mock.ExpectPrepare("UPDATE t SET c = 1").WillBeClosed().ExpectExec()
+			e := expectWrite(mock, "UPDATE t SET c = 1")
 			if tc.failing {
 				e.WillReturnError(errors.New("boom"))
 			} else {
@@ -5178,7 +5434,7 @@ func TestWriteSQLCtxClosesStmt(t *testing.T) {
 func TestInsertClosesStmt(t *testing.T) {
 	t.Parallel()
 	const insertSQL = `INSERT INTO "t"("name") VALUES($1)`
-	const prepared = insertSQL + ` RETURNING row_to_json("t")`
+	prepared := cappedInsertText(insertSQL, "t", 10000)
 	for _, tc := range []struct {
 		name    string
 		failing bool
@@ -5194,11 +5450,11 @@ func TestInsertClosesStmt(t *testing.T) {
 				tx, err = db.Begin()
 				require.NoError(t, err)
 			}
-			q := mock.ExpectPrepare(prepared).WillBeClosed().ExpectQuery()
-			if tc.failing {
-				q.WillReturnError(errors.New("boom"))
+			rows := insertRows(`{"name":"x"}`)
+			if tc.tx {
+				mock.ExpectPrepare(prepared).WillBeClosed().ExpectQuery().WillReturnRows(rows)
 			} else {
-				q.WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"x"}`)))
+				expectOwnTx(mock, prepared, tc.failing, rows)
 			}
 			var sc interface{ Err() error }
 			if tc.tx {
@@ -5249,16 +5505,18 @@ func runWriteClosesStmt(t *testing.T, base string, run func(pg *postgres, tx *sq
 			if tc.returning {
 				SQL += " RETURNING *"
 			}
-			prep := mock.ExpectPrepare(SQL).WillBeClosed()
+			rows := sqlmock.NewRows([]string{"n", "id"}).AddRow(1, 1)
 			switch {
-			case tc.returning && tc.failing:
-				prep.ExpectQuery().WillReturnError(errors.New("boom"))
+			case tc.returning && tc.tx && tc.failing:
+				mock.ExpectPrepare(cappedReturningText(SQL, 10000)).WillBeClosed().ExpectQuery().WillReturnError(errors.New("boom"))
+			case tc.returning && tc.tx:
+				mock.ExpectPrepare(cappedReturningText(SQL, 10000)).WillBeClosed().ExpectQuery().WillReturnRows(rows)
 			case tc.returning:
-				prep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+				expectOwnTx(mock, cappedReturningText(SQL, 10000), tc.failing, rows)
 			case tc.failing:
-				prep.ExpectExec().WillReturnError(errors.New("boom"))
+				mock.ExpectPrepare(SQL).WillBeClosed().ExpectExec().WillReturnError(errors.New("boom"))
 			default:
-				prep.ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectPrepare(SQL).WillBeClosed().ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
 			}
 			sc := run(pg, tx, SQL)
 			require.Equal(t, tc.failing, sc.Err() != nil)
@@ -5294,7 +5552,7 @@ func TestUpdateClosesStmt(t *testing.T) {
 func TestBatchInsertValuesClosesStmt(t *testing.T) {
 	t.Parallel()
 	const insertSQL = `INSERT INTO "t"("name") VALUES($1),($2)`
-	const prepared = insertSQL + ` RETURNING row_to_json("t")`
+	prepared := cappedInsertText(insertSQL, "t", 10000)
 	for _, tc := range []struct {
 		name    string
 		rows    func() *sqlmock.Rows
@@ -5303,27 +5561,33 @@ func TestBatchInsertValuesClosesStmt(t *testing.T) {
 		ctx     bool
 	}{
 		{name: "success", rows: func() *sqlmock.Rows {
-			return sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"a"}`)).AddRow([]byte(`{"name":"b"}`))
+			return insertRows(`{"name":"a"}`, `{"name":"b"}`)
 		}},
 		{name: "success with context", ctx: true, rows: func() *sqlmock.Rows {
-			return sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"a"}`))
+			return insertRows(`{"name":"a"}`)
 		}},
 		{name: "query error", queryEr: true, failing: true},
 		{name: "scan error closes the rows", failing: true, rows: func() *sqlmock.Rows {
-			return sqlmock.NewRows([]string{"a", "b"}).AddRow(1, 2)
+			return sqlmock.NewRows([]string{"a", "b", "c"}).AddRow(1, 2, 3)
 		}},
 		{name: "scan error with context closes the rows", ctx: true, failing: true, rows: func() *sqlmock.Rows {
-			return sqlmock.NewRows([]string{"a", "b"}).AddRow(1, 2)
+			return sqlmock.NewRows([]string{"a", "b", "c"}).AddRow(1, 2, 3)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pg, mock, _ := withStmtSQLMock(t, false)
+			mock.ExpectBegin()
 			q := mock.ExpectPrepare(prepared).WillBeClosed().ExpectQuery()
 			if tc.queryEr {
 				q.WillReturnError(errors.New("boom"))
 			} else {
 				q.WillReturnRows(tc.rows()).RowsWillBeClosed()
+			}
+			if tc.failing {
+				mock.ExpectRollback()
+			} else {
+				mock.ExpectCommit()
 			}
 			var sc interface{ Err() error }
 			if tc.ctx {
@@ -5341,7 +5605,7 @@ func TestClearStmtClosesStmts(t *testing.T) {
 	withProcessCapacity(t, 8)
 	pg, mock, db := withStmtSQLMock(t, true)
 	for _, q := range []string{"SELECT 1", "SELECT 2"} {
-		mock.ExpectPrepare(aggSQL(q)).WillBeClosed().ExpectQuery().WillReturnRows(jsonAggRows())
+		expectRead(mock, q).WillBeClosed().ExpectQuery().WillReturnRows(jsonAggRows())
 		require.NoError(t, pg.QueryCtx(context.Background(), q).Err())
 	}
 	require.Equal(t, 2, snapshotLen(pg))
@@ -5366,8 +5630,8 @@ func TestStmtCacheDropsClosedPools(t *testing.T) {
 	pgA, mockA, _ := withStmtSQLMock(t, true)
 	pgB, mockB, _ := withStmtSQLMock(t, true)
 	ctx := context.Background()
-	mockA.ExpectPrepare(aggSQL("SELECT 1")).WillBeClosed().ExpectQuery().WillReturnRows(jsonAggRows())
-	mockB.ExpectPrepare(aggSQL("SELECT 1")).ExpectQuery().WillReturnRows(jsonAggRows())
+	expectRead(mockA, "SELECT 1").WillBeClosed().ExpectQuery().WillReturnRows(jsonAggRows())
+	expectRead(mockB, "SELECT 1").ExpectQuery().WillReturnRows(jsonAggRows())
 	require.NoError(t, pgA.QueryCtx(ctx, "SELECT 1").Err())
 	require.NoError(t, pgB.QueryCtx(ctx, "SELECT 1").Err())
 	require.Equal(t, 2, processStmts.len())
@@ -5482,7 +5746,7 @@ func (a *postgres) delete() { a.acquireCachedStmt(nil, nil, nil, ""); a.acquireU
 		require.Empty(t, violations)
 		// Only statements whose one-column result pREST builds itself may be
 		// cached (S60). A new caller must be reviewed and added here.
-		require.ElementsMatch(t, []string{"query", "Query", "fullInsert", "PrepareExported"}, cachedCallers)
+		require.ElementsMatch(t, []string{"query", "Query", "PrepareExported"}, cachedCallers)
 	})
 }
 
@@ -5500,11 +5764,1339 @@ func cachedEntryCallers(f *ast.File) []string {
 			if !ok {
 				return true
 			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "acquireCachedStmt" {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "acquireCachedStmt" || sel.Sel.Name == "acquireGuardedStmt") {
 				out = append(out, fn.Name.Name)
 			}
 			return true
 		})
 	}
 	return out
+}
+
+func wantCappedAggregate(inner string, maxRows int) string {
+	return regexp.QuoteMeta(fmt.Sprintf("SELECT json_agg(s.*) FROM (SELECT * FROM (%s) s LIMIT %d) s", inner, maxRows))
+}
+
+// guardedWrap is a statement text and the regexp of the wrap it runs in.
+type guardedWrap struct {
+	inner string
+	wrap  string
+}
+
+func cappedWrap(inner string, maxRows int) guardedWrap {
+	return guardedWrap{inner: inner, wrap: wantCappedAggregate(inner, maxRows)}
+}
+
+func budgetedWrap(inner string, nParams int) guardedWrap {
+	return guardedWrap{inner: inner, wrap: wantBudgetedCTE(inner, nParams)}
+}
+
+// expectGuarded expects the bare guard prepare of the statement text, then
+// the prepare of its wrap, and returns the wrap expectation for its query.
+func expectGuarded(mock sqlmock.Sqlmock, w guardedWrap) *sqlmock.ExpectedPrepare {
+	expectBare(mock, w.inner)
+	return mock.ExpectPrepare(w.wrap)
+}
+
+func expectCapped(mock sqlmock.Sqlmock, inner string, maxRows int) *sqlmock.ExpectedPrepare {
+	return expectGuarded(mock, cappedWrap(inner, maxRows))
+}
+
+// Every statement QueryCtx runs (CRUD reads, catalog reads, script GETs) is
+// wrapped so the database itself returns at most max rows, whatever LIMIT the
+// statement carries or lacks.
+func TestQueryCtxMaxRows(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default cap", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		expectCapped(mock, "SELECT * FROM users", 10000).
+			ExpectQuery().
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[{"id":1}]`)))
+
+		sc := adapter.QueryCtx(context.Background(), "SELECT * FROM users")
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[{"id":1}]`, string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("configured cap", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 3
+		expectCapped(mock, "SELECT * FROM users LIMIT 50", 3).
+			ExpectQuery().
+			WithArgs(1).
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1,2,3]`)))
+
+		sc := adapter.QueryCtx(context.Background(), "SELECT * FROM users LIMIT 50", 1)
+		require.NoError(t, sc.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// Query, used by catalog listings and ExecuteScripts GET, applies the same cap.
+func TestQueryMaxRows(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default cap", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		expectCapped(mock, "SELECT 1", 10000).
+			ExpectQuery().
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+
+		sc := adapter.Query("SELECT 1")
+		require.NoError(t, sc.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("configured cap", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 3
+		expectCapped(mock, "SELECT 1", 3).
+			ExpectQuery().
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+
+		sc := adapter.Query("SELECT 1")
+		require.NoError(t, sc.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func returningStatement(stmt string, maxRows int) string {
+	return regexp.QuoteMeta(fmt.Sprintf(
+		"WITH prest_returning AS (%s) SELECT c.n, r.* FROM (SELECT count(*) AS n FROM prest_returning) c "+
+			"LEFT JOIN LATERAL (SELECT * FROM prest_returning LIMIT %d) r ON c.n <= %d", stmt, maxRows, maxRows))
+}
+
+// UPDATE ... RETURNING runs in its own transaction when none is given. When
+// more than max rows come back the write is rolled back and the caller gets
+// dberr.ErrTooManyRows; within the cap the rows are returned as before and the
+// write commits.
+func TestUpdateReturningMaxRows(t *testing.T) {
+	t.Parallel()
+
+	const stmt = `UPDATE "test"."public"."users" SET "name"=$1 RETURNING "id","name"`
+
+	t.Run("above max rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 3
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 3)).
+			ExpectQuery().
+			WithArgs("bob").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(4), nil, nil))
+		mock.ExpectRollback()
+
+		sc := adapter.Update(stmt, "bob")
+		require.True(t, errors.Is(sc.Err(), dberr.ErrTooManyRows), "got %v", sc.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("at max commits and returns rows", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 3
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 3)).
+			ExpectQuery().
+			WithArgs("bob").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).
+				AddRow(int64(3), int64(1), []byte("bob")).
+				AddRow(int64(3), int64(2), "bob").
+				AddRow(int64(3), int64(3), nil))
+		mock.ExpectCommit()
+
+		sc := adapter.UpdateCtx(context.Background(), stmt, "bob")
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[{"id":1,"name":"bob"},{"id":2,"name":"bob"},{"id":3,"name":null}]`, string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("default cap", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 10000)).
+			ExpectQuery().
+			WithArgs("bob").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(1), int64(1), "bob"))
+		mock.ExpectCommit()
+
+		sc := adapter.Update(stmt, "bob")
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[{"id":1,"name":"bob"}]`, string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("given transaction is left to its owner", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 3
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 3)).
+			ExpectQuery().
+			WithArgs("bob").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(4), nil, nil))
+		mock.ExpectRollback()
+
+		tx, err := adapter.GetTransaction()
+		require.NoError(t, err)
+		sc := adapter.UpdateWithTransaction(tx, stmt, "bob")
+		require.True(t, errors.Is(sc.Err(), dberr.ErrTooManyRows), "got %v", sc.Err())
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("begin failure", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		beginErr := errors.New("connection refused")
+		mock.ExpectBegin().WillReturnError(beginErr)
+
+		sc := adapter.Update(stmt, "bob")
+		require.ErrorIs(t, sc.Err(), beginErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("prepare failure rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		prepErr := errors.New("syntax error")
+		mock.ExpectBegin()
+		mock.ExpectPrepare(`WITH prest_returning AS`).WillReturnError(prepErr)
+		mock.ExpectRollback()
+
+		sc := adapter.Update(stmt, "bob")
+		require.ErrorIs(t, sc.Err(), prepErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("commit failure", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		commitErr := errors.New("commit failed")
+		mock.ExpectBegin()
+		mock.ExpectPrepare(`WITH prest_returning AS`).
+			ExpectQuery().
+			WithArgs("bob").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id", "name"}).AddRow(int64(1), int64(1), "bob"))
+		mock.ExpectCommit().WillReturnError(commitErr)
+
+		sc := adapter.Update(stmt, "bob")
+		require.ErrorIs(t, sc.Err(), commitErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("columns error rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectBegin()
+		mock.ExpectPrepare(`WITH prest_returning AS`).
+			ExpectQuery().
+			WithArgs("bob").
+			WillReturnRows(sqlmock.NewRows([]string{}))
+		mock.ExpectRollback()
+
+		sc := adapter.Update(stmt, "bob")
+		require.Error(t, sc.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// DELETE ... RETURNING follows the same rule, and a statement that matches no
+// row still answers the historical `null` body.
+func TestDeleteReturningMaxRows(t *testing.T) {
+	t.Parallel()
+
+	const stmt = `DELETE FROM "test"."public"."users" WHERE "id">$1 RETURNING "id"`
+
+	t.Run("above max rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 2
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 2)).
+			ExpectQuery().
+			WithArgs(0).
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).AddRow(int64(3), nil))
+		mock.ExpectRollback()
+
+		sc := adapter.DeleteCtx(context.Background(), stmt, 0)
+		require.True(t, errors.Is(sc.Err(), dberr.ErrTooManyRows), "got %v", sc.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("at max commits and returns rows", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 2
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 2)).
+			ExpectQuery().
+			WithArgs(0).
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).AddRow(int64(2), int64(1)).AddRow(int64(2), int64(2)))
+		mock.ExpectCommit()
+
+		sc := adapter.Delete(stmt, 0)
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[{"id":1},{"id":2}]`, string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("zero rows keep the null body", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 10000)).
+			ExpectQuery().
+			WithArgs(99).
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).AddRow(int64(0), nil))
+		mock.ExpectCommit()
+
+		sc := adapter.Delete(stmt, 99)
+		require.NoError(t, sc.Err())
+		require.Equal(t, "null", string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("given transaction is left to its owner", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 2
+		mock.ExpectBegin()
+		mock.ExpectPrepare(returningStatement(stmt, 2)).
+			ExpectQuery().
+			WithArgs(0).
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).AddRow(int64(3), nil))
+		mock.ExpectRollback()
+
+		tx, err := adapter.GetTransaction()
+		require.NoError(t, err)
+		sc := adapter.DeleteWithTransaction(tx, stmt, 0)
+		require.True(t, errors.Is(sc.Err(), dberr.ErrTooManyRows), "got %v", sc.Err())
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func budgetedRows(body string, count int64) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"json_agg", "count"}).AddRow([]byte(body), count)
+}
+
+// budgetProbe is a statement argument. database/sql calls Value while it runs
+// the statement, so seen records the unreserved rows at that moment.
+type budgetProbe struct {
+	b    *rowbudget.Budget
+	seen *int
+}
+
+func (p budgetProbe) Value() (driver.Value, error) {
+	*p.seen = p.b.Remaining()
+	return int64(1), nil
+}
+
+// With a request budget, QueryCtx reserves before the statement runs, fetches
+// at most grant+1 rows, and refuses a statement that returns more than its
+// grant. Statements of one request share the budget.
+func TestQueryCtxRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	const inner = "SELECT * FROM users WHERE id > $1"
+
+	t.Run("reserve before fetch, refuse over grant, share the budget", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(5)
+		ctx := rowbudget.WithBudget(context.Background(), b)
+		seen := -1
+
+		// Six rows against a grant of five: refused, and the grant comes back.
+		expectGuarded(mock, budgetedWrap(inner, 1)).
+			ExpectQuery().
+			WithArgs(int64(1), int64(6), int64(5)).
+			WillReturnRows(budgetedRows(`[1,2,3,4,5]`, 6))
+		sc := adapter.QueryCtx(ctx, inner, budgetProbe{b: b, seen: &seen})
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.NotContains(t, sc.Err().Error(), "6")
+		require.Equal(t, 0, seen, "the grant must be reserved before the statement runs")
+		require.Equal(t, 5, b.Remaining())
+
+		// Five rows fit the grant: the body is returned and the budget is spent.
+		expectGuarded(mock, budgetedWrap(inner, 1)).
+			ExpectQuery().
+			WithArgs(int64(1), int64(6), int64(5)).
+			WillReturnRows(budgetedRows(`[1,2,3,4,5]`, 5))
+		sc = adapter.QueryCtx(ctx, inner, int64(1))
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[1,2,3,4,5]`, string(sc.Bytes()))
+		require.Equal(t, 0, b.Remaining())
+
+		// A later statement gets grant 0: the database counts one row in the
+		// limited set and aggregates none of it.
+		expectGuarded(mock, budgetedWrap(inner, 1)).
+			ExpectQuery().
+			WithArgs(int64(1), int64(1), int64(0)).
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg", "count"}).AddRow(nil, int64(1)))
+		sc = adapter.QueryCtx(ctx, inner, int64(1))
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 0, b.Remaining())
+
+		// An empty statement on an exhausted budget still answers [].
+		expectGuarded(mock, budgetedWrap(inner, 1)).
+			ExpectQuery().
+			WithArgs(int64(1), int64(1), int64(0)).
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg", "count"}).AddRow(nil, int64(0)))
+		sc = adapter.QueryCtx(ctx, inner, int64(1))
+		require.NoError(t, sc.Err())
+		require.Equal(t, "[]", string(sc.Bytes()))
+		require.Equal(t, 0, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("unused grant is released", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 4
+		b := rowbudget.New(10)
+		ctx := rowbudget.WithBudget(context.Background(), b)
+
+		// The grant is capped by http.max_rows; two of the four rows are used.
+		expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+			ExpectQuery().
+			WillReturnRows(budgetedRows(`[1,1]`, 2))
+		sc := adapter.QueryCtx(ctx, "SELECT 1")
+		require.NoError(t, sc.Err())
+		require.Equal(t, 8, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("refusal inside a request transaction rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(2)
+		ctx := rowbudget.WithBudget(requestSettingsCtx(), b)
+
+		expectRequestSettings(mock)
+		expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+			ExpectQuery().
+			WillReturnRows(budgetedRows(`[1,1]`, 3))
+		mock.ExpectRollback()
+		sc := adapter.QueryCtx(ctx, "SELECT 1")
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 2, b.Remaining())
+
+		// Within the grant the transaction commits and the rows are spent.
+		expectRequestSettings(mock)
+		expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+			ExpectQuery().
+			WillReturnRows(budgetedRows(`[1,1]`, 2))
+		mock.ExpectCommit()
+		sc = adapter.QueryCtx(ctx, "SELECT 1")
+		require.NoError(t, sc.Err())
+		require.Equal(t, 0, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// Without a budget in ctx (CLI, startup, any non-HTTP caller) QueryCtx sends
+// exactly the v2 statement with the per-statement cap.
+func TestQueryCtxNoBudgetUnchanged(t *testing.T) {
+	t.Parallel()
+
+	adapter, mock := withSQLMock(t)
+	adapter.cfg.HTTPMaxRows = 3
+	expectBare(mock, "SELECT * FROM users")
+	mock.ExpectPrepare("^" + wantCappedAggregate("SELECT * FROM users", 3) + "$").
+		ExpectQuery().
+		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1,2,3]`)))
+
+	sc := adapter.QueryCtx(context.Background(), "SELECT * FROM users")
+	require.NoError(t, sc.Err())
+	require.JSONEq(t, `[1,2,3]`, string(sc.Bytes()))
+
+	// A nil budget in ctx is the same as none.
+	expectBare(mock, "SELECT * FROM users")
+	mock.ExpectPrepare("^" + wantCappedAggregate("SELECT * FROM users", 3) + "$").
+		ExpectQuery().
+		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+	sc = adapter.QueryCtx(rowbudget.WithBudget(context.Background(), nil), "SELECT * FROM users")
+	require.NoError(t, sc.Err())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Every failure of a budgeted QueryCtx releases its grant before returning the
+// error, so a failed statement never spends the request's rows.
+func TestQueryCtxBudgetReleasedOnError(t *testing.T) {
+	t.Parallel()
+
+	driverErr := errors.New("connection reset")
+	tests := []struct {
+		name   string
+		ctx    func() context.Context
+		expect func(mock sqlmock.Sqlmock)
+	}{
+		{
+			name: "bare guard prepare error",
+			ctx:  context.Background,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectPrepare(exactSQL("SELECT 1")).WillReturnError(driverErr)
+			},
+		},
+		{
+			name: "prepare error",
+			ctx:  context.Background,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectGuarded(mock, budgetedWrap("SELECT 1", 0)).WillReturnError(driverErr)
+			},
+		},
+		{
+			name: "query error",
+			ctx:  context.Background,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+					ExpectQuery().
+					WillReturnError(driverErr)
+			},
+		},
+		{
+			name: "begin error",
+			ctx:  requestSettingsCtx,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin().WillReturnError(driverErr)
+			},
+		},
+		{
+			name: "request settings error",
+			ctx:  requestSettingsCtx,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectExec(setConfigSQL).WillReturnError(driverErr)
+				mock.ExpectRollback()
+			},
+		},
+		{
+			name: "commit error",
+			ctx:  requestSettingsCtx,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectRequestSettings(mock)
+				expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+					ExpectQuery().
+					WillReturnRows(budgetedRows(`[1]`, 1))
+				mock.ExpectCommit().WillReturnError(driverErr)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			adapter, mock := withSQLMock(t)
+			b := rowbudget.New(3)
+			tc.expect(mock)
+
+			sc := adapter.QueryCtx(rowbudget.WithBudget(tc.ctx(), b), "SELECT 1")
+			require.ErrorIs(t, sc.Err(), driverErr)
+			require.Equal(t, 3, b.Remaining(), "the grant must be released")
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A failed database lookup happens before the reservation, so it spends
+// nothing. Not parallel: withFailingDBConnect swaps a package-level hook.
+func TestQueryCtxBudgetDBLookupError(t *testing.T) {
+	adapter := withFailingDBConnect(t, "connect failed")
+	b := rowbudget.New(3)
+	ctx := rowbudget.WithBudget(context.WithValue(context.Background(), pctx.DBNameKey, "other"), b)
+
+	sc := adapter.QueryCtx(ctx, "SELECT 1")
+	require.Error(t, sc.Err())
+	require.Equal(t, 3, b.Remaining())
+}
+
+// The catalog column sinks run through QueryCtx, so they spend the same
+// request budget and are refused above it.
+func TestShowColumnsCtxRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ShowColumnsCtx", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectPrepare(`^SELECT table_schema`)
+		mock.ExpectPrepare(`^WITH prest_capped AS \(SELECT \* FROM \(SELECT table_schema.*LIMIT \$1\) .*LIMIT \$2\) c\)`).
+			ExpectQuery().
+			WillReturnRows(budgetedRows(`[{},{}]`, 3))
+
+		sc := adapter.ShowColumnsCtx(rowbudget.WithBudget(context.Background(), b))
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ShowTableCtx", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectPrepare(`^SELECT table_schema`)
+		mock.ExpectPrepare(`^WITH prest_capped AS \(SELECT \* FROM \(SELECT table_schema.*LIMIT \$3\) .*LIMIT \$4\) c\)`).
+			ExpectQuery().
+			WithArgs("users", "public", int64(3), int64(2)).
+			WillReturnRows(budgetedRows(`[{},{}]`, 3))
+
+		sc := adapter.ShowTableCtx(rowbudget.WithBudget(context.Background(), b), "public", "users")
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// wantBudgetedCTE is the exact statement a budgeted QueryCtx prepares for a
+// statement with nParams bound parameters: the limited set is a CTE whose
+// LIMIT is parameter nParams+1, and the aggregate reads at most parameter
+// nParams+2 rows of it. Both LIMITs are bound, never formatted into the text.
+func wantBudgetedCTE(inner string, nParams int) string {
+	return "^" + regexp.QuoteMeta(fmt.Sprintf(
+		"WITH prest_capped AS (SELECT * FROM (%s\n) s LIMIT $%d) "+
+			"SELECT (SELECT json_agg(c.*) FROM (SELECT * FROM prest_capped LIMIT $%d) c), "+
+			"(SELECT count(*) FROM prest_capped)", inner, nParams+1, nParams+2)) + "$"
+}
+
+// The aggregate takes the whole row (c.*), never the bare alias: Postgres
+// resolves a bare c to a user column named c before the subquery alias, so a
+// table with a column c would aggregate that column instead of the rows.
+func TestBudgetedSQLAggregatesWholeRow(t *testing.T) {
+	t.Parallel()
+
+	got := budgetedSQL("json_agg", `SELECT "c", "n" FROM "batch_defaults"`, 0)
+	require.Contains(t, got, "SELECT json_agg(c.*) FROM (SELECT * FROM prest_capped LIMIT $2) c")
+	require.NotContains(t, got, "json_agg(c)")
+	require.Contains(t, budgetedSQL("jsonb_agg", "SELECT 1", 1), "jsonb_agg(c.*)")
+}
+
+// S61: the probe row (grant+1) never reaches prestd. The database counts the
+// limited set and aggregates at most the grant, so the single row prestd reads
+// holds at most grant rows plus the count.
+func TestQueryCtxBudgetNeverReceivesProbeRow(t *testing.T) {
+	t.Parallel()
+
+	const inner = "SELECT * FROM users WHERE id > $1"
+	adapter, mock := withSQLMock(t)
+	b := rowbudget.New(5)
+	ctx := rowbudget.WithBudget(context.Background(), b)
+
+	// The LIMITs are bound as $2 (grant+1) and $3 (grant); no "LIMIT 6" text.
+	require.NotContains(t, wantBudgetedCTE(inner, 1), "LIMIT 6")
+	// The database reports six rows in the limited set but aggregates five:
+	// one result row, refused, and the grant comes back.
+	expectGuarded(mock, budgetedWrap(inner, 1)).
+		ExpectQuery().
+		WithArgs(int64(1), int64(6), int64(5)).
+		WillReturnRows(budgetedRows(`[1,2,3,4,5]`, 6))
+	sc := adapter.QueryCtx(ctx, inner, int64(1))
+	require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+	require.Empty(t, sc.Bytes(), "a refused statement has no body")
+	require.Equal(t, 5, b.Remaining())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A count the budget cannot settle (a negative count from a broken driver or
+// database) fails closed: no body, an error, and the grant comes back.
+func TestQueryCtxBudgetSettleRefusal(t *testing.T) {
+	t.Parallel()
+
+	adapter, mock := withSQLMock(t)
+	b := rowbudget.New(5)
+	expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+		ExpectQuery().
+		WithArgs(int64(6), int64(5)).
+		WillReturnRows(budgetedRows(`[1]`, -1))
+
+	sc := adapter.QueryCtx(rowbudget.WithBudget(context.Background(), b), "SELECT 1")
+	require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+	require.Empty(t, sc.Bytes())
+	require.Equal(t, 5, b.Remaining(), "the grant must be released")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// At exactly the grant the body is returned and the rows are spent; an empty
+// set answers [] and spends nothing.
+func TestQueryCtxBudgetUnderGrant(t *testing.T) {
+	t.Parallel()
+
+	adapter, mock := withSQLMock(t)
+	b := rowbudget.New(5)
+	ctx := rowbudget.WithBudget(context.Background(), b)
+
+	// Count 5 against grant 5 succeeds and leaves nothing.
+	expectGuarded(mock, budgetedWrap("SELECT 1", 0)).
+		ExpectQuery().
+		WithArgs(int64(6), int64(5)).
+		WillReturnRows(budgetedRows(`[1,1,1,1,1]`, 5))
+	sc := adapter.QueryCtx(ctx, "SELECT 1")
+	require.NoError(t, sc.Err())
+	require.Equal(t, `[1,1,1,1,1]`, string(sc.Bytes()))
+	require.Equal(t, 0, b.Remaining())
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// An empty set aggregates to NULL with count 0: [] and nothing spent.
+	adapter2, mock2 := withSQLMock(t)
+	b2 := rowbudget.New(5)
+	expectGuarded(mock2, budgetedWrap("SELECT 1", 0)).
+		ExpectQuery().
+		WithArgs(int64(6), int64(5)).
+		WillReturnRows(sqlmock.NewRows([]string{"json_agg", "count"}).AddRow(nil, int64(0)))
+	sc = adapter2.QueryCtx(rowbudget.WithBudget(context.Background(), b2), "SELECT 1")
+	require.NoError(t, sc.Err())
+	require.Equal(t, "[]", string(sc.Bytes()))
+	require.Equal(t, 5, b2.Remaining())
+	require.NoError(t, mock2.ExpectationsWereMet())
+}
+
+// The catalog column sinks and script GET go through the same budgeted shape
+// and are refused when the database counts grant+1.
+func TestShowColumnsCtxBudgetNeverReceivesProbeRow(t *testing.T) {
+	t.Parallel()
+
+	cte := func(nParams int) string {
+		return fmt.Sprintf(`(?s)^WITH prest_capped AS \(SELECT \* FROM \(SELECT table_schema.*\s\) s LIMIT \$%d\) `+
+			`SELECT \(SELECT json_agg\(c\.\*\) FROM \(SELECT \* FROM prest_capped LIMIT \$%d\) c\), `+
+			`\(SELECT count\(\*\) FROM prest_capped\)$`, nParams+1, nParams+2)
+	}
+
+	t.Run("ShowColumnsCtx", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectPrepare(`^SELECT table_schema`)
+		mock.ExpectPrepare(cte(0)).
+			ExpectQuery().
+			WithArgs(int64(3), int64(2)).
+			WillReturnRows(budgetedRows(`[{},{}]`, 3))
+
+		sc := adapter.ShowColumnsCtx(rowbudget.WithBudget(context.Background(), b))
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ShowTableCtx", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectPrepare(`^SELECT table_schema`)
+		mock.ExpectPrepare(cte(2)).
+			ExpectQuery().
+			WithArgs("users", "public", int64(3), int64(2)).
+			WillReturnRows(budgetedRows(`[{},{}]`, 3))
+
+		sc := adapter.ShowTableCtx(rowbudget.WithBudget(context.Background(), b), "public", "users")
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("script GET", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(2)
+		expectGuarded(mock, budgetedWrap("SELECT * FROM users", 0)).
+			ExpectQuery().
+			WithArgs(int64(3), int64(2)).
+			WillReturnRows(budgetedRows(`[{},{}]`, 3))
+
+		sc := adapter.ExecuteScriptsCtx(rowbudget.WithBudget(context.Background(), b), "GET", "SELECT * FROM users", nil)
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// The RETURNING sink already counts inside the database: the CTE is counted
+// with count(*) and only LIMIT max rows are joined, and only when the count is
+// within max. prestd never receives more than max rows. Unchanged code, pinned.
+func TestReturningCountedInDatabase(t *testing.T) {
+	t.Parallel()
+
+	const stmt = `DELETE FROM "test"."public"."users" WHERE "id">$1 RETURNING "id"`
+	want := "^" + regexp.QuoteMeta(
+		`WITH prest_returning AS (`+stmt+`) SELECT c.n, r.* FROM (SELECT count(*) AS n FROM prest_returning) c `+
+			`LEFT JOIN LATERAL (SELECT * FROM prest_returning LIMIT 2) r ON c.n <= 2`) + "$"
+
+	t.Run("count above max is refused from the count row alone", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 2
+		mock.ExpectBegin()
+		// The join is empty when n > max, so prestd reads one row: the count.
+		mock.ExpectPrepare(want).
+			ExpectQuery().
+			WithArgs(int64(0)).
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).AddRow(int64(3), nil))
+		mock.ExpectRollback()
+
+		sc := adapter.DeleteCtx(context.Background(), stmt, int64(0))
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("count at max returns at most max rows", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 2
+		mock.ExpectBegin()
+		mock.ExpectPrepare(want).
+			ExpectQuery().
+			WithArgs(int64(0)).
+			WillReturnRows(sqlmock.NewRows([]string{"n", "id"}).
+				AddRow(int64(2), int64(1)).
+				AddRow(int64(2), int64(2)))
+		mock.ExpectCommit()
+
+		sc := adapter.DeleteCtx(context.Background(), stmt, int64(0))
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[{"id":1},{"id":2}]`, string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// TestQueryCtxRefusesWrapBreakout: every read wrap (the max-rows cap and the
+// budgeted CTE) nests the statement text, which a script renders from request
+// data. Text that is not one complete statement could close the wrap early:
+// drop the LIMIT, or append a data-modifying CTE that runs although the bare
+// text fails today. The bare text is prepared first; when it fails, that error
+// is the answer and no wrapped statement is ever prepared.
+func TestQueryCtxRefusesWrapBreakout(t *testing.T) {
+	t.Parallel()
+
+	// Closes "(SELECT * FROM (" and its outer subquery, so the cap's LIMIT
+	// would apply to a dummy subquery instead of big.
+	const dropsCap = "SELECT * FROM big) s) s CROSS JOIN (SELECT 1 FROM (SELECT 1"
+	// Closes the prest_capped CTE and adds one that deletes every row of u.
+	const addsDML = "SELECT 1) s), d AS (DELETE FROM u RETURNING 1), x AS (SELECT * FROM (SELECT 1"
+	syntaxErr := &pq.Error{Code: "42601", Message: `syntax error at or near ")"`}
+
+	t.Run("cap wrap without a budget", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectPrepare(exactSQL(dropsCap)).WillReturnError(syntaxErr)
+
+		sc := adapter.QueryCtx(context.Background(), dropsCap)
+		require.ErrorIs(t, sc.Err(), syntaxErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("cap wrap on the non-context entry point", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectPrepare(exactSQL(dropsCap)).WillReturnError(syntaxErr)
+
+		sc := adapter.Query(dropsCap)
+		require.ErrorIs(t, sc.Err(), syntaxErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("budgeted CTE", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(5)
+		mock.ExpectPrepare(exactSQL(addsDML)).WillReturnError(syntaxErr)
+
+		sc := adapter.QueryCtx(rowbudget.WithBudget(context.Background(), b), addsDML)
+		require.ErrorIs(t, sc.Err(), syntaxErr)
+		require.Equal(t, 5, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("budgeted CTE in a request transaction", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		b := rowbudget.New(5)
+		expectRequestSettings(mock)
+		mock.ExpectPrepare(exactSQL(addsDML)).WillReturnError(syntaxErr)
+		mock.ExpectRollback()
+
+		sc := adapter.QueryCtx(rowbudget.WithBudget(requestSettingsCtx(), b), addsDML)
+		require.ErrorIs(t, sc.Err(), syntaxErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("script GET goes through the same guard", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectPrepare(exactSQL(dropsCap)).WillReturnError(syntaxErr)
+
+		sc := adapter.ExecuteScriptsCtx(context.Background(), "GET", dropsCap, nil)
+		require.ErrorIs(t, sc.Err(), syntaxErr)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a complete statement is prepared bare, then wrapped", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		expectCapped(mock, "SELECT * FROM big", 10000).
+			ExpectQuery().
+			WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+
+		sc := adapter.QueryCtx(context.Background(), "SELECT * FROM big")
+		require.NoError(t, sc.Err())
+		require.Equal(t, "[1]", string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// copyPrefixedReads are script texts lib/pq or PostgreSQL would read as COPY.
+// lib/pq sends a COPY-prefixed text as a simple Query from Prepare inside a
+// transaction, which runs it at prepare time, so none may reach the driver.
+var copyPrefixedReads = []struct {
+	description string
+	sql         string
+}{
+	{"bare COPY", "COPY t TO STDOUT"},
+	{"after a line comment", "-- c\nCOPY (SELECT 1) TO STDOUT"},
+	{"lower case after a block comment", "/* a */ copy t TO STDOUT"},
+	{"after a nested block comment (the server's rule)", "/* a /* b */ */ COPY t TO STDOUT"},
+	{"after the first */ of an unbalanced comment (the driver's rule)", "/* a /* b */ COPY t TO STDOUT"},
+	{"after a form feed (the server's whitespace)", "\f COPY t TO STDOUT"},
+	{"mixed case after newline and tab", "\n\tCoPy t TO STDOUT"},
+}
+
+// TestQueryCtxRefusesCopyPrefixedText: a GET script whose text starts with
+// COPY is refused with the fixed bounded-read text before any session,
+// transaction or prepare. The sqlmock has no expectations, so a Begin, Prepare
+// or Query would fail the test; a budget is neither reserved nor settled.
+func TestQueryCtxRefusesCopyPrefixedText(t *testing.T) {
+	t.Parallel()
+
+	ctxs := []struct {
+		description string
+		ctx         func() context.Context
+	}{
+		{"no request settings", context.Background},
+		{"request settings (a request transaction)", requestSettingsCtx},
+	}
+	for _, tc := range copyPrefixedReads {
+		for _, c := range ctxs {
+			t.Run(tc.description+" / QueryCtx / "+c.description, func(t *testing.T) {
+				t.Parallel()
+				adapter, mock := withSQLMock(t)
+				sc := adapter.QueryCtx(c.ctx(), tc.sql)
+				require.ErrorIs(t, sc.Err(), errCopyStatement)
+				require.EqualError(t, sc.Err(), "statement cannot run as a bounded read")
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+			t.Run(tc.description+" / budgeted QueryCtx / "+c.description, func(t *testing.T) {
+				t.Parallel()
+				adapter, mock := withSQLMock(t)
+				b := rowbudget.New(7)
+				sc := adapter.QueryCtx(rowbudget.WithBudget(c.ctx(), b), tc.sql)
+				require.ErrorIs(t, sc.Err(), errCopyStatement)
+				require.Equal(t, 7, b.Remaining())
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		}
+		t.Run(tc.description+" / Query", func(t *testing.T) {
+			t.Parallel()
+			adapter, mock := withSQLMock(t)
+			sc := adapter.Query(tc.sql)
+			require.ErrorIs(t, sc.Err(), errCopyStatement)
+			require.EqualError(t, sc.Err(), "statement cannot run as a bounded read")
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+		t.Run(tc.description+" / ExecuteScriptsCtx GET", func(t *testing.T) {
+			t.Parallel()
+			adapter, mock := withSQLMock(t)
+			sc := adapter.ExecuteScriptsCtx(requestSettingsCtx(), "GET", tc.sql, nil)
+			require.ErrorIs(t, sc.Err(), errCopyStatement)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+
+	t.Run("guardBare refuses before preparing", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		db, err := adapter.conn.Get()
+		require.NoError(t, err)
+		require.ErrorIs(t, adapter.guardBare(context.Background(), db, nil, "COPY t TO STDOUT"), errCopyStatement)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// driverStartsWithCopyTable is lib/pq v1.12.3 internal/pqsql/copy_test.go
+// TestStartsWithCopy, copied verbatim, plus cases that pin the driver's own
+// behaviour where it differs from the server: no word boundary, no nesting,
+// only " \t\r\n" as whitespace, and a line comment that ends only at "\n".
+var driverStartsWithCopyTable = []struct {
+	input string
+	want  bool
+}{
+	{"COPY data;", true},
+	{"copy data;", true},
+	{"   COPY", true},
+	{"-- comment only\nCOPY table", true},
+	{"/* comment */COPY table", true},
+	{"/* comment */  COPY table", true},
+	{"-- comment only\n/* and another */COPY table", true},
+	{"\n\n/* header */  COPY my_table FROM stdin;", true},
+	{"  -- some comment\n /* block */  COPY table FROM stdin;", true},
+	{"SELECT * FROM users;", false},
+	{"-- some comment not terminated on purpose (or not) COPY table FROM stdin;", false},
+	{"-- COPY table FROM stdin;\nSELECT * FROM users;", false},
+
+	{"", false},
+	{"c", false},
+	{"co", false},
+	{"cop", false},
+	{"copy", true},
+	{"/", false},
+	{"/*", false},
+	{"/* *", false},
+	{"/* */", false},
+	{"-", false},
+	{"--", false},
+
+	{"copyx", true},
+	{"COPYRIGHT", true},
+	{"/* a /* b */ COPY t", true},
+	{"/* a /* b */ */ COPY t", false},
+	{"/*/COPY t", true},
+	{"\f COPY t", false},
+	{"\v COPY t", false},
+	{"-- c\rCOPY t", false},
+	{"\r\nCOPY t", true},
+	{"cOpY", true},
+	{"SELECT 'COPY'", false},
+	{"/* COPY */ SELECT 1", false},
+	{"(COPY t TO STDOUT)", false},
+	{";COPY t TO STDOUT", false},
+	{" COPY t", false},
+}
+
+// TestStartsWithCopyMatchesDriver: driverStartsWithCopy is a byte-for-byte port
+// of lib/pq's rule, and startsWithCopy is true whenever either the driver or
+// the server would read the text as COPY.
+func TestStartsWithCopyMatchesDriver(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range driverStartsWithCopyTable {
+		t.Run("driver "+strconv.Quote(tc.input), func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, driverStartsWithCopy(tc.input))
+			if tc.want {
+				require.True(t, startsWithCopy(tc.input), "the union refuses whatever the driver runs as COPY")
+			}
+		})
+	}
+
+	for _, tc := range copyPrefixedReads {
+		t.Run("union "+tc.description, func(t *testing.T) {
+			t.Parallel()
+			require.True(t, startsWithCopy(tc.sql))
+		})
+	}
+
+	union := []struct {
+		description string
+		input       string
+		want        bool
+	}{
+		{"COPY inside a literal is not leading", "SELECT 'COPY'", false},
+		{"COPY inside a line comment is not leading", "-- COPY\nSELECT 1", false},
+		{"COPY inside a block comment is not leading", "/* COPY */ SELECT 1", false},
+		{"a word that only starts with copy is refused by the driver rule", "copyx", true},
+		{"COPYRIGHT is refused by the driver rule", "COPYRIGHT", true},
+		{"the server ends a line comment at a carriage return", "-- c\rCOPY t TO STDOUT", true},
+		{"the server reads a vertical tab as whitespace", "\vCOPY t TO STDOUT", true},
+		{"COPY directly followed by a parenthesis", "COPY(SELECT 1) TO STDOUT", true},
+		{"an unterminated nested comment is not COPY to the server", "/* a /* b COPY t", false},
+		{"a leading parenthesis is not COPY", "(COPY t TO STDOUT)", false},
+		{"a quoted identifier is not the keyword", `"COPY" t`, false},
+		{"a non-ASCII letter makes another word", "COPYé t", true},
+		{"a plain SELECT", "SELECT 1", false},
+		{"empty", "", false},
+	}
+	for _, tc := range union {
+		t.Run("union "+tc.description, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, startsWithCopy(tc.input))
+		})
+	}
+}
+
+// cappedInsertSQL is the statement every insert path prepares: the INSERT and
+// its RETURNING run inside a CTE, the database counts the returned rows, and
+// at most maxRows of them are joined, only when the count is within maxRows.
+// An insert rule that fans one record out to many rows can then never make
+// prestd read more than maxRows rows.
+func cappedInsertSQL(stmt, table string, maxRows int) string {
+	return "^" + regexp.QuoteMeta(fmt.Sprintf(
+		`WITH prest_insert AS (%s RETURNING row_to_json("%s") AS j) `+
+			`SELECT c.n, r.j FROM (SELECT count(*) AS n FROM prest_insert) c `+
+			`LEFT JOIN LATERAL (SELECT j FROM prest_insert LIMIT %d) r ON c.n <= %d`,
+		stmt, table, maxRows, maxRows)) + "$"
+}
+
+// TestInsertReturningCapped (attack r10, S32 and S35): a PostgreSQL rule
+// ON INSERT DO INSTEAD INSERT ... SELECT ... RETURNING turned one posted
+// record into 5000 RETURNING rows that prestd read. Every insert path now runs
+// the capped CTE in a transaction: a count above max rows is refused with
+// dberr.ErrTooManyRows and the insert rolls back; a count within the cap
+// returns today's body. A rule the server refuses inside WITH (0A000) is
+// returned and nothing is committed.
+func TestInsertReturningCapped(t *testing.T) {
+	t.Parallel()
+
+	const maxRows = 2
+	const insertStmt = `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	const batchStmt = `INSERT INTO "test"."public"."users"("name") VALUES($1),($2)`
+	notSupported := &pq.Error{Code: "0A000", Message: "DO ALSO rules are not supported for data-modifying statements in WITH"}
+
+	type outcome struct {
+		description string
+		prepErr     error
+		queryErr    error
+		rows        func() *sqlmock.Rows
+		wantErr     error
+		want        string
+		commits     bool
+	}
+	countRow := func(n int64) func() *sqlmock.Rows {
+		return func() *sqlmock.Rows { return sqlmock.NewRows([]string{"n", "j"}).AddRow(n, nil) }
+	}
+	ops := []struct {
+		name     string
+		stmt     string
+		args     []driver.Value
+		run      func(a *postgres, ctx context.Context, tx *sql.Tx, stmt string, args ...interface{}) adapters.Scanner
+		outcomes []outcome
+	}{
+		{
+			name: "insert",
+			stmt: insertStmt,
+			args: []driver.Value{"alice"},
+			run: func(a *postgres, ctx context.Context, tx *sql.Tx, stmt string, args ...interface{}) adapters.Scanner {
+				if tx != nil {
+					return a.InsertWithTransaction(tx, stmt, args...)
+				}
+				return a.InsertCtx(ctx, stmt, args...)
+			},
+			outcomes: []outcome{
+				{
+					description: "a rule fan-out above max rows is refused and rolled back",
+					rows:        countRow(maxRows + 1),
+					wantErr:     dberr.ErrTooManyRows,
+				},
+				{
+					description: "one returned row is the body, as today",
+					rows: func() *sqlmock.Rows {
+						return sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(`{"name":"alice"}`))
+					},
+					want:    `{"name":"alice"}`,
+					commits: true,
+				},
+				{
+					description: "a fan-out within the cap returns the first object",
+					rows: func() *sqlmock.Rows {
+						return sqlmock.NewRows([]string{"n", "j"}).
+							AddRow(int64(2), []byte(`{"name":"alice"}`)).
+							AddRow(int64(2), []byte(`{"name":"shadow"}`))
+					},
+					want:    `{"name":"alice"}`,
+					commits: true,
+				},
+				{
+					description: "no returned row is the no-rows error, as today",
+					rows:        countRow(0),
+					wantErr:     sql.ErrNoRows,
+				},
+				{
+					description: "a rule refused inside WITH at prepare is returned",
+					prepErr:     notSupported,
+					wantErr:     notSupported,
+				},
+				{
+					description: "a rule refused inside WITH at execution is returned",
+					queryErr:    notSupported,
+					wantErr:     notSupported,
+				},
+			},
+		},
+		{
+			name: "batch",
+			stmt: batchStmt,
+			args: []driver.Value{"a", "b"},
+			run: func(a *postgres, ctx context.Context, tx *sql.Tx, stmt string, args ...interface{}) adapters.Scanner {
+				if tx != nil {
+					return a.batchInsertValues(ctx, nil, tx, stmt, args...)
+				}
+				return a.BatchInsertValuesCtx(ctx, stmt, args...)
+			},
+			outcomes: []outcome{
+				{
+					description: "a rule fan-out above max rows is refused and rolled back",
+					rows:        countRow(maxRows + 1),
+					wantErr:     dberr.ErrTooManyRows,
+				},
+				{
+					description: "every returned row within the cap is in the array, as today",
+					rows: func() *sqlmock.Rows {
+						return sqlmock.NewRows([]string{"n", "j"}).
+							AddRow(int64(2), []byte(`{"name":"a"}`)).
+							AddRow(int64(2), []byte(`{"name":"b"}`))
+					},
+					want:    `[{"name":"a"},{"name":"b"}]`,
+					commits: true,
+				},
+				{
+					description: "no returned row is an empty array, as today",
+					rows:        countRow(0),
+					want:        `[]`,
+					commits:     true,
+				},
+				{
+					description: "a rule refused inside WITH at prepare is returned",
+					prepErr:     notSupported,
+					wantErr:     notSupported,
+				},
+				{
+					description: "a rule refused inside WITH at execution is returned",
+					queryErr:    notSupported,
+					wantErr:     notSupported,
+				},
+			},
+		},
+	}
+	// own: tx nil, the adapter begins and ends its own transaction.
+	// request: the request settings transaction of inRequestTx ends it.
+	// caller: the caller's transaction stays open for the caller to end.
+	modes := []string{"own", "request", "caller"}
+
+	for _, op := range ops {
+		for _, mode := range modes {
+			for _, oc := range op.outcomes {
+				t.Run(op.name+" "+mode+" "+oc.description, func(t *testing.T) {
+					t.Parallel()
+					adapter, mock := withSQLMock(t)
+					adapter.cfg.HTTPMaxRows = maxRows
+					ctx := context.Background()
+					var tx *sql.Tx
+					switch mode {
+					case "own":
+						mock.ExpectBegin()
+					case "request":
+						ctx = requestSettingsCtx()
+						expectRequestSettings(mock)
+					case "caller":
+						mock.ExpectBegin()
+						db, err := adapter.conn.Get()
+						require.NoError(t, err)
+						tx, err = db.BeginTx(ctx, nil)
+						require.NoError(t, err)
+					}
+					prep := mock.ExpectPrepare(cappedInsertSQL(op.stmt, "users", maxRows))
+					switch {
+					case oc.prepErr != nil:
+						prep.WillReturnError(oc.prepErr)
+					case oc.queryErr != nil:
+						prep.ExpectQuery().WithArgs(op.args...).WillReturnError(oc.queryErr)
+					default:
+						prep.ExpectQuery().WithArgs(op.args...).WillReturnRows(oc.rows())
+					}
+					if mode == "caller" || !oc.commits {
+						mock.ExpectRollback()
+					} else {
+						mock.ExpectCommit()
+					}
+
+					args := make([]interface{}, len(op.args))
+					for i, v := range op.args {
+						args[i] = v
+					}
+					sc := op.run(adapter, ctx, tx, op.stmt, args...)
+					if mode == "caller" {
+						// The adapter never ends the caller's transaction.
+						require.NoError(t, tx.Rollback())
+					}
+					if oc.wantErr != nil {
+						require.ErrorIs(t, sc.Err(), oc.wantErr)
+					} else {
+						require.NoError(t, sc.Err())
+						require.JSONEq(t, oc.want, string(sc.Bytes()))
+					}
+					require.NoError(t, mock.ExpectationsWereMet())
+				})
+			}
+		}
+	}
+}
+
+// Insert and BatchInsertValues, the entry points without a context, run the
+// same capped statement in their own transaction.
+func TestInsertReturningCapped_NoContextEntryPoints(t *testing.T) {
+	t.Parallel()
+
+	const insertStmt = `INSERT INTO "test"."public"."users"("name") VALUES($1)`
+	const batchStmt = `INSERT INTO "test"."public"."users"("name") VALUES($1),($2)`
+
+	t.Run("Insert over the cap rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 1
+		mock.ExpectBegin()
+		mock.ExpectPrepare(cappedInsertSQL(insertStmt, "users", 1)).
+			ExpectQuery().WithArgs("alice").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(2), nil))
+		mock.ExpectRollback()
+
+		sc := adapter.Insert(insertStmt, "alice")
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("BatchInsertValues over the cap rolls back", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 1
+		mock.ExpectBegin()
+		mock.ExpectPrepare(cappedInsertSQL(batchStmt, "users", 1)).
+			ExpectQuery().WithArgs("a", "b").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(2), nil))
+		mock.ExpectRollback()
+
+		sc := adapter.BatchInsertValues(batchStmt, "a", "b")
+		require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("BatchInsertValues within the cap commits", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		adapter.cfg.HTTPMaxRows = 2
+		mock.ExpectBegin()
+		mock.ExpectPrepare(cappedInsertSQL(batchStmt, "users", 2)).
+			ExpectQuery().WithArgs("a", "b").
+			WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+				AddRow(int64(2), []byte(`{"name":"a"}`)).
+				AddRow(int64(2), []byte(`{"name":"b"}`)))
+		mock.ExpectCommit()
+
+		sc := adapter.BatchInsertValues(batchStmt, "a", "b")
+		require.NoError(t, sc.Err())
+		require.JSONEq(t, `[{"name":"a"},{"name":"b"}]`, string(sc.Bytes()))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a begin failure is returned", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withSQLMock(t)
+		mock.ExpectBegin().WillReturnError(errors.New("begin failed"))
+
+		sc := adapter.Insert(insertStmt, "alice")
+		require.EqualError(t, sc.Err(), "begin failed")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/querystore"
+	"github.com/prest/prest/v2/rowbudget"
 )
 
 func (adapter *postgres) queriesTable() (schema, table string) {
@@ -66,23 +69,62 @@ func (adapter *postgres) ListQueries(ctx context.Context, databaseAlias, locatio
 		query += fmt.Sprintf(" AND location = $%d", argN)
 		args = append(args, location)
 	}
+	b, ok := rowbudget.FromContext(ctx)
+	if !ok {
+		query += fmt.Sprintf(" LIMIT %d", adapter.cfg.MaxRows())
+		out, _, err := adapter.listQueries(ctx, db, query, args, false)
+		return out, err
+	}
+	granted, err := b.Reserve(adapter.cfg.MaxRows())
+	if err != nil {
+		return nil, err
+	}
+	if granted == 0 {
+		var found bool
+		if err := db.QueryRowContext(ctx, "SELECT EXISTS ("+query+")", args...).Scan(&found); err != nil {
+			return nil, fmt.Errorf("list queries: %w", err)
+		}
+		if found {
+			return nil, b.Settle(0, 1)
+		}
+		return nil, nil
+	}
+	query = fmt.Sprintf("SELECT q.*, count(*) OVER () AS prest_total FROM (%s LIMIT $%d) q LIMIT $%d",
+		query, len(args)+1, len(args)+2)
+	args = append(args, granted+1, granted)
+	out, total, err := adapter.listQueries(ctx, db, query, args, true)
+	if err != nil {
+		_ = b.Settle(granted, 0)
+		return nil, err
+	}
+	if err := b.Settle(granted, total); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
+func (adapter *postgres) listQueries(ctx context.Context, db *sqlx.DB, query string, args []interface{}, counted bool) ([]querystore.StoredQuery, int, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list queries: %w", err)
+		return nil, 0, fmt.Errorf("list queries: %w", err)
 	}
 	defer rows.Close()
 
 	var out []querystore.StoredQuery
+	total := 0
 	for rows.Next() {
 		var q querystore.StoredQuery
 		var readSQL, writeSQL, updateSQL, deleteSQL, description, createdBy sql.NullString
-		if err := rows.Scan(
+		dest := []interface{}{
 			&q.ID, &q.DatabaseAlias, &q.Location, &q.Name,
 			&readSQL, &writeSQL, &updateSQL, &deleteSQL,
 			&description, &createdBy, &q.CreatedAt, &q.UpdatedAt,
-		); err != nil {
-			return nil, fmt.Errorf("scan query: %w", err)
+		}
+		if counted {
+			dest = append(dest, &total)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, 0, fmt.Errorf("scan query: %w", err)
 		}
 		q.ReadSQL = readSQL.String
 		q.WriteSQL = writeSQL.String
@@ -93,9 +135,9 @@ func (adapter *postgres) ListQueries(ctx context.Context, databaseAlias, locatio
 		out = append(out, q)
 	}
 	if err := rows.Err(); err != nil {
-		return out, fmt.Errorf("list queries rows: %w", err)
+		return out, 0, fmt.Errorf("list queries rows: %w", err)
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // GetQuery returns one stored query.

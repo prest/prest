@@ -191,6 +191,13 @@ location = "fulltable"
 name = "delete_bound"
 permissions = ["delete"]
 
+# A write script led by a SELECT behind an executable comment: the MySQL stack
+# asserts it is refused (integration/mysql/controllers/script_fallback_test.go).
+[[queries.scripts]]
+location = "max_rows"
+name = "exec_comment"
+permissions = ["write"]
+
 # Registered at runtime by queries_database_test.go: wverbs carries all four verb
 # columns (the interpolated write-verb shapes), readonly carries read_sql only so
 # a POST reaches the resolver and fails on the missing column, and ddl reproduces

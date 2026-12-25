@@ -206,3 +206,12 @@ func inaccessiblePath(t *testing.T) string {
 	t.Cleanup(func() { _ = os.Chmod(restricted, 0700) })
 	return target
 }
+
+func TestCacheKeyScopeFollowsMaxRows(t *testing.T) {
+	t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "absent.toml"))
+	t.Setenv("PREST_HTTP_MAX_ROWS", "500")
+	v, configPath := viperCfg()
+	cfg := &Prest{}
+	require.NoError(t, Parse(v, cfg, configPath))
+	require.Equal(t, "max_rows=500", cfg.Cache.KeyScope)
+}

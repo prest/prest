@@ -16,12 +16,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/internal/ident"
-)
-
-const (
-	pageNumberKey   = "_page"
-	pageSizeKey     = "_page_size"
-	defaultPageSize = 10
+	"github.com/prest/prest/v2/template"
 )
 
 // operatorRegex matches a leading $op token, with or without a trailing dot,
@@ -463,28 +458,7 @@ func (a *Adapter) OrderByRequest(r *http.Request) (string, error) {
 }
 
 func (a *Adapter) PaginateIfPossible(r *http.Request) (string, error) {
-	values := r.URL.Query()
-	raw, ok := values[pageNumberKey]
-	if !ok || len(raw) == 0 {
-		return "", nil
-	}
-	pageNumber, err := strconv.Atoi(raw[0])
-	if err != nil {
-		return "", err
-	}
-	pageSize := defaultPageSize
-	if size, ok := values[pageSizeKey]; ok && len(size) > 0 {
-		pageSize, err = strconv.Atoi(size[0])
-		if err != nil {
-			return "", err
-		}
-	}
-	if pageNumber < 1 {
-		pageNumber = 1
-	}
-	// MySQL rejects OFFSET(page-1)*size. Emit the same LIMIT n OFFSET m shape with the offset evaluated.
-	offset := (pageNumber - 1) * pageSize
-	return fmt.Sprintf("LIMIT %d OFFSET %d", pageSize, offset), nil
+	return template.Paginate(r.URL.Query(), a.cfg.MaxRows())
 }
 
 func (a *Adapter) DistinctClause(r *http.Request) (string, error) {

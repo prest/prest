@@ -1062,60 +1062,94 @@ func TestEvictedLeasedCounted(t *testing.T) {
 // poolCase is one caller family of the adapter driven at a pool of one
 // connection: what it prepares, whether it queries or execs, and the call.
 type poolCase struct {
-	name     string
-	prepared string
-	query    bool
-	rows     func() *sqlmock.Rows
-	call     func(ctx context.Context, pg *postgres) interface{ Err() error }
+	name   string
+	expect func(mock sqlmock.Sqlmock, failing bool)
+	call   func(ctx context.Context, pg *postgres) interface{ Err() error }
+}
+
+func queryResult(q *sqlmock.ExpectedQuery, failing bool, rows *sqlmock.Rows) {
+	if failing {
+		q.WillReturnError(errors.New("boom"))
+		return
+	}
+	q.WillReturnRows(rows)
+}
+
+func execResult(e *sqlmock.ExpectedExec, failing bool) {
+	if failing {
+		e.WillReturnError(errors.New("boom"))
+		return
+	}
+	e.WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
 func poolCases() []poolCase {
 	const insertSQL = `INSERT INTO "t"("name") VALUES($1)`
 	const deleteSQL = `DELETE FROM "t" WHERE "id"=$1`
 	const updateSQL = `UPDATE "t" SET "name"=$1`
-	countRows := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"count"}).AddRow(1) }
-	jsonRows := func() *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"x"}`))
+	type expectation = func(sqlmock.Sqlmock, bool)
+	read := func(mock sqlmock.Sqlmock, failing bool) {
+		queryResult(expectRead(mock, "SELECT 1").WillBeClosed().ExpectQuery(), failing, jsonAggRows())
 	}
-	idRows := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"id"}).AddRow(1) }
+	count := func(mock sqlmock.Sqlmock, failing bool) {
+		queryResult(mock.ExpectPrepare("SELECT COUNT(*) FROM t").WillBeClosed().ExpectQuery(), failing,
+			sqlmock.NewRows([]string{"count"}).AddRow(1))
+	}
+	write := func(mock sqlmock.Sqlmock, failing bool) {
+		execResult(expectWrite(mock, "UPDATE t SET c = 1"), failing)
+	}
+	exec := func(SQL string) expectation {
+		return func(mock sqlmock.Sqlmock, failing bool) {
+			execResult(mock.ExpectPrepare(SQL).WillBeClosed().ExpectExec(), failing)
+		}
+	}
+	insert := func(mock sqlmock.Sqlmock, failing bool) {
+		expectOwnTx(mock, cappedInsertText(insertSQL, "t", 10000), failing, insertRows(`{"name":"x"}`))
+	}
+	returning := func(SQL string) expectation {
+		return func(mock sqlmock.Sqlmock, failing bool) {
+			expectOwnTx(mock, cappedReturningText(SQL+" RETURNING *", 10000), failing,
+				sqlmock.NewRows([]string{"n", "id"}).AddRow(1, 1))
+		}
+	}
 	return []poolCase{
-		{"QueryCtx", aggSQL("SELECT 1"), true, jsonAggRows, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"QueryCtx", read, func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.QueryCtx(ctx, "SELECT 1")
 		}},
-		{"Query", aggSQL("SELECT 1"), true, jsonAggRows, func(_ context.Context, pg *postgres) interface{ Err() error } {
+		{"Query", read, func(_ context.Context, pg *postgres) interface{ Err() error } {
 			return pg.Query("SELECT 1")
 		}},
-		{"QueryCount", "SELECT COUNT(*) FROM t", true, countRows, func(_ context.Context, pg *postgres) interface{ Err() error } {
+		{"QueryCount", count, func(_ context.Context, pg *postgres) interface{ Err() error } {
 			return pg.QueryCount("SELECT COUNT(*) FROM t")
 		}},
-		{"QueryCountCtx", "SELECT COUNT(*) FROM t", true, countRows, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"QueryCountCtx", count, func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.QueryCountCtx(ctx, "SELECT COUNT(*) FROM t")
 		}},
-		{"WriteSQL", "UPDATE t SET c = 1", false, nil, func(_ context.Context, pg *postgres) interface{ Err() error } {
+		{"WriteSQL", write, func(_ context.Context, pg *postgres) interface{ Err() error } {
 			return pg.WriteSQL("UPDATE t SET c = 1", nil)
 		}},
-		{"WriteSQLCtx", "UPDATE t SET c = 1", false, nil, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"WriteSQLCtx", write, func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.WriteSQLCtx(ctx, "UPDATE t SET c = 1", nil)
 		}},
-		{"InsertCtx", insertSQL + ` RETURNING row_to_json("t")`, true, jsonRows, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"InsertCtx", insert, func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.InsertCtx(ctx, insertSQL, "x")
 		}},
-		{"DeleteCtx", deleteSQL, false, nil, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"DeleteCtx", exec(deleteSQL), func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.DeleteCtx(ctx, deleteSQL, 1)
 		}},
-		{"DeleteCtx RETURNING", deleteSQL + " RETURNING *", true, idRows, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"DeleteCtx RETURNING", returning(deleteSQL), func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.DeleteCtx(ctx, deleteSQL+" RETURNING *", 1)
 		}},
-		{"UpdateCtx", updateSQL, false, nil, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"UpdateCtx", exec(updateSQL), func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.UpdateCtx(ctx, updateSQL, "x")
 		}},
-		{"UpdateCtx RETURNING", updateSQL + " RETURNING *", true, idRows, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"UpdateCtx RETURNING", returning(updateSQL), func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.UpdateCtx(ctx, updateSQL+" RETURNING *", "x")
 		}},
-		{"BatchInsertValues", insertSQL + ` RETURNING row_to_json("t")`, true, jsonRows, func(_ context.Context, pg *postgres) interface{ Err() error } {
+		{"BatchInsertValues", insert, func(_ context.Context, pg *postgres) interface{ Err() error } {
 			return pg.BatchInsertValues(insertSQL, "x")
 		}},
-		{"BatchInsertValuesCtx", insertSQL + ` RETURNING row_to_json("t")`, true, jsonRows, func(ctx context.Context, pg *postgres) interface{ Err() error } {
+		{"BatchInsertValuesCtx", insert, func(ctx context.Context, pg *postgres) interface{ Err() error } {
 			return pg.BatchInsertValuesCtx(ctx, insertSQL, "x")
 		}},
 	}
@@ -1126,7 +1160,7 @@ func poolCases() []poolCase {
 // with pg.cache on.
 func cachedFamily(name string) bool {
 	switch name {
-	case "QueryCtx", "Query", "InsertCtx", "BatchInsertValues", "BatchInsertValuesCtx":
+	case "QueryCtx", "Query":
 		return true
 	}
 	return false
@@ -1166,17 +1200,7 @@ func TestHeldConnPoolOfOne(t *testing.T) {
 					}
 					liveBefore := processStmts.liveLen()
 
-					prep := mock.ExpectPrepare(pc.prepared).WillBeClosed()
-					switch {
-					case pc.query && failing:
-						prep.ExpectQuery().WillReturnError(errors.New("boom"))
-					case pc.query:
-						prep.ExpectQuery().WillReturnRows(pc.rows())
-					case failing:
-						prep.ExpectExec().WillReturnError(errors.New("boom"))
-					default:
-						prep.ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
-					}
+					pc.expect(mock, failing)
 
 					// A caller that needed a second connection inside its held
 					// window would hang at a pool of one; the deadline fails it.
@@ -1215,15 +1239,17 @@ func TestReturningNotCached(t *testing.T) {
 		name     string
 		prepared string
 		query    bool
+		counted  bool
+		ownTx    bool
 		rows     func() *sqlmock.Rows
 		failing  bool
 		call     func(ctx context.Context, pg *postgres) interface{ Err() error }
 	}{
-		{name: "DeleteCtx RETURNING *, *, *", prepared: deleteSQL + " RETURNING *, *, *", query: true, rows: wideRows,
+		{name: "DeleteCtx RETURNING *, *, *", prepared: deleteSQL + " RETURNING *, *, *", ownTx: true,
 			call: func(ctx context.Context, pg *postgres) interface{ Err() error } {
 				return pg.DeleteCtx(ctx, deleteSQL+" RETURNING *, *, *", 1)
 			}},
-		{name: "UpdateCtx RETURNING *, *, *", prepared: updateSQL + " RETURNING *, *, *", query: true, rows: wideRows,
+		{name: "UpdateCtx RETURNING *, *, *", prepared: updateSQL + " RETURNING *, *, *", ownTx: true,
 			call: func(ctx context.Context, pg *postgres) interface{ Err() error } {
 				return pg.UpdateCtx(ctx, updateSQL+" RETURNING *, *, *", "x")
 			}},
@@ -1245,11 +1271,11 @@ func TestReturningNotCached(t *testing.T) {
 			call: func(_ context.Context, pg *postgres) interface{ Err() error } {
 				return pg.QueryCount(`SELECT COUNT(*), SUM("id"), SUM("id") FROM "t"`)
 			}},
-		{name: "SELECT script through WriteSQLCtx", prepared: `SELECT "a", "b", "c" FROM "t"`,
+		{name: "SELECT script through WriteSQLCtx", prepared: `SELECT "a", "b", "c" FROM "t"`, counted: true,
 			call: func(ctx context.Context, pg *postgres) interface{ Err() error } {
 				return pg.WriteSQLCtx(ctx, `SELECT "a", "b", "c" FROM "t"`, nil)
 			}},
-		{name: "SELECT script through WriteSQL", prepared: `SELECT "a", "b", "c" FROM "t"`,
+		{name: "SELECT script through WriteSQL", prepared: `SELECT "a", "b", "c" FROM "t"`, counted: true,
 			call: func(_ context.Context, pg *postgres) interface{ Err() error } {
 				return pg.WriteSQL(`SELECT "a", "b", "c" FROM "t"`, nil)
 			}},
@@ -1258,11 +1284,16 @@ func TestReturningNotCached(t *testing.T) {
 			withProcessCapacity(t, 8)
 			pg, mock, db := withStmtSQLMock(t, true)
 			before := processStmts.liveLen()
-			prep := mock.ExpectPrepare(tc.prepared).WillBeClosed()
-			if tc.query {
-				prep.ExpectQuery().WillReturnRows(tc.rows())
-			} else {
-				prep.ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
+			switch {
+			case tc.ownTx:
+				expectOwnTx(mock, cappedReturningText(tc.prepared, 10000), false,
+					sqlmock.NewRows([]string{"n", "id", "id", "id"}).AddRow(1, 1, 1, 1))
+			case tc.counted:
+				expectCountedWrite(mock, tc.prepared).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			case tc.query:
+				mock.ExpectPrepare(tc.prepared).WillBeClosed().ExpectQuery().WillReturnRows(tc.rows())
+			default:
+				mock.ExpectPrepare(tc.prepared).WillBeClosed().ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
 			}
 
 			err := tc.call(context.Background(), pg).Err()
@@ -1278,18 +1309,17 @@ func TestReturningNotCached(t *testing.T) {
 		})
 	}
 
-	t.Run("controls: QueryCtx and InsertCtx stay cached", func(t *testing.T) {
+	t.Run("controls: QueryCtx stays cached, InsertCtx runs in its own transaction uncached", func(t *testing.T) {
 		withProcessCapacity(t, 8)
 		pg, mock, db := withStmtSQLMock(t, true)
 		const insertSQL = `INSERT INTO "t"("name") VALUES($1)`
-		mock.ExpectPrepare(aggSQL("SELECT 1")).ExpectQuery().WillReturnRows(jsonAggRows())
-		mock.ExpectPrepare(insertSQL + ` RETURNING row_to_json("t")`).ExpectQuery().
-			WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"x"}`)))
+		expectRead(mock, "SELECT 1").ExpectQuery().WillReturnRows(jsonAggRows())
+		expectOwnTx(mock, cappedInsertText(insertSQL, "t", 10000), false, insertRows(`{"name":"x"}`))
 
 		require.NoError(t, pg.QueryCtx(context.Background(), "SELECT 1").Err())
 		require.NoError(t, pg.InsertCtx(context.Background(), insertSQL, "x").Err())
-		require.Equal(t, 2, processStmts.liveLen())
-		require.Equal(t, 2, snapshotLen(pg))
+		require.Equal(t, 1, processStmts.liveLen())
+		require.Equal(t, 1, snapshotLen(pg))
 		require.Equal(t, 0, db.Stats().InUse)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

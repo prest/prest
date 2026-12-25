@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/middlewares"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -52,6 +53,40 @@ func TestScriptHandler_Execute_Success(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"n":1`)
+}
+
+func TestScriptHandler_Execute_RowLimitRefusal(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	scripts := mockgen.NewMockScriptRunner(ctrl)
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(scriptsource.ScriptSource{
+		Name: "list.read.sql", Content: "SELECT 1",
+	}, nil)
+	scripts.EXPECT().ParseScriptTemplate("list.read.sql", "SELECT 1", gomock.Any()).Return(`SELECT 1`, nil, nil)
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	scanner.EXPECT().Err().Return(fmt.Errorf("wrapped: %w", dberr.ErrTooManyRows)).AnyTimes()
+
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().ExecuteScriptsCtx(gomock.Any(), http.MethodGet, `SELECT 1`, gomock.Any()).Return(scanner)
+
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().IsRegistered("prest-test").Return(true)
+
+	h := NewScriptHandler(Deps{Scripts: scripts, Executor: executor, DB: db, PGDatabase: "prest-test"})
+	req := httptest.NewRequest(http.MethodGet, "/queries/list", nil)
+	req = mux.SetURLVars(req, map[string]string{"queriesLocation": "queries", "script": "list", "database": "prest-test"})
+	req = req.WithContext(withTestTimeout(req.Context()))
+	rec := httptest.NewRecorder()
+
+	h.Execute(rec, req)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), dberr.ErrTooManyRows.Error())
+	require.NotContains(t, rec.Body.String(), "check your prest logs")
 }
 
 func TestScriptHandler_Execute_UsesContextAdapter(t *testing.T) {

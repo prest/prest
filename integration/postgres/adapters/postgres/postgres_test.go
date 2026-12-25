@@ -564,7 +564,7 @@ func TestPaginateIfPossible(t *testing.T) {
 	}{
 		{"Paginate if possible", "/databases?dbname=prest-test&test=cool&_page=1&_page_size=20", "LIMIT 20 OFFSET 0", nil},
 		{"?_page negative", "/databases?dbname=prest-test&_page=0", "LIMIT 10 OFFSET 0", nil},
-		{"Invalid Paginate if possible", "/databases?dbname=prest-test&test=cool", "", nil},
+		{"No _page given: the window defaults to the http.max_rows cap instead of being unbounded", "/databases?dbname=prest-test&test=cool", "LIMIT 10000 OFFSET 0", nil},
 	}
 
 	for _, tc := range testCase {

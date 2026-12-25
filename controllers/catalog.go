@@ -23,6 +23,7 @@ type CatalogHandler struct {
 	perms        adapters.PermissionsChecker
 	pgDB         string
 	restrict     bool
+	maxRows      int
 }
 
 func (h *CatalogHandler) ports(r *http.Request) (catalog adapters.CatalogQuerier, builder adapters.RequestQueryBuilder, executor adapters.QueryExecutor, db adapters.DatabaseRegistry, perms adapters.PermissionsChecker) {
@@ -70,8 +71,15 @@ func (h *CatalogHandler) writeReadableSchemas(w http.ResponseWriter, r *http.Req
 		writeReadableRows(w, nil)
 		return
 	}
-	tables := h.executor.Query(strings.Join([]string{h.catalog.TableClause(), h.catalog.TableWhere(""), h.catalog.TableOrderBy("")}, " "))
-	tableRows, err := decodeJSONRows(listingRows(tables))
+	ctx, cancel := listingContext(r)
+	defer cancel()
+	tables := h.executor.QueryCtx(ctx, strings.Join([]string{h.catalog.TableClause(), h.catalog.TableWhere(""), h.catalog.TableOrderBy("")}, " "))
+	tableBody, err := listingResult(tables)
+	if err != nil {
+		writeStatementError(w, err, "", "", "", "")
+		return
+	}
+	tableRows, err := decodeJSONRows(tableBody)
 	if err != nil {
 		jsonError(w, errCatalogFilter.Error(), http.StatusInternalServerError)
 		return
@@ -99,6 +107,7 @@ func NewCatalogHandler(deps Deps) *CatalogHandler {
 		perms:        deps.Perms,
 		pgDB:         deps.PGDatabase,
 		restrict:     deps.AccessRestrict,
+		maxRows:      deps.MaxRows,
 	}
 }
 
@@ -112,9 +121,19 @@ type databaseRow struct {
 
 // listRegistryDatabases answers /databases from the configured aliases: a
 // server catalog query would list databases no alias serves.
-func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter) {
+func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter, r *http.Request) {
+	window, err := h.listingWindow(r)
+	if err != nil {
+		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	aliases := append([]string(nil), h.registry.GetAll()...)
 	sort.Strings(aliases)
+	if window.offset < 0 || window.limit <= 0 || window.offset >= len(aliases) {
+		aliases = nil
+	} else {
+		aliases = aliases[window.offset:min(len(aliases), window.offset+window.limit)]
+	}
 	rows := make([]databaseRow, 0, len(aliases))
 	for _, alias := range aliases {
 		var db adapters.DatabaseRegistry
@@ -135,7 +154,7 @@ func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter) {
 // ListDatabases lists all (or filter) databases.
 func (h *CatalogHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
 	if h.registryMode && h.registry != nil {
-		h.listRegistryDatabases(w)
+		h.listRegistryDatabases(w, r)
 		return
 	}
 	h = h.bound(r)
@@ -174,7 +193,9 @@ func (h *CatalogHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sqlDatabases = fmt.Sprint(sqlDatabases, " ", page)
-	sc := h.executor.Query(sqlDatabases, values...)
+	ctx, cancel := listingContext(r)
+	defer cancel()
+	sc := h.executor.QueryCtx(ctx, sqlDatabases, values...)
 	if err := sc.Err(); err != nil {
 		writeStatementError(w, err, "", "", "", "")
 		return
@@ -201,7 +222,9 @@ func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sc := h.executor.Query(fmt.Sprint(sqlSchemas, " ", page), values...)
+	ctx, cancel := listingContext(r)
+	defer cancel()
+	sc := h.executor.QueryCtx(ctx, fmt.Sprint(sqlSchemas, " ", page), values...)
 	if err := sc.Err(); err != nil {
 		writeStatementError(w, err, "", "", "", "")
 		return
@@ -247,8 +270,15 @@ func (h *CatalogHandler) listReadableSchemas(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	sqlSchemas, hasCount := h.catalog.SchemaClause(permissionRequest(r))
-	sc := h.executor.Query(fmt.Sprint(sqlSchemas, h.catalog.SchemaOrderBy("", hasCount)))
-	h.writeReadableSchemas(w, r, listingRows(sc), query, window)
+	ctx, cancel := listingContext(r)
+	defer cancel()
+	sc := h.executor.QueryCtx(ctx, fmt.Sprint(sqlSchemas, h.catalog.SchemaOrderBy("", hasCount)))
+	body, err := listingResult(sc)
+	if err != nil {
+		writeStatementError(w, err, "", "", "", "")
+		return
+	}
+	h.writeReadableSchemas(w, r, body, query, window)
 }
 
 // ListTables lists all (or filter) tables.
@@ -267,15 +297,19 @@ func (h *CatalogHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sqlTables := strings.Join([]string{h.catalog.TableClause(), h.catalog.TableWhere(""), h.catalog.TableOrderBy("")}, " ")
-	sc := h.executor.Query(sqlTables)
-	h.writeReadableTables(w, r, servedDatabase(h.registryMode, h.pgDB, h.db), listingRows(sc), query, window)
+	ctx, cancel := listingContext(r)
+	defer cancel()
+	sc := h.executor.QueryCtx(ctx, sqlTables)
+	body, err := listingResult(sc)
+	if err != nil {
+		writeStatementError(w, err, "", "", "", "")
+		return
+	}
+	h.writeReadableTables(w, r, servedDatabase(h.registryMode, h.pgDB, h.db), body, query, window)
 }
 
 func (h *CatalogHandler) listingWindow(r *http.Request) (rowWindow, error) {
-	if _, err := h.builder.PaginateIfPossible(r); err != nil {
-		return rowWindow{}, err
-	}
-	return requestRowWindow(r)
+	return requestRowWindow(r, config.EffectiveMaxRows(h.maxRows))
 }
 
 // ListTablesByDatabaseAndSchema lists tables for a database and schema.
@@ -322,5 +356,10 @@ func (h *CatalogHandler) ListTablesByDatabaseAndSchema(w http.ResponseWriter, r 
 	defer cancel()
 
 	sc := h.executor.QueryCtx(ctx, sqlSchemaTables, database, schema)
-	h.writeReadableTables(w, r, database, listingRows(sc), query, window)
+	body, err := listingResult(sc)
+	if err != nil {
+		writeStatementError(w, err, "", "", "", "")
+		return
+	}
+	h.writeReadableTables(w, r, database, body, query, window)
 }

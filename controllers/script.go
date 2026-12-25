@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/credheader"
 	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/middlewares"
@@ -146,6 +148,9 @@ func (h *ScriptHandler) ExecuteScriptQuery(rq *http.Request, queriesPath string,
 
 	sc := h.executor.ExecuteScriptsCtx(rq.Context(), rq.Method, sql, values)
 	if execErr := sc.Err(); execErr != nil {
+		if errors.Is(execErr, dberr.ErrTooManyRows) {
+			return nil, dberr.ErrTooManyRows
+		}
 		slog.Error("could not execute script",
 			"location", queriesPath, "script", script, "err", logsafe.Error(execErr))
 		err = fmt.Errorf("could not execute sql, check your prest logs")

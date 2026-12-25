@@ -846,12 +846,11 @@ func TestExecuteFromScripts_UnEscapeCannotReintroduceQuotes(t *testing.T) {
 	}
 }
 
-// TestExecuteFromScripts_LimitOffsetSwallowsBadPagination documents a sharp edge
-// rather than a fix: limitOffset returns an empty string when its arguments do not
-// parse, so the whole LIMIT clause disappears and the script returns every row.
-// A caller sending ?page=abc turns a paginated endpoint into a full-table read.
-// Pinned so the behavior cannot change silently; worth revisiting separately.
-func TestExecuteFromScripts_LimitOffsetSwallowsBadPagination(t *testing.T) {
+// TestExecuteFromScripts_LimitOffsetRefusesBadPagination pins the fail-closed
+// behavior: limitOffset aborts the render when its arguments do not parse or
+// exceed http.max_rows, so a bad page never turns a paginated script into a
+// full-table read.
+func TestExecuteFromScripts_LimitOffsetRefusesBadPagination(t *testing.T) {
 	t.Parallel()
 	base := helpers.ServerURL(t)
 
@@ -860,13 +859,19 @@ func TestExecuteFromScripts_LimitOffsetSwallowsBadPagination(t *testing.T) {
 		base+"/_QUERIES/fulltable/get_limitoffset_params?page=1&size=1",
 		nil, "GET", http.StatusOK, "LimitOffsetValid", `"name"`)
 
-	// Non-numeric page: the clause vanishes instead of erroring, and every row is
-	// returned. This is the documented-but-undesirable behavior.
+	// Non-numeric page: expected to fail with 400 and return no rows,
+	// because the template render aborts instead of dropping the LIMIT clause.
 	status, body := scriptBody(t,
 		base+"/_QUERIES/fulltable/get_limitoffset_params?page=abc&size=1", "GET", nil)
-	require.Equal(t, http.StatusOK, status)
-	require.Contains(t, body, `"name"`,
-		"limitOffset drops the clause on a parse error, returning unpaginated rows")
+	require.Equal(t, http.StatusBadRequest, status)
+	require.NotContains(t, body, `"name"`,
+		"a refused page must not return rows")
+
+	// Page size above the cap: expected to fail with 400 for the same reason.
+	status, body = scriptBody(t,
+		base+"/_QUERIES/fulltable/get_limitoffset_params?page=1&size=10001", "GET", nil)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.NotContains(t, body, `"name"`)
 }
 
 // TestExecuteFromScripts_DefaultOrValueWithRejectedParam covers an interaction that

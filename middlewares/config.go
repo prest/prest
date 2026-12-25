@@ -32,6 +32,7 @@ func baseStack(timeout int, requestIDHeader string) []negroni.Handler {
 // New builds the negroni middleware stack from config.
 func New(cfg *config.Prest) *negroni.Negroni {
 	stack := baseStack(cfg.HTTPTimeout, cfg.HTTPRequestIDHeader)
+	stack = append(stack, RowBudget(cfg.MaxRows()))
 
 	// Ahead of CORS so a request for a host pREST does not serve is rejected
 	// before any other layer answers it, preflight requests included.

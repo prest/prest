@@ -9,6 +9,7 @@ type Config struct {
 	Endpoints   []Endpoint `mapstructure:"endpoints"`
 	MaxEntries  int        `mapstructure:"maxentries"`
 	MaxBytes    int64      `mapstructure:"maxbytes"`
+	KeyScope    string     `mapstructure:"-"`
 }
 
 const (

@@ -58,7 +58,7 @@ func TestRequestSettings_StatementsRunInTransaction(t *testing.T) {
 		{
 			name: "QueryCtx",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+				expectCapped(mock, "SELECT 1", 10000).
 					ExpectQuery().
 					WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
 			},
@@ -85,7 +85,7 @@ func TestRequestSettings_StatementsRunInTransaction(t *testing.T) {
 				mock.ExpectPrepare(`INSERT INTO "db"."public"."users"`).
 					ExpectQuery().
 					WithArgs("alice").
-					WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"alice"}`)))
+					WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(`{"name":"alice"}`)))
 			},
 			run: func(a *postgres, ctx context.Context) adapters.Scanner {
 				return a.InsertCtx(ctx, insertSQL, "alice")
@@ -98,9 +98,9 @@ func TestRequestSettings_StatementsRunInTransaction(t *testing.T) {
 				mock.ExpectPrepare(`INSERT INTO "db"."public"."users"`).
 					ExpectQuery().
 					WithArgs("a", "b").
-					WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).
-						AddRow([]byte(`{"name":"a"}`)).
-						AddRow([]byte(`{"name":"b"}`)))
+					WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).
+						AddRow(int64(2), []byte(`{"name":"a"}`)).
+						AddRow(int64(2), []byte(`{"name":"b"}`)))
 			},
 			run: func(a *postgres, ctx context.Context) adapters.Scanner {
 				return a.BatchInsertValuesCtx(ctx, `INSERT INTO "db"."public"."users"("name") VALUES($1),($2)`, "a", "b")
@@ -137,7 +137,7 @@ func TestRequestSettings_StatementsRunInTransaction(t *testing.T) {
 				mock.ExpectPrepare(`UPDATE "db"."public"."users"`).
 					ExpectQuery().
 					WithArgs("bob", 1).
-					WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("bob"))
+					WillReturnRows(sqlmock.NewRows([]string{"n", "name"}).AddRow(int64(1), "bob"))
 			},
 			run: func(a *postgres, ctx context.Context) adapters.Scanner {
 				return a.UpdateCtx(ctx, `UPDATE "db"."public"."users" SET "name"=$1 WHERE "id"=$2 RETURNING "name"`, "bob", 1)
@@ -160,7 +160,7 @@ func TestRequestSettings_StatementsRunInTransaction(t *testing.T) {
 		{
 			name: "ExecuteScriptsCtx GET",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT current_setting`).
+				expectCapped(mock, "SELECT current_setting('request.jwt.claims', true)::json->>'sub' AS sub", 10000).
 					ExpectQuery().
 					WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[{"sub":"42"}]`)))
 			},
@@ -172,8 +172,14 @@ func TestRequestSettings_StatementsRunInTransaction(t *testing.T) {
 		{
 			name: "ExecuteScriptsCtx POST",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectPrepare(`INSERT INTO audit`).
-					ExpectExec().
+				mock.ExpectExec(exactSQL(savepointSQL)).WillReturnResult(sqlmock.NewResult(0, 0))
+				expectWrapRefused(mock, "INSERT INTO audit(note) VALUES($1)")
+				mock.ExpectExec(exactSQL(rollbackSavepointSQL)).WillReturnResult(sqlmock.NewResult(0, 0))
+				bare := mock.ExpectPrepare(`INSERT INTO audit`)
+				mock.ExpectExec(exactSQL(savepointSQL)).WillReturnResult(sqlmock.NewResult(0, 0))
+				expectDescribed(mock, "INSERT INTO audit(note) VALUES($1)", nil)
+				mock.ExpectExec(exactSQL(releaseSavepointSQL)).WillReturnResult(sqlmock.NewResult(0, 0))
+				bare.ExpectExec().
 					WithArgs("note").
 					WillReturnResult(sqlmock.NewResult(0, 1))
 			},
@@ -215,7 +221,7 @@ func TestRequestSettings_NoneRunsWithoutTransaction(t *testing.T) {
 			t.Parallel()
 
 			adapter, mock := withSQLMock(t)
-			mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+			expectCapped(mock, "SELECT 1", 10000).
 				ExpectQuery().
 				WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
 
@@ -257,7 +263,7 @@ func TestRequestSettings_Failures(t *testing.T) {
 			name: "statement fails",
 			expect: func(mock sqlmock.Sqlmock) {
 				expectRequestSettings(mock)
-				mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+				expectCapped(mock, "SELECT 1", 10000).
 					ExpectQuery().
 					WillReturnError(errors.New("permission denied for table users"))
 				mock.ExpectRollback()
@@ -268,7 +274,7 @@ func TestRequestSettings_Failures(t *testing.T) {
 			name: "statement fails and rollback fails",
 			expect: func(mock sqlmock.Sqlmock) {
 				expectRequestSettings(mock)
-				mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+				expectCapped(mock, "SELECT 1", 10000).
 					WillReturnError(errors.New("prepare failed"))
 				mock.ExpectRollback().WillReturnError(errors.New("rollback failed"))
 			},
@@ -278,7 +284,7 @@ func TestRequestSettings_Failures(t *testing.T) {
 			name: "commit fails",
 			expect: func(mock sqlmock.Sqlmock) {
 				expectRequestSettings(mock)
-				mock.ExpectPrepare(`SELECT json_agg\(s\) FROM \(SELECT 1\) s`).
+				expectCapped(mock, "SELECT 1", 10000).
 					ExpectQuery().
 					WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
 				mock.ExpectCommit().WillReturnError(errors.New("commit failed"))

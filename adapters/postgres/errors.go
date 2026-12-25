@@ -21,3 +21,5 @@ var (
 	ErrInvalidVectorThreshold = errors.New("invalid vector distance threshold")
 	ErrStmtNotCacheable       = errors.New("statement cannot be cached; use a transaction or disable pg.cache")
 )
+
+var errReturningShape = errors.New("returning statement gave no count column")

@@ -23,6 +23,7 @@ import (
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/buntdb"
 	"go.uber.org/mock/gomock"
@@ -956,6 +957,78 @@ func TestCRUDHandler_BatchInsert_Values(t *testing.T) {
 	h.BatchInsert(rec, req)
 
 	require.Equal(t, http.StatusCreated, rec.Code)
+}
+
+// TestCRUDHandler_BatchInsert_MaxRows: a batch insert returns one row per
+// posted record, so the posted record count is reserved from the request row
+// budget before any executor call. More records than the budget is refused
+// with 400 and nothing runs; the budget is released.
+func TestCRUDHandler_BatchInsert_MaxRows(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		description  string
+		names        string
+		placeholders string
+		values       []interface{}
+		copyMethod   bool
+	}{
+		{"VALUES path, 3 tuples over a budget of 2", `"name"`, "($1),($2),($3)", []interface{}{"a", "b", "c"}, false},
+		{"VALUES path, records counted from values when placeholders have no tuples", `"name","age"`, "", []interface{}{"a", 1, "b", 2, "c", 3}, false},
+		{"VALUES path, records of only defaults counted from tuples", "", "(),(),()", nil, false},
+		{"copy path, 3 records over a budget of 2", "name", "", []interface{}{"a", "b", "c"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			builder.EXPECT().ParseBatchInsertRequest(gomock.Any()).Return(tc.names, tc.placeholders, tc.values, nil)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+
+			h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, SQL: mockgen.NewMockSQLBuilder(ctrl), Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+			req := crudRequest(http.MethodPost, "/prest-test/public/test", map[string]string{
+				"database": "prest-test", "schema": "public", "table": "test",
+			})
+			if tc.copyMethod {
+				req.Header.Set("Prest-Batch-Method", "copy")
+			}
+			budget := rowbudget.New(2)
+			req = req.WithContext(rowbudget.WithBudget(req.Context(), budget))
+			rec := httptest.NewRecorder()
+			h.BatchInsert(rec, req)
+
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Contains(t, rec.Body.String(), "result exceeds the maximum number of rows")
+			require.Equal(t, 2, budget.Remaining())
+		})
+	}
+
+	t.Run("VALUES path, 2 tuples within a budget of 2 runs once", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+
+		builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+		builder.EXPECT().ParseBatchInsertRequest(gomock.Any()).Return(`"name"`, "($1),($2)", []interface{}{"a", "b"}, nil)
+		sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+		sqlBuilder.EXPECT().InsertSQL("prest-test", "public", "test", `"name"`, "($1),($2)").Return(`INSERT INTO test`)
+		scanner := mockgen.NewMockScanner(ctrl)
+		scanner.EXPECT().Err().Return(nil)
+		scanner.EXPECT().Bytes().Return([]byte(`[{"name":"a"},{"name":"b"}]`))
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		executor.EXPECT().BatchInsertValuesCtx(gomock.Any(), `INSERT INTO test`, "a", "b").Return(scanner).Times(1)
+
+		h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+		req := crudRequest(http.MethodPost, "/prest-test/public/test", map[string]string{
+			"database": "prest-test", "schema": "public", "table": "test",
+		})
+		req = req.WithContext(rowbudget.WithBudget(req.Context(), rowbudget.New(2)))
+		rec := httptest.NewRecorder()
+		h.BatchInsert(rec, req)
+
+		require.Equal(t, http.StatusCreated, rec.Code)
+	})
 }
 
 func TestCRUDHandler_BatchInsert_Copy(t *testing.T) {
@@ -2187,6 +2260,37 @@ func TestCRUDHandler_Update_ExecutorError(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "update failed")
+}
+
+func TestCRUDUpdateReturningTooManyRows(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+	builder.EXPECT().SetByRequest(gomock.Any(), 1).Return(`name=$1`, []interface{}{"x"}, nil)
+	builder.EXPECT().WhereByRequest(gomock.Any(), 2).Return("id=$2", []interface{}{1}, nil)
+	builder.EXPECT().ReturningByRequest(gomock.Any()).Return("RETURNING id", nil)
+
+	sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+	sqlBuilder.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`UPDATE t`)
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	scanner.EXPECT().Err().Return(dberr.ErrTooManyRows)
+
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(scanner)
+
+	h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl)})
+	req := crudRequest(http.MethodPatch, "/prest-test/public/test", map[string]string{
+		"database": "prest-test", "schema": "public", "table": "test",
+	})
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "result exceeds the maximum number of rows", decodeErrBody(t, rec))
 }
 
 func TestCRUDHandler_Update_WithReturning(t *testing.T) {

@@ -100,7 +100,7 @@ func TestVersionDependentGetSchemas(t *testing.T) {
 			"/schemas?schema_name=$eq.public&_page=A",
 			"GET",
 			http.StatusBadRequest,
-			`strconv.Atoi: parsing`,
+			`invalid page`,
 		},
 	}
 

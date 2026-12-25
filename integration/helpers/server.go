@@ -42,6 +42,13 @@ func QueriesServerURL(t *testing.T) string {
 	return envURL(t, "PREST_QUERIES_TEST_URL")
 }
 
+// BudgetServerURL returns the base URL for the prestd service started with
+// PREST_HTTP_MAX_ROWS=20 against the prest-budget database.
+func BudgetServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_IT_BUDGET_URL")
+}
+
 // TimezoneServerURL returns the base URL for the prestd service started with
 // PREST_PG_TIMEZONE=America/Sao_Paulo.
 func TimezoneServerURL(t *testing.T) string {

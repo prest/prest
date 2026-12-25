@@ -52,6 +52,7 @@ type Deps struct {
 	// AllowUnscopedWrites lets DELETE/PUT/PATCH run without a WHERE condition.
 	AllowUnscopedWrites bool
 	AccessRestrict      bool
+	MaxRows             int
 }
 
 // NewDepsFromConfig builds handler dependencies from application config.
@@ -92,6 +93,7 @@ func NewDepsFromConfig(p *config.Prest) Deps {
 		Expose:              p.ExposeConf,
 		AllowUnscopedWrites: p.AccessConf.AllowUnscopedWrites,
 		AccessRestrict:      p.AccessConf.Restrict,
+		MaxRows:             p.MaxRows(),
 		Auth: AuthConfig{
 			Enabled:  p.AuthEnabled,
 			AuthType: p.AuthType,

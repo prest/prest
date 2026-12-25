@@ -44,6 +44,13 @@ var registry = struct {
 	slots map[string]*slot
 }{slots: map[string]*slot{}}
 
+func (c Config) scopedKey(key string) string {
+	if c.KeyScope == "" {
+		return key
+	}
+	return c.KeyScope + "|" + key
+}
+
 func (c Config) effectiveMaxEntries() int {
 	if c.MaxEntries <= 0 {
 		return DefaultMaxEntries
@@ -171,6 +178,7 @@ func (c *Config) BuntConnect(_ string) (*buntdb.DB, error) {
 }
 
 func (c Config) BuntGet(key string, w http.ResponseWriter) bool {
+	key = c.scopedKey(key)
 	var val string
 	found := false
 	err := c.withStore(func(st *store) error {
@@ -200,6 +208,7 @@ func (c Config) BuntSet(key, value string) {
 	if cacheTime <= 0 {
 		return
 	}
+	key = c.scopedKey(key)
 	size := int64(len(key) + len(value))
 	maxBytes := c.effectiveMaxBytes()
 	if size > maxBytes {

@@ -4,21 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
-	"net/url"
-	"strconv"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/logsafe"
-)
-
-const (
-	listingPageParam       = "_page"
-	listingPageSizeParam   = "_page_size"
-	listingDefaultPageSize = 10
+	"github.com/prest/prest/v2/template"
 )
 
 var errCatalogFilter = errors.New("could not filter catalog rows")
@@ -26,16 +18,18 @@ var errCatalogFilter = errors.New("could not filter catalog rows")
 type rowWindow struct {
 	offset int
 	limit  int
-	paged  bool
 }
 
-func requestRowWindow(r *http.Request) (rowWindow, error) {
-	offset, limit, paged, err := pageWindow(r)
-	return rowWindow{offset: offset, limit: limit, paged: paged}, err
+func requestRowWindow(r *http.Request, maxRows int) (rowWindow, error) {
+	offset, limit, err := pageWindow(r, maxRows)
+	if err != nil {
+		return rowWindow{}, err
+	}
+	return rowWindow{offset: offset, limit: limit}, nil
 }
 
 func (w rowWindow) apply(rows []map[string]any) []map[string]any {
-	return pageRows(rows, w.offset, w.limit, w.paged)
+	return pageRows(rows, w.offset, w.limit)
 }
 
 func firstStringKey(row map[string]any, keys ...string) (string, bool) {
@@ -161,55 +155,11 @@ func readableSchemaSet(perms adapters.PermissionsChecker, rd rowDatabases, r *ht
 	return schemas
 }
 
-func pageWindow(r *http.Request) (offset, limit int, paged bool, err error) {
-	values := r.URL.Query()
-	pages, ok := values[listingPageParam]
-	if !ok || len(pages) == 0 {
-		return 0, 0, false, nil
-	}
-	page, err := strconv.Atoi(pages[0])
-	if err != nil {
-		return 0, 0, false, err
-	}
-	size, err := pageSizeParam(values)
-	if err != nil {
-		return 0, 0, false, err
-	}
-	return safeOffset(page, size), size, true, nil
+func pageWindow(r *http.Request, maxRows int) (offset, limit int, err error) {
+	return template.PageWindow(r.URL.Query(), maxRows)
 }
 
-func pageSizeParam(values url.Values) (int, error) {
-	size := listingDefaultPageSize
-	if sizes, ok := values[listingPageSizeParam]; ok && len(sizes) > 0 {
-		var err error
-		if size, err = strconv.Atoi(sizes[0]); err != nil {
-			return 0, err
-		}
-	}
-	if size < 0 {
-		return 0, fmt.Errorf("invalid page size: %d", size)
-	}
-	return size, nil
-}
-
-func safeOffset(page, size int) int {
-	if page < 1 {
-		page = 1
-	}
-	skipped := page - 1
-	if size > 0 && skipped > math.MaxInt/size {
-		return math.MaxInt
-	}
-	return skipped * size
-}
-
-func pageRows(rows []map[string]any, offset, limit int, paged bool) []map[string]any {
-	if !paged {
-		if rows == nil {
-			return []map[string]any{}
-		}
-		return rows
-	}
+func pageRows(rows []map[string]any, offset, limit int) []map[string]any {
 	if offset < 0 || limit <= 0 || offset >= len(rows) {
 		return []map[string]any{}
 	}
@@ -220,15 +170,26 @@ func pageRows(rows []map[string]any, offset, limit int, paged bool) []map[string
 	return rows[offset:end]
 }
 
-func listingRows(sc adapters.Scanner) []byte {
+func listingResult(sc adapters.Scanner) ([]byte, error) {
 	if sc == nil {
-		return []byte("[]")
+		return []byte("[]"), nil
 	}
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, dberr.ErrTooManyRows) {
+			return nil, err
+		}
 		slog.Error("catalog listing query failed", "err", logsafe.Error(err))
+		return []byte("[]"), nil
+	}
+	return sc.Bytes(), nil
+}
+
+func listingRows(sc adapters.Scanner) []byte {
+	body, err := listingResult(sc)
+	if err != nil {
 		return []byte("[]")
 	}
-	return sc.Bytes()
+	return body
 }
 
 func writeReadableRows(w http.ResponseWriter, rows []map[string]any) {

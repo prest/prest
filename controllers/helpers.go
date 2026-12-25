@@ -23,6 +23,15 @@ func requestContext(r *http.Request, database string) (context.Context, context.
 	return context.WithTimeout(ctx, time.Second*time.Duration(timeout))
 }
 
+func listingContext(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx := r.Context()
+	timeout, ok := ctx.Value(pctx.HTTPTimeoutKey).(int)
+	if !ok || timeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Second*time.Duration(timeout))
+}
+
 func validateDatabase(database string, registry adapters.DatabaseRegistry) error {
 	if registry != nil && !registry.IsRegistered(database) {
 		return fmt.Errorf("database not registered: %v", database)

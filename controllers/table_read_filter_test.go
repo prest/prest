@@ -76,42 +76,73 @@ func TestPageWindow(t *testing.T) {
 		query  string
 		offset int
 		limit  int
-		paged  bool
 		err    bool
 	}{
-		{query: "", paged: false},
-		{query: "_page_size=3", paged: false},
-		{query: "_page=1", offset: 0, limit: 10, paged: true},
-		{query: "_page=2", offset: 10, limit: 10, paged: true},
-		{query: "_page=3&_page_size=4", offset: 8, limit: 4, paged: true},
-		{query: "_page=0&_page_size=4", offset: 0, limit: 4, paged: true},
-		{query: "_page=-9&_page_size=4", offset: 0, limit: 4, paged: true},
-		{query: "_page=5&_page_size=0", offset: 0, limit: 0, paged: true},
+		{query: "", offset: 0, limit: 100},
+		{query: "_page_size=3", offset: 0, limit: 3},
+		{query: "_page=1", offset: 0, limit: 10},
+		{query: "_page=2", offset: 10, limit: 10},
+		{query: "_page=3&_page_size=4", offset: 8, limit: 4},
+		{query: "_page=0&_page_size=4", offset: 0, limit: 4},
+		{query: "_page=-9&_page_size=4", offset: 0, limit: 4},
+		{query: "_page=5&_page_size=0", offset: 0, limit: 0},
 		{query: "_page=1&_page_size=-1", err: true},
 		{query: "_page=x", err: true},
 		{query: "_page=", err: true},
 		{query: "_page=1&_page_size=x", err: true},
-		{query: "_page=9223372036854775807&_page_size=2", offset: math.MaxInt, limit: 2, paged: true},
-		{query: "_page=3&_page_size=4611686018427387904", offset: math.MaxInt, limit: 4611686018427387904, paged: true},
-		{query: "_page=1&_page_size=9223372036854775807", offset: 0, limit: math.MaxInt, paged: true},
+		{query: "_page=1&_page_size=101", err: true},
+		{query: "_page=9223372036854775807&_page_size=2", err: true},
+		{query: "_page_size=10&_page_size=11", err: true},
+		{query: "_page=1&_page=2", err: true},
 		{query: "_page=99999999999999999999", err: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
-			offset, limit, paged, err := pageWindow(pageRequest(tc.query))
+			offset, limit, err := pageWindow(pageRequest(tc.query), 100)
 			if tc.err {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.paged, paged)
-			if !paged {
-				return
-			}
 			require.Equal(t, tc.offset, offset)
 			require.Equal(t, tc.limit, limit)
 		})
+	}
+}
+
+func TestPageWindowMaxRows(t *testing.T) {
+	t.Parallel()
+
+	rows := []map[string]any{{"n": 1}, {"n": 2}, {"n": 3}, {"n": 4}, {"n": 5}}
+
+	w, err := requestRowWindow(pageRequest(""), 3)
+	require.NoError(t, err)
+	require.Len(t, w.apply(rows), 3)
+
+	w, err = requestRowWindow(pageRequest("_page_size=2"), 3)
+	require.NoError(t, err)
+	require.Len(t, w.apply(rows), 2)
+
+	w, err = requestRowWindow(pageRequest("_page=2&_page_size=3"), 3)
+	require.NoError(t, err)
+	require.Len(t, w.apply(rows), 2)
+
+	w, err = requestRowWindow(pageRequest(""), 0)
+	require.Error(t, err)
+	require.Equal(t, rowWindow{}, w)
+}
+
+func TestPageWindowRefusesOversizePage(t *testing.T) {
+	t.Parallel()
+
+	for _, query := range []string{
+		"_page_size=9223372036854775807",
+		"_page=3&_page_size=4611686018427387904",
+		"_page=1&_page_size=4",
+	} {
+		_, _, err := pageWindow(pageRequest(query), 3)
+		require.Error(t, err, query)
 	}
 }
 
@@ -129,30 +160,28 @@ func TestPageRows(t *testing.T) {
 	cases := []struct {
 		name          string
 		offset, limit int
-		paged         bool
 		want          []string
 	}{
-		{"unpaged keeps all", 0, 0, false, []string{"a", "b", "c"}},
-		{"first page", 0, 2, true, []string{"a", "b"}},
-		{"last partial page", 2, 2, true, []string{"c"}},
-		{"offset at end", 3, 2, true, []string{}},
-		{"offset past end", 9, 2, true, []string{}},
-		{"zero size", 0, 0, true, []string{}},
-		{"huge offset", math.MaxInt, 2, true, []string{}},
-		{"huge limit", 1, math.MaxInt, true, []string{"b", "c"}},
-		{"negative offset", -1, 2, true, []string{}},
-		{"negative limit", 0, -1, true, []string{}},
+		{"first page", 0, 2, []string{"a", "b"}},
+		{"last partial page", 2, 2, []string{"c"}},
+		{"offset at end", 3, 2, []string{}},
+		{"offset past end", 9, 2, []string{}},
+		{"zero size", 0, 0, []string{}},
+		{"huge offset", math.MaxInt, 2, []string{}},
+		{"huge limit", 1, math.MaxInt, []string{"b", "c"}},
+		{"negative offset", -1, 2, []string{}},
+		{"negative limit", 0, -1, []string{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := pageRows(rows, tc.offset, tc.limit, tc.paged)
+			got := pageRows(rows, tc.offset, tc.limit)
 			require.NotNil(t, got)
 			require.Equal(t, tc.want, names(got))
 		})
 	}
-	require.NotNil(t, pageRows(nil, 0, 0, false))
-	require.NotNil(t, pageRows(nil, 0, 10, true))
+	require.NotNil(t, pageRows(nil, 0, 0))
+	require.NotNil(t, pageRows(nil, 0, 10))
 }
 
 func TestTableIdentity(t *testing.T) {
@@ -886,7 +915,7 @@ func strictListingHandler(t *testing.T, run *strictListingRun, perms adapters.Pe
 		return &prestscanner.PrestScanner{Buff: bytes.NewBufferString("[]")}
 	}
 	executor := mockgen.NewMockQueryExecutor(ctrl)
-	executor.EXPECT().Query(gomock.Any()).DoAndReturn(func(sql string, values ...interface{}) adapters.Scanner {
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, sql string, values ...interface{}) adapters.Scanner {
 		return answer(sql, values)
 	}).AnyTimes()
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(

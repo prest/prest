@@ -13,6 +13,7 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/rowbudget"
 
 	"github.com/structy/log"
 )
@@ -278,6 +279,28 @@ func (h *CRUDHandler) Insert(w http.ResponseWriter, r *http.Request) {
 	writeFiltered(w, http.StatusCreated, sc.Bytes(), readable, all)
 }
 
+func batchRecordCount(names, placeholders string, values []interface{}) int {
+	records := strings.Count(placeholders, "(")
+	if columns := len(strings.Split(names, ",")); names != "" && len(values)/columns > records {
+		records = len(values) / columns
+	}
+	return records
+}
+
+func reserveBatchRows(r *http.Request, names, placeholders string, values []interface{}) bool {
+	budget, ok := rowbudget.FromContext(r.Context())
+	if !ok {
+		return true
+	}
+	records := batchRecordCount(names, placeholders, values)
+	granted, err := budget.Reserve(records)
+	if err != nil || granted < records {
+		_ = budget.Settle(granted, 0)
+		return false
+	}
+	return true
+}
+
 // BatchInsert performs a batch INSERT on a table.
 func (h *CRUDHandler) BatchInsert(w http.ResponseWriter, r *http.Request) {
 	h = h.bound(r)
@@ -314,6 +337,10 @@ func (h *CRUDHandler) BatchInsert(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		err = fmt.Errorf("could not perform BatchInsertInTables: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !reserveBatchRows(r, names, placeholders, values) {
+		jsonError(w, dberr.ErrTooManyRows.Error(), http.StatusBadRequest)
 		return
 	}
 

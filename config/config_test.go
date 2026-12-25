@@ -1,6 +1,8 @@
 package config
 
 import (
+	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1069,4 +1071,92 @@ func TestLoadAuthJWTKeyAccepted(t *testing.T) {
 			require.Equal(t, tc.wantJWTKey, cfg.JWTKey)
 		})
 	}
+}
+
+func captureWarnings(t *testing.T) *strings.Builder {
+	t.Helper()
+	prev := slog.Default()
+	var sb strings.Builder
+	slog.SetDefault(slog.New(slog.NewTextHandler(&sb, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &sb
+}
+
+func parseWithEnv(t *testing.T, env map[string]string) *Prest {
+	t.Helper()
+	t.Setenv("PORT", "")
+	os.Unsetenv("PORT")
+	t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "absent.toml"))
+	for k, val := range env {
+		t.Setenv(k, val)
+	}
+	v, configPath := viperCfg()
+	cfg := &Prest{}
+	requireParse(t, v, cfg, configPath)
+	return cfg
+}
+
+func TestHTTPMaxRowsDefault(t *testing.T) {
+	cfg := parseWithEnv(t, nil)
+	require.Equal(t, 10000, cfg.MaxRows())
+	require.Equal(t, 10000, cfg.HTTPMaxRows)
+}
+
+func TestHTTPMaxRowsFromEnvAndToml(t *testing.T) {
+	cfg := parseWithEnv(t, map[string]string{"PREST_HTTP_MAX_ROWS": "500"})
+	require.Equal(t, 500, cfg.MaxRows())
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "prest.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[http]\nmax_rows = 500\n"), 0o600))
+	t.Setenv("PREST_CONF", path)
+	v, configPath := viperCfg()
+	fromToml := &Prest{}
+	requireParse(t, v, fromToml, configPath)
+	require.Equal(t, 500, fromToml.MaxRows())
+}
+
+func TestHTTPMaxRowsInvalidFallsBack(t *testing.T) {
+	for _, raw := range []string{"0", "-5", "abc", "1.5"} {
+		t.Run(raw, func(t *testing.T) {
+			logs := captureWarnings(t)
+			cfg := parseWithEnv(t, map[string]string{"PREST_HTTP_MAX_ROWS": raw})
+			require.Equal(t, 10000, cfg.MaxRows())
+			require.Equal(t, 1, strings.Count(logs.String(), "key=http.max_rows"), logs.String())
+		})
+	}
+	t.Run("empty", func(t *testing.T) {
+		logs := captureWarnings(t)
+		cfg := parseWithEnv(t, map[string]string{"PREST_HTTP_MAX_ROWS": ""})
+		require.Equal(t, 10000, cfg.MaxRows())
+		require.NotContains(t, logs.String(), "key=http.max_rows")
+	})
+}
+
+func TestHTTPMaxRowsAboveBoundFallsBack(t *testing.T) {
+	logs := captureWarnings(t)
+	cfg := parseWithEnv(t, map[string]string{"PREST_HTTP_MAX_ROWS": "2147483648"})
+	require.Equal(t, 10000, cfg.MaxRows())
+	require.Equal(t, 10000, cfg.HTTPMaxRows)
+	require.Equal(t, 1, strings.Count(logs.String(), "key=http.max_rows"), logs.String())
+
+	logs = captureWarnings(t)
+	cfg = parseWithEnv(t, map[string]string{"PREST_HTTP_MAX_ROWS": "2147483647"})
+	require.Equal(t, 2147483647, cfg.MaxRows())
+	require.NotContains(t, logs.String(), "key=http.max_rows")
+}
+
+func TestEffectiveMaxRowsBound(t *testing.T) {
+	require.Equal(t, 10000, EffectiveMaxRows(math.MaxInt32+1))
+	require.Equal(t, math.MaxInt32, EffectiveMaxRows(math.MaxInt32))
+	require.Equal(t, 10000, (&Prest{HTTPMaxRows: math.MaxInt32 + 1}).MaxRows())
+}
+
+func TestEffectiveMaxRows(t *testing.T) {
+	require.Equal(t, 10000, EffectiveMaxRows(0))
+	require.Equal(t, 10000, EffectiveMaxRows(-1))
+	require.Equal(t, 7, EffectiveMaxRows(7))
+	var nilCfg *Prest
+	require.Equal(t, 10000, nilCfg.MaxRows())
+	require.Equal(t, 42, (&Prest{HTTPMaxRows: 42}).MaxRows())
 }

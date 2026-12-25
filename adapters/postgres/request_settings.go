@@ -40,12 +40,15 @@ func (adapter *postgres) inRequestTx(ctx context.Context, db *sqlx.DB, exec func
 		rollback(tx)
 		return &scanner.PrestScanner{Error: err}
 	}
-	sc := exec(nil, tx)
+	return finishTx(tx, exec(nil, tx))
+}
+
+func finishTx(tx *sql.Tx, sc adapters.Scanner) adapters.Scanner {
 	if sc.Err() != nil {
 		rollback(tx)
 		return sc
 	}
-	if err = tx.Commit(); err != nil {
+	if err := tx.Commit(); err != nil {
 		slog.Error("could not commit transaction", "err", logsafe.Error(err))
 		return &scanner.PrestScanner{Error: err}
 	}

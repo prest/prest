@@ -27,7 +27,9 @@ func TestLogErrRedacts(t *testing.T) {
 func TestInsertPrepareErrorLogIsRedacted(t *testing.T) {
 	logs := captureDebugLogs(t)
 	adapter, mock := withSQLMock(t)
+	mock.ExpectBegin()
 	mock.ExpectPrepare("INSERT INTO").WillReturnError(errors.New(leakyErrMsg))
+	mock.ExpectRollback()
 
 	sc := adapter.Insert(`INSERT INTO "test"."public"."users"("name") VALUES($1)`, "alice")
 
@@ -43,10 +45,12 @@ func TestInsertPrepareErrorLogIsRedacted(t *testing.T) {
 func TestInsertDebugLogOmitsSQL(t *testing.T) {
 	logs := captureDebugLogs(t)
 	adapter, mock := withSQLMock(t)
+	mock.ExpectBegin()
 	mock.ExpectPrepare("INSERT INTO").
 		ExpectQuery().
 		WithArgs("hunter2").
-		WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{}`)))
+		WillReturnRows(sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(`{}`)))
+	mock.ExpectCommit()
 
 	sc := adapter.Insert(`INSERT INTO "test"."public"."users"("pw_marker_col") VALUES($1)`, "hunter2")
 

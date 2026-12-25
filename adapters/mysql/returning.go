@@ -78,7 +78,7 @@ func (a *Adapter) insertedObject(ctx context.Context, tx *sql.Tx, query string, 
 	if !ok {
 		return insertedFallback(cols, params, res)
 	}
-	q := fmt.Sprintf("SELECT * FROM %s.%s WHERE %s", mustQuote(schema), mustQuote(table), where)
+	q := fmt.Sprintf("SELECT * FROM %s.%s WHERE %s LIMIT 1", mustQuote(schema), mustQuote(table), where)
 	rows, err := execQuery(ctx, tx, q, args...)
 	if err != nil {
 		return nil, err
@@ -277,7 +277,11 @@ func (a *Adapter) update(ctx context.Context, tx *sql.Tx, query string, params .
 	if whereSQL != "" {
 		whereArgs = params[setN:]
 	}
-	keyRows, err := execQuery(ctx, tx, pkForUpdateSQL(pks, table, whereSQL), whereArgs...)
+	maxRows := a.cfg.MaxRows()
+	if err = checkMatchCount(ctx, tx, table, whereSQL, maxRows, whereArgs); err != nil {
+		return scanErr(err)
+	}
+	keyRows, err := execQuery(ctx, tx, pkForUpdateSQL(pks, table, whereSQL, maxRows), whereArgs...)
 	if err != nil {
 		return scanErr(err)
 	}
@@ -308,7 +312,7 @@ func (a *Adapter) update(ctx context.Context, tx *sql.Tx, query string, params .
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, err := scanJSONArray(rows)
+	buf, _, err := scanJSONArray(rows, maxRows)
 	closeErr = rows.Close()
 	if err != nil {
 		return scanErr(err)
@@ -344,16 +348,36 @@ func assignsPrimaryKey(setSQL string, pks []pkColumn) bool {
 	return false
 }
 
-func pkForUpdateSQL(pks []pkColumn, table, whereSQL string) string {
+func pkForUpdateSQL(pks []pkColumn, table, whereSQL string, maxRows int) string {
 	cols := make([]string, len(pks))
 	for i, pk := range pks {
 		cols[i] = mustQuote(pk.name)
 	}
-	sel := fmt.Sprintf("SELECT %s FROM %s", strings.Join(cols, ", "), table)
+	return lockedSelectSQL(strings.Join(cols, ", "), table, whereSQL, maxRows)
+}
+
+func lockedSelectSQL(cols, table, whereSQL string, maxRows int) string {
+	sel := fmt.Sprintf("SELECT %s FROM %s", cols, table)
 	if whereSQL != "" {
 		sel += " WHERE " + whereSQL
 	}
-	return sel + " FOR UPDATE"
+	return sel + fmt.Sprintf(" LIMIT %d FOR UPDATE", maxRows)
+}
+
+func checkMatchCount(ctx context.Context, tx *sql.Tx, table, whereSQL string, maxRows int, args []any) error {
+	q := "SELECT COUNT(*) FROM " + table
+	if whereSQL != "" {
+		q += " WHERE " + whereSQL
+	}
+	q += " FOR UPDATE"
+	var n int64
+	if err := execQueryRow(ctx, tx, q, args...).Scan(&n); err != nil {
+		return err
+	}
+	if n > int64(maxRows) {
+		return fmt.Errorf("returning: %w", dberr.ErrTooManyRows)
+	}
+	return nil
 }
 
 func pkPredicate(pks []pkColumn, tuples [][]any) (string, []any) {
@@ -434,16 +458,15 @@ func (a *Adapter) delete(ctx context.Context, tx *sql.Tx, query string, params .
 	}
 	_, whereSQL := splitWhere(stmt)
 	table := deleteTable(stmt)
-	sel := fmt.Sprintf("SELECT %s FROM %s", returning, table)
-	if whereSQL != "" {
-		sel += " WHERE " + whereSQL
+	maxRows := a.cfg.MaxRows()
+	if err = checkMatchCount(ctx, tx, table, whereSQL, maxRows, params); err != nil {
+		return scanErr(err)
 	}
-	sel += " FOR UPDATE"
-	rows, err := execQuery(ctx, tx, sel, params...)
+	rows, err := execQuery(ctx, tx, lockedSelectSQL(returning, table, whereSQL, maxRows), params...)
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, err := scanJSONArray(rows)
+	buf, _, err := scanJSONArray(rows, maxRows)
 	rows.Close()
 	if err != nil {
 		return scanErr(err)
@@ -567,13 +590,14 @@ func (a *Adapter) batchImages(ctx context.Context, tx *sql.Tx, schema, table str
 	for i := range ph {
 		ph[i] = "?"
 	}
-	q := fmt.Sprintf("SELECT * FROM %s.%s WHERE %s IN (%s)", mustQuote(schema), mustQuote(table), mustQuote(pk.name), strings.Join(ph, ","))
+	q := fmt.Sprintf("SELECT * FROM %s.%s WHERE %s IN (%s) LIMIT %d", mustQuote(schema), mustQuote(table), mustQuote(pk.name), strings.Join(ph, ","), len(args))
 	rows, err := execQuery(ctx, tx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanJSONArray(rows)
+	buf, _, err := scanJSONArray(rows, len(args))
+	return buf, err
 }
 
 func batchFallback(cols []string, params []any, res sql.Result, inc int64) ([]byte, error) {

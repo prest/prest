@@ -14,8 +14,15 @@ import (
 	"github.com/prest/prest/v2/adapters/mysql/statements"
 	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/dberr"
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/prest/prest/v2/scanner"
 )
+
+var errBoundedRead = errors.New("statement cannot run as a bounded read")
+
+var unboundableErrors = map[uint16]bool{1060: true, 1064: true, 1235: true, 1248: true}
+
+var scriptUnwrappableErrors = withErrorNumbers(unboundableErrors, 1234, 3954)
 
 func scanErr(err error) adapters.Scanner {
 	return &scanner.PrestScanner{Error: wrapDriver(err)}
@@ -99,13 +106,121 @@ func (a *Adapter) QueryCtx(ctx context.Context, query string, params ...any) ada
 	if err != nil {
 		return scanErr(err)
 	}
+	if b, ok := rowbudget.FromContext(ctx); ok {
+		return a.budgetedQuery(ctx, db, b, query, params...)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	rows, err := execQuery(ctx, db, query, params...)
 	if err != nil {
 		return scanErr(err)
 	}
 	defer rows.Close()
-	buf, err := scanJSONArray(rows)
+	buf, more, err := scanJSONArray(rows, a.cfg.MaxRows())
+	if more {
+		cancel()
+	}
 	return scanBuf(buf, err, true)
+}
+
+func (a *Adapter) budgetedQuery(ctx context.Context, db queryer, b *rowbudget.Budget, query string, params ...any) adapters.Scanner {
+	granted, err := b.Reserve(a.cfg.MaxRows())
+	if err != nil {
+		return scanErr(err)
+	}
+	buf, count, err := boundedRead(ctx, db, query, granted, params)
+	if err != nil {
+		_ = b.Settle(granted, 0)
+		return scanErr(err)
+	}
+	if err := b.Settle(granted, count); err != nil {
+		return scanErr(err)
+	}
+	return scanBuf(buf, nil, true)
+}
+
+func boundedRead(ctx context.Context, db queryer, query string, granted int, params []any) ([]byte, int, error) {
+	if err := guardBare(ctx, db, query); err != nil {
+		if unpreparable(err) {
+			return nil, 0, errBoundedRead
+		}
+		return nil, 0, err
+	}
+	if granted == 0 {
+		return existsRead(ctx, db, query, params)
+	}
+	buf, count, err := countedRead(ctx, db, boundedSQL(query, ""), nil, granted, params)
+	if mysqlErrorNumber(err) == 1060 {
+		names, nerr := metadataColumns(ctx, db, query, params)
+		if nerr != nil {
+			return nil, 0, nerr
+		}
+		buf, count, err = countedRead(ctx, db, boundedSQL(query, columnList(len(names))), names, granted, params)
+	}
+	if unboundableErrors[mysqlErrorNumber(err)] {
+		return nil, 0, errBoundedRead
+	}
+	return buf, count, err
+}
+
+func existsRead(ctx context.Context, db queryer, query string, params []any) ([]byte, int, error) {
+	var found int
+	err := execQueryRow(ctx, db, "SELECT EXISTS (\n"+query+"\n)", params...).Scan(&found)
+	if unboundableErrors[mysqlErrorNumber(err)] {
+		return nil, 0, errBoundedRead
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return []byte("[]"), found, nil
+}
+
+func boundedSQL(query, columns string) string {
+	return "SELECT prest_q.*, COUNT(*) OVER () FROM (SELECT * FROM (\n" + query +
+		"\n) AS prest_i" + columns + " LIMIT ?) AS prest_q LIMIT ?"
+}
+
+func columnList(n int) string {
+	cols := make([]string, n)
+	for i := range cols {
+		cols[i] = fmt.Sprintf("`prest_c%d`", i+1)
+	}
+	return " (" + strings.Join(cols, ", ") + ")"
+}
+
+func countedRead(ctx context.Context, db queryer, stmt string, names []string, granted int, params []any) ([]byte, int, error) {
+	args := append(append(make([]any, 0, len(params)+2), params...), granted+1, granted)
+	rows, err := execQuery(ctx, db, stmt, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	return scanCountedRows(rows, names, granted)
+}
+
+func metadataColumns(ctx context.Context, db queryer, query string, params []any) ([]string, error) {
+	rows, err := execQuery(ctx, db, "(\n"+query+"\n) LIMIT 0", params...)
+	if err != nil {
+		var me *mysql.MySQLError
+		if errors.As(err, &me) {
+			return nil, errBoundedRead
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil || len(cols) == 0 {
+		return nil, errBoundedRead
+	}
+	return cols, nil
+}
+
+func mysqlErrorNumber(err error) uint16 {
+	var me *mysql.MySQLError
+	if errors.As(err, &me) {
+		return me.Number
+	}
+	return 0
 }
 
 func (a *Adapter) QueryCount(sql string, params ...any) adapters.Scanner {
@@ -227,7 +342,7 @@ func (a *Adapter) ExecuteScriptsCtx(ctx context.Context, method, query string, v
 	case "GET":
 		return a.QueryCtx(ctx, query, values...)
 	case "POST", "PUT", "PATCH", "DELETE":
-		return a.execRowsAffected(ctx, nil, query, values...)
+		return a.scriptWrite(ctx, query, values)
 	default:
 		return scanErr(fmt.Errorf("invalid method %s", method))
 	}
@@ -259,6 +374,7 @@ func (a *Adapter) execRowsAffected(ctx context.Context, tx *sql.Tx, query string
 }
 
 type queryer interface {
+	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)

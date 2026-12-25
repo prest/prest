@@ -64,6 +64,10 @@ pluginpath = "./lib"
 host = "0.0.0.0"
 port = 3000
 timeout = 60 # seconds
+# Most rows any read returns and the largest accepted _page_size. Missing,
+# empty, 0, negative or unparsable values use 10000; there is no unlimited
+# value. Env: PREST_HTTP_MAX_ROWS=10000
+# max_rows = 10000
 # Host header values pREST answers; any other host gets 400 Bad Request,
 # which blocks HTTP Host header attacks. Unset or empty answers every host.
 # Entries are matched case-insensitively and without the port. A leading dot

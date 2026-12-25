@@ -25,7 +25,9 @@ func TestWritePathsKeepIntegrityError(t *testing.T) {
 	}{
 		{"InsertCtx", func(t *testing.T, driverErr error) adapters.Scanner {
 			adapter, _, ctxMock := withSQLMocks(t)
+			ctxMock.ExpectBegin()
 			ctxMock.ExpectPrepare(`INSERT INTO "test"."public"."child"`).ExpectQuery().WillReturnError(driverErr)
+			ctxMock.ExpectRollback()
 			return adapter.InsertCtx(ctx, `INSERT INTO "test"."public"."child"("parent_id") VALUES($1)`, 1)
 		}},
 		{"UpdateCtx", func(t *testing.T, driverErr error) adapters.Scanner {
@@ -40,7 +42,9 @@ func TestWritePathsKeepIntegrityError(t *testing.T) {
 		}},
 		{"BatchInsertValuesCtx", func(t *testing.T, driverErr error) adapters.Scanner {
 			adapter, _, ctxMock := withSQLMocks(t)
+			ctxMock.ExpectBegin()
 			ctxMock.ExpectPrepare(`INSERT INTO "test"."public"."child"`).ExpectQuery().WillReturnError(driverErr)
+			ctxMock.ExpectRollback()
 			return adapter.BatchInsertValuesCtx(ctx, `INSERT INTO "test"."public"."child"("parent_id") VALUES($1),($2)`, 1, 2)
 		}},
 		{"BatchInsertCopy", func(t *testing.T, driverErr error) adapters.Scanner {

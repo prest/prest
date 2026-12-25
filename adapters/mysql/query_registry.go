@@ -12,6 +12,7 @@ import (
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/querystore"
+	"github.com/prest/prest/v2/rowbudget"
 )
 
 func (a *Adapter) queriesTable() (string, string) {
@@ -61,6 +62,46 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 		query += " AND location = ?"
 		args = append(args, location)
 	}
+	b, ok := rowbudget.FromContext(ctx)
+	if !ok {
+		query += fmt.Sprintf(" LIMIT %d", a.cfg.MaxRows())
+		return listQueries(ctx, db, query, args)
+	}
+	granted, err := b.Reserve(a.cfg.MaxRows())
+	if err != nil {
+		return nil, err
+	}
+	if granted == 0 {
+		var found bool
+		if err := execQueryRow(ctx, db, "SELECT EXISTS ("+query+")", args...).Scan(&found); err != nil {
+			return nil, fmt.Errorf("list queries: %w", err)
+		}
+		if found {
+			return nil, b.Settle(0, 1)
+		}
+		return nil, nil
+	}
+	query = "SELECT q.*, COUNT(*) OVER () AS prest_total FROM (" + query + " LIMIT ?) AS q LIMIT ?"
+	args = append(args, granted+1, granted)
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		_ = b.Settle(granted, 0)
+		return nil, fmt.Errorf("list queries: %w", err)
+	}
+	defer rows.Close()
+	var total int
+	out, err := scanStoredQueries(rows, &total)
+	if err != nil {
+		_ = b.Settle(granted, 0)
+		return nil, err
+	}
+	if err := b.Settle(granted, total); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func listQueries(ctx context.Context, db queryer, query string, args []any) ([]querystore.StoredQuery, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list queries: %w", err)
@@ -103,16 +144,17 @@ func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name st
 	return querystore.StoredQuery{}, fmt.Errorf("query not found")
 }
 
-func scanStoredQueries(rows *sql.Rows) ([]querystore.StoredQuery, error) {
+func scanStoredQueries(rows *sql.Rows, extra ...any) ([]querystore.StoredQuery, error) {
 	var out []querystore.StoredQuery
 	for rows.Next() {
 		var q querystore.StoredQuery
 		var readSQL, writeSQL, updateSQL, deleteSQL, description, createdBy sql.NullString
-		if err := rows.Scan(
+		dest := []any{
 			&q.ID, &q.DatabaseAlias, &q.Location, &q.Name,
 			&readSQL, &writeSQL, &updateSQL, &deleteSQL,
 			&description, &createdBy, &q.CreatedAt, &q.UpdatedAt,
-		); err != nil {
+		}
+		if err := rows.Scan(append(dest, extra...)...); err != nil {
 			return nil, fmt.Errorf("scan query: %w", err)
 		}
 		q.ReadSQL = readSQL.String

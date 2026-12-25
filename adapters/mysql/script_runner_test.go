@@ -109,3 +109,27 @@ func TestResolveScriptDatabase_HidesDriverError(t *testing.T) {
 		require.NotContains(t, logs.String(), "hunter2")
 	})
 }
+
+func TestMySQLScriptLimitOffsetMaxRows(t *testing.T) {
+	t.Parallel()
+	a := New(testCfg()).(*Adapter)
+
+	// A page size above the default max (10000) aborts the render instead of emitting a LIMIT.
+	_, _, err := a.ParseScriptTemplate("q", `SELECT 1 {{limitOffset "1" "10001"}}`, map[string]interface{}{})
+	require.Error(t, err)
+
+	// A page within the max renders the evaluated LIMIT/OFFSET pair.
+	sql, _, err := a.ParseScriptTemplate("q", `SELECT 1 {{limitOffset "2" "10"}}`, map[string]interface{}{})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 1 LIMIT 10 OFFSET 10", sql)
+
+	// The adapter's configured max is the bound, not the package default.
+	cfg := testCfg()
+	cfg.HTTPMaxRows = 5
+	small := New(cfg).(*Adapter)
+	_, _, err = small.ParseScriptTemplate("q", `SELECT 1 {{limitOffset "1" "6"}}`, map[string]interface{}{})
+	require.Error(t, err)
+	sql, _, err = small.ParseScriptTemplate("q", `SELECT 1 {{limitOffset "1" "5"}}`, map[string]interface{}{})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 1 LIMIT 5 OFFSET 0", sql)
+}

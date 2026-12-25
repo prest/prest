@@ -18,6 +18,11 @@ echo -e "\n\n.:: POSTGRES: MARKER TABLE ONLY IN secondary-db"
 psql -h "$PREST_PG_HOST" -p "$PREST_PG_PORT" -U "$PREST_PG_USER" -d secondary-db -c \
     "CREATE TABLE public.only_in_secondary (id serial PRIMARY KEY, name text); INSERT INTO public.only_in_secondary (name) VALUES ('secondary');"
 
+echo -e "\n\n.:: POSTGRES: DROP/CREATE DATABASE prest-budget"
+psql -h "$PREST_PG_HOST" -p "$PREST_PG_PORT" -U "$PREST_PG_USER" -c "DROP DATABASE IF EXISTS \"prest-budget\";"
+psql -h "$PREST_PG_HOST" -p "$PREST_PG_PORT" -U "$PREST_PG_USER" -c "CREATE DATABASE \"prest-budget\";"
+psql -h "$PREST_PG_HOST" -p "$PREST_PG_PORT" -U "$PREST_PG_USER" -d prest-budget -v ON_ERROR_STOP=1 -f ./testdata/budget/seed.sql
+
 if [ -n "${PREST_PG_HOST_B:-}" ]; then
     echo -e "\n\n.:: POSTGRES-B: PROVISION SECONDARY CLUSTER DATABASE $SECONDARY_CLUSTER_DB"
     psql -h "$PREST_PG_HOST_B" -p "${PREST_PG_PORT:-5432}" -U "$PREST_PG_USER" -d "$SECONDARY_CLUSTER_DB" -f ./testdata/schema.sql

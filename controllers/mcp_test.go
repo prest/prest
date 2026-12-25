@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,7 +21,9 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/helpers"
+	"github.com/prest/prest/v2/rowbudget"
 	prestscanner "github.com/prest/prest/v2/scanner"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -1019,13 +1022,13 @@ func setupSelectMocks(ctrl *gomock.Controller) (*mockgen.MockQueryExecutor, *moc
 func TestMCP_ParseSelectToolName(t *testing.T) {
 	t.Parallel()
 
-	args, err := parseSelectToolName("prest.select.prest-test.public.users")
+	args, err := parseSelectToolName("prest.select.prest-test.public.users", mcpMaxRows)
 	require.NoError(t, err)
 	require.Equal(t, "prest-test", args.Database)
 	require.Equal(t, "public", args.Schema)
 	require.Equal(t, "users", args.Table)
 
-	_, err = parseSelectToolName("prest.select.invalid")
+	_, err = parseSelectToolName("prest.select.invalid", mcpMaxRows)
 	require.Error(t, err)
 }
 
@@ -1350,19 +1353,10 @@ func TestMCPHandler_ListSchemas_QueryError(t *testing.T) {
 
 	catalog.EXPECT().SchemaClause(gomock.Any()).Return("SELECT schema", false)
 	catalog.EXPECT().SchemaOrderBy("", false).Return("")
-	catalog.EXPECT().TableClause().Return("SELECT table")
-	catalog.EXPECT().TableWhere("").Return("")
-	catalog.EXPECT().TableOrderBy("").Return("")
 
 	schemaScanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT schema ").Return(schemaScanner)
 	schemaScanner.EXPECT().Err().Return(errors.New("query failed"))
-
-	tableScanner := mockgen.NewMockScanner(ctrl)
-	executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(tableScanner)
-	tableScanner.EXPECT().Err().Return(nil)
-	tableScanner.EXPECT().Bytes().Return([]byte(`[]`))
-	allowShowColumns(executor, `[]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	_, err := h.listSchemas(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpListSchemasArgs{Database: "prest-test"})
@@ -1719,7 +1713,6 @@ func TestMCPHandler_Tools_ContinuesOnRawTableError(t *testing.T) {
 	scanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(errors.New("catalog failed"))
-	expectShowColumns(t, ctrl, executor, `[]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	tools, err := h.tools(httptest.NewRequest(http.MethodGet, "/_mcp", nil))
@@ -1899,7 +1892,7 @@ func TestMCP_UniqueStrings(t *testing.T) {
 func TestMCP_ParseSelectToolName_InvalidSegments(t *testing.T) {
 	t.Parallel()
 
-	_, err := parseSelectToolName("prest.select.bad;schema.public.users")
+	_, err := parseSelectToolName("prest.select.bad;schema.public.users", mcpMaxRows)
 	require.Error(t, err)
 }
 
@@ -1945,7 +1938,6 @@ func TestMCPHandler_DispatchRPC_ToolsListError(t *testing.T) {
 	scanner := mockgen.NewMockScanner(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(errors.New("catalog failed"))
-	expectShowColumns(t, ctrl, executor, `[]`)
 
 	h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, DB: db, PGDatabase: "prest-test"})
 	_, err := h.dispatchRPC(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "tools/list", nil)
@@ -2052,12 +2044,424 @@ func TestMCPHandler_McpTableSelectSchema(t *testing.T) {
 	schema := mcpTableSelectSchema([]mcpColumn{
 		{Name: "id", DataType: "integer"},
 		{Name: "name", DataType: "text"},
-	})
+	}, mcpMaxRows)
 	props := schema["properties"].(map[string]any)
 	filters := props["filters"].(map[string]any)
 	filterProps := filters["properties"].(map[string]any)
 	require.Contains(t, filterProps, "id")
 	require.Contains(t, filterProps, "name")
+}
+
+func TestMCPSelectMaxRowsClamp(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	db := mockDatabaseRegistry(ctrl)
+
+	showScanner := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
+	showScanner.EXPECT().Err().Return(nil)
+	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"id"}, nil)
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), `SELECT "id" FROM "public"."users" LIMIT 2 OFFSET 0`, gomock.Any()).Return(scanner)
+	scanner.EXPECT().Err().Return(nil)
+	scanner.EXPECT().Bytes().Return([]byte(`[]`))
+
+	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test", MaxRows: 2})
+	_, err := h.selectTable(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpSelectArgs{
+		Database: "prest-test", Schema: "public", Table: "users", Limit: 50,
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, 2, h.selectLimit())
+	require.Equal(t, mcpMaxRows, NewMCPHandler(Deps{}).selectLimit())
+	require.Equal(t, mcpMaxRows, NewMCPHandler(Deps{MaxRows: 5000}).selectLimit())
+
+	props := mcpSelectSchema(2)["properties"].(map[string]any)
+	require.Equal(t, 2, props["limit"].(map[string]any)["maximum"])
+	tableProps := mcpTableSelectSchema([]mcpColumn{{Name: "id", DataType: "integer"}}, 2)["properties"].(map[string]any)
+	require.Equal(t, 2, tableProps["limit"].(map[string]any)["maximum"])
+	args, err := parseSelectToolName("prest.select.prest-test.public.users", 2)
+	require.NoError(t, err)
+	require.Equal(t, 2, args.Limit)
+}
+
+func TestMCPCatalogMaxRows(t *testing.T) {
+	t.Parallel()
+
+	allowAll := func(ctrl *gomock.Controller) *mockgen.MockPermissionsChecker {
+		perms := mockgen.NewMockPermissionsChecker(ctrl)
+		perms.EXPECT().TablePermissions(gomock.Any(), gomock.Any(), gomock.Any(), "read", gomock.Any()).Return(true).AnyTimes()
+		perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "read", gomock.Any()).Return([]string{"*"}, nil).AnyTimes()
+		return perms
+	}
+	five := func(table func(i int) string) string {
+		rows := make([]map[string]any, 0, 5)
+		for i := 1; i <= 5; i++ {
+			rows = append(rows, map[string]any{"schema": "public", "name": fmt.Sprintf("t%d", i), "table_schema": "public", "table_name": fmt.Sprintf("t%d", i), "column_name": "id", "data_type": "integer", "position": i})
+		}
+		raw, _ := json.Marshal(rows)
+		return string(raw)
+	}
+
+	t.Run("list_tables", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		catalog := mockgen.NewMockCatalogQuerier(ctrl)
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		catalog.EXPECT().TableClause().Return("SELECT table")
+		catalog.EXPECT().TableWhere("").Return("")
+		catalog.EXPECT().TableOrderBy("").Return("")
+		tables := mockgen.NewMockScanner(ctrl)
+		executor.EXPECT().QueryCtx(gomock.Any(), "SELECT table  ").Return(tables)
+		tables.EXPECT().Err().Return(nil)
+		tables.EXPECT().Bytes().Return([]byte(five(nil)))
+		expectShowColumns(t, ctrl, executor, five(nil))
+
+		h := NewMCPHandler(Deps{Catalog: catalog, Executor: executor, Dialect: pgDialect{}, Perms: allowAll(ctrl), DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test", MaxRows: 3})
+		got, err := h.listTables(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpListTablesArgs{Database: "prest-test"})
+		require.NoError(t, err)
+		require.Len(t, got, 3)
+	})
+
+	t.Run("describe_table", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		show := mockgen.NewMockScanner(ctrl)
+		executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(show)
+		show.EXPECT().Err().Return(nil)
+		show.EXPECT().Bytes().Return([]byte(five(nil)))
+
+		h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: allowAll(ctrl), DB: mockDatabaseRegistry(ctrl), PGDatabase: "prest-test", MaxRows: 3})
+		got, err := h.describeTable(httptest.NewRequest(http.MethodGet, "/_mcp", nil), mcpDescribeArgs{Database: "prest-test", Schema: "public", Table: "users"})
+		require.NoError(t, err)
+		require.Equal(t, 3, got.(map[string]any)["count"])
+	})
+
+	t.Run("list_databases", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		sc := mockgen.NewMockScanner(ctrl)
+		executor.EXPECT().QueryCtx(gomock.Any(), "SELECT db").Return(sc)
+		sc.EXPECT().Err().Return(nil)
+		sc.EXPECT().Bytes().Return([]byte(five(nil)))
+
+		h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, MaxRows: 3})
+		got, err := h.queryRows(httptest.NewRequest(http.MethodGet, "/_mcp", nil), "SELECT db", "")
+		require.NoError(t, err)
+		require.Len(t, got, 3)
+	})
+}
+
+type mcpBudgetFixture struct {
+	h    *MCPHandler
+	fake *budgetFake
+}
+
+func newMCPBudgetFixture(t *testing.T, maxRows int, aliases ...string) *mcpBudgetFixture {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	catalog := mockgen.NewMockCatalogQuerier(ctrl)
+	catalog.EXPECT().SchemaClause(gomock.Any()).Return("SELECT schemas", false).AnyTimes()
+	catalog.EXPECT().SchemaOrderBy("", false).Return("").AnyTimes()
+	catalog.EXPECT().TableClause().Return("SELECT tables").AnyTimes()
+	catalog.EXPECT().TableWhere("").Return("").AnyTimes()
+	catalog.EXPECT().TableOrderBy("").Return("").AnyTimes()
+	catalog.EXPECT().SchemaTablesClause().Return("SELECT schema_tables").AnyTimes()
+	catalog.EXPECT().SchemaTablesWhere("").Return("").AnyTimes()
+	catalog.EXPECT().SchemaTablesOrderBy("").Return("").AnyTimes()
+
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().TablePermissions(gomock.Any(), gomock.Any(), gomock.Any(), "read", gomock.Any()).Return(true).AnyTimes()
+	perms.EXPECT().FieldsPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "read", gomock.Any()).Return([]string{"*"}, nil).AnyTimes()
+
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().Aliases().Return(aliases).AnyTimes()
+	db.EXPECT().IsRegistered(gomock.Any()).Return(true).AnyTimes()
+	db.EXPECT().GetDatabase().Return(aliases[0]).AnyTimes()
+	db.EXPECT().PhysicalName(gomock.Any()).DoAndReturn(func(alias string) string { return alias }).AnyTimes()
+
+	fake := newBudgetFake(t)
+	h := NewMCPHandler(Deps{Catalog: catalog, Executor: fake, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: aliases[0], MaxRows: maxRows})
+	return &mcpBudgetFixture{h: h, fake: fake}
+}
+
+func mcpTableRows(n int) []map[string]any {
+	rows := make([]map[string]any, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, map[string]any{"schema": "s", "name": fmt.Sprintf("t%d", i), "type": "table"})
+	}
+	return rows
+}
+
+func mcpColumnRows(n int) []map[string]any {
+	rows := make([]map[string]any, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, map[string]any{
+			"table_schema": "s", "table_name": fmt.Sprintf("t%d", i),
+			"column_name": "c", "data_type": "integer", "position": 1,
+		})
+	}
+	return rows
+}
+
+func mcpDescribeRows(n int) []map[string]any {
+	rows := make([]map[string]any, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, map[string]any{"column_name": fmt.Sprintf("c%d", i), "data_type": "integer", "position": i + 1})
+	}
+	return rows
+}
+
+type mcpBudgetReply struct {
+	Result json.RawMessage `json:"result"`
+	Error  *mcpError       `json:"error"`
+}
+
+func (f *mcpBudgetFixture) post(t *testing.T, budget int, body string) (*httptest.ResponseRecorder, mcpBudgetReply, *rowbudget.Budget) {
+	t.Helper()
+
+	req, b := withRequestBudget(httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body)), budget)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	var reply mcpBudgetReply
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply), rec.Body.String())
+	return rec, reply, b
+}
+
+func mcpToolCall(name, args string) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+}
+
+func TestMCPCatalogRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		tool  string
+		args  string
+		setup func(f *budgetFake, n int)
+		over  int
+		under int
+	}{
+		{
+			name: "list_schemas spends schemas then tables", tool: "prest.list_schemas", args: `{"database":"a1"}`,
+			setup: func(f *budgetFake, n int) {
+				f.queries["SELECT schemas"] = budgetRows{rows: schemaNameRows(n)}
+				f.queries["SELECT tables"] = budgetRows{rows: mcpTableRows(n)}
+				f.columns = budgetRows{}
+			},
+			over: 3, under: 2,
+		},
+		{
+			name: "list_tables spends tables then columns", tool: "prest.list_tables", args: `{"database":"a1"}`,
+			setup: func(f *budgetFake, n int) {
+				f.queries["SELECT tables"] = budgetRows{rows: mcpTableRows(n)}
+				f.columns = budgetRows{rows: mcpColumnRows(n)}
+			},
+			over: 3, under: 2,
+		},
+		{
+			name: "describe_table spends the column lookup", tool: "prest.describe_table", args: `{"database":"a1","schema":"s","table":"t0"}`,
+			setup: func(f *budgetFake, n int) {
+				f.table = budgetRows{rows: mcpDescribeRows(n)}
+			},
+			over: 6, under: 2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+" over budget is a JSON-RPC error", func(t *testing.T) {
+			t.Parallel()
+
+			f := newMCPBudgetFixture(t, 1000, "a1")
+			tc.setup(f.fake, tc.over)
+			rec, reply, _ := f.post(t, 5, mcpToolCall(tc.tool, tc.args))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.NotNil(t, reply.Error)
+			require.Equal(t, dberr.ErrTooManyRows.Error(), reply.Error.Message)
+			require.Empty(t, reply.Result)
+			require.False(t, f.fake.overlapped)
+			require.Empty(t, f.fake.plainCalls)
+		})
+		t.Run(tc.name+" inside budget succeeds", func(t *testing.T) {
+			t.Parallel()
+
+			f := newMCPBudgetFixture(t, 1000, "a1")
+			tc.setup(f.fake, tc.under)
+			rec, reply, budget := f.post(t, 5, mcpToolCall(tc.tool, tc.args))
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Nil(t, reply.Error)
+			require.LessOrEqual(t, budget.Remaining(), 3)
+			require.False(t, f.fake.overlapped)
+		})
+	}
+}
+
+func TestMCPToolDiscoveryRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	aliases := []string{"a1", "a2", "a3"}
+	setup := func(f *budgetFake, n int) {
+		f.queries["SELECT tables"] = budgetRows{rows: mcpTableRows(n)}
+		f.columns = budgetRows{rows: mcpColumnRows(n)}
+	}
+	listed := func(t *testing.T, raw []byte) []string {
+		t.Helper()
+		var payload struct {
+			Tools []mcpTool `json:"tools"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &payload), string(raw))
+		names := make([]string, 0, len(payload.Tools))
+		for _, tool := range payload.Tools {
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	t.Run("GET over budget is a 400 with no partial list", func(t *testing.T) {
+		t.Parallel()
+
+		f := newMCPBudgetFixture(t, 1000, aliases...)
+		setup(f.fake, 2)
+		req, _ := withRequestBudget(httptest.NewRequest(http.MethodGet, "/_mcp", nil), 10)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), dberr.ErrTooManyRows.Error())
+		require.NotContains(t, rec.Body.String(), "prest.select.")
+		require.False(t, f.fake.overlapped)
+	})
+	t.Run("tools/list over budget is a JSON-RPC error with no partial list", func(t *testing.T) {
+		t.Parallel()
+
+		f := newMCPBudgetFixture(t, 1000, aliases...)
+		setup(f.fake, 2)
+		rec, reply, _ := f.post(t, 10, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.NotNil(t, reply.Error)
+		require.Equal(t, dberr.ErrTooManyRows.Error(), reply.Error.Message)
+		require.Empty(t, reply.Result)
+	})
+	t.Run("GET inside budget lists every alias", func(t *testing.T) {
+		t.Parallel()
+
+		f := newMCPBudgetFixture(t, 1000, aliases...)
+		setup(f.fake, 1)
+		req, _ := withRequestBudget(httptest.NewRequest(http.MethodGet, "/_mcp", nil), 10)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		names := listed(t, rec.Body.Bytes())
+		for _, alias := range aliases {
+			require.Contains(t, names, "prest.select."+alias+".s.t0")
+		}
+		require.False(t, f.fake.overlapped)
+	})
+	t.Run("tools/list inside budget lists every alias", func(t *testing.T) {
+		t.Parallel()
+
+		f := newMCPBudgetFixture(t, 1000, aliases...)
+		setup(f.fake, 1)
+		rec, reply, _ := f.post(t, 10, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		names := listed(t, reply.Result)
+		for _, alias := range aliases {
+			require.Contains(t, names, "prest.select."+alias+".s.t0")
+		}
+	})
+}
+
+func TestMCPToolDiscoverySkipsFailedAlias(t *testing.T) {
+	t.Parallel()
+
+	f := newMCPBudgetFixture(t, 1000, "a1", "a2", "a3")
+	f.fake.queries["SELECT tables"] = budgetRows{rows: mcpTableRows(1)}
+	f.fake.columns = budgetRows{rows: mcpColumnRows(1)}
+	f.fake.perAlias["a2"] = budgetRows{err: errors.New("connection reset")}
+	req, _ := withRequestBudget(httptest.NewRequest(http.MethodGet, "/_mcp", nil), 100)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	body := rec.Body.String()
+	require.Contains(t, body, "prest.select.a1.s.t0")
+	require.Contains(t, body, "prest.select.a3.s.t0")
+	require.NotContains(t, body, "prest.select.a2.")
+}
+
+func TestMCPSelectWithinRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	limitRows := func(sql string) budgetRows {
+		m := regexp.MustCompile(`LIMIT (\d+) OFFSET`).FindStringSubmatch(sql)
+		if m == nil {
+			return budgetRows{err: errors.New("no limit in " + sql)}
+		}
+		n, _ := strconv.Atoi(m[1])
+		rows := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			rows = append(rows, map[string]any{"c0": i})
+		}
+		return budgetRows{rows: rows}
+	}
+	type selected struct {
+		Rows  []map[string]any `json:"rows"`
+		Count int              `json:"count"`
+	}
+
+	const limit50 = `{"database":"a1","schema":"s","table":"t0","limit":50}`
+	const limit500 = `{"database":"a1","schema":"s","table":"t0","limit":500}`
+	cases := []struct {
+		name      string
+		maxRows   int
+		budget    int
+		args      string
+		wantLimit string
+		wantRows  int
+	}{
+		{"budget of five minus three described columns clamps to two", 1000, 5, limit50, "LIMIT 2 OFFSET 0", 2},
+		{"budget spent on columns gives LIMIT 0", 1000, 3, limit50, "LIMIT 0 OFFSET 0", 0},
+		{"no budget keeps the configured select cap", 40, 0, limit500, "LIMIT 40 OFFSET 0", 40},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newMCPBudgetFixture(t, tc.maxRows, "a1")
+			f.fake.table = budgetRows{rows: mcpDescribeRows(3)}
+			f.fake.queryFn = limitRows
+			req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(mcpToolCall("prest.select_table", tc.args)))
+			if tc.budget > 0 {
+				req, _ = withRequestBudget(req, tc.budget)
+			}
+			rec := httptest.NewRecorder()
+			f.h.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var reply mcpBudgetReply
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
+			require.Nil(t, reply.Error)
+			var got selected
+			require.NoError(t, json.Unmarshal(reply.Result, &got))
+			require.Equal(t, tc.wantRows, got.Count)
+			require.Len(t, got.Rows, tc.wantRows)
+			require.Contains(t, f.fake.statements()[len(f.fake.statements())-1], tc.wantLimit)
+		})
+	}
 }
 
 func TestMCPHandler_PermissionRequestStripsQuery(t *testing.T) {
@@ -2858,7 +3262,9 @@ func TestMCPMySQLListingDecidesUnderRowDatabase(t *testing.T) {
 
 	tools, err := h.tools(req)
 	require.NoError(t, err)
-	discovered := toolNames(h.discoveryPayload(req).Tools)
+	payload, err := h.discover(req)
+	require.NoError(t, err)
+	discovered := toolNames(payload.Tools)
 	for _, names := range [][]string{toolNames(tools), discovered} {
 		require.Contains(t, names, "prest.select.shop.shop.items")
 		require.NotContains(t, names, "prest.select.shop.other.tags")

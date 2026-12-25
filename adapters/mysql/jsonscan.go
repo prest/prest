@@ -8,43 +8,114 @@ import (
 	"time"
 )
 
-func scanJSONArray(rows *sql.Rows) ([]byte, error) {
+func scanJSONArray(rows *sql.Rows, maxRows int) ([]byte, bool, error) {
+	buf, _, more, err := scanJSONRows(rows, maxRows)
+	return buf, more, err
+}
+
+func scanJSONRows(rows *sql.Rows, maxRows int) ([]byte, int, bool, error) {
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
+	types, err := columnTypeNames(rows, len(cols))
+	if err != nil {
+		return nil, 0, false, err
+	}
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		if len(out) >= maxRows {
+			buf, err := json.Marshal(out)
+			return buf, len(out), true, err
+		}
+		vals := make([]any, len(cols))
+		if err := rows.Scan(pointersTo(vals)...); err != nil {
+			return nil, 0, false, err
+		}
+		out = append(out, rowMap(cols, types, vals))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	buf, err := json.Marshal(out)
+	return buf, len(out), false, err
+}
+
+func scanCountedRows(rows *sql.Rows, names []string, maxRows int) ([]byte, int, error) {
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, 0, err
+	}
+	width := len(cols) - 1
+	if width < 0 {
+		return nil, 0, errBoundedRead
+	}
+	if names == nil {
+		names = cols[:width]
+	}
+	if len(names) != width {
+		return nil, 0, errBoundedRead
+	}
+	types, err := columnTypeNames(rows, width)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]map[string]any, 0)
+	count := 0
+	for rows.Next() {
+		if len(out) >= maxRows {
+			return nil, maxRows + 1, nil
+		}
+		vals := make([]any, width)
+		var total int64
+		if err := rows.Scan(append(pointersTo(vals), &total)...); err != nil {
+			return nil, 0, err
+		}
+		count = int(total)
+		out = append(out, rowMap(names, types, vals))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if count < len(out) {
+		count = len(out)
+	}
+	buf, err := json.Marshal(out)
+	return buf, count, err
+}
+
+func columnTypeNames(rows *sql.Rows, n int) ([]string, error) {
 	types, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]map[string]any, 0)
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
+	names := make([]string, n)
+	for i := range names {
+		if i < len(types) && types[i] != nil {
+			names[i] = types[i].DatabaseTypeName()
 		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
-		}
-		row := make(map[string]any, len(cols))
-		for i, name := range cols {
-			typeName := ""
-			if i < len(types) && types[i] != nil {
-				typeName = types[i].DatabaseTypeName()
-			}
-			row[name] = normalizeScanned(vals[i], typeName)
-		}
-		out = append(out, row)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return names, nil
+}
+
+func pointersTo(vals []any) []any {
+	ptrs := make([]any, len(vals))
+	for i := range vals {
+		ptrs[i] = &vals[i]
 	}
-	return json.Marshal(out)
+	return ptrs
+}
+
+func rowMap(names, types []string, vals []any) map[string]any {
+	row := make(map[string]any, len(names))
+	for i, name := range names {
+		row[name] = normalizeScanned(vals[i], types[i])
+	}
+	return row
 }
 
 func scanJSONObject(rows *sql.Rows) ([]byte, error) {
-	raw, err := scanJSONArray(rows)
+	raw, _, err := scanJSONArray(rows, 1)
 	if err != nil {
 		return nil, err
 	}

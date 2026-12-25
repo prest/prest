@@ -36,4 +36,16 @@ WITH NO DATA;
 
 -- Refresh the continuous aggregate to populate with data
 REFRESH MATERIALIZED VIEW public.sensor_data_hourly;
+
+-- testdata/db-init.sh already applied migration 003 (10001 rows, one minute
+-- apart); these statements only make the seed self-sufficient if it is absent.
+CREATE TABLE IF NOT EXISTS public.max_rows_seed (
+    ts TIMESTAMPTZ NOT NULL,
+    id INT NOT NULL
+);
+
+INSERT INTO public.max_rows_seed (ts, id)
+SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00' + (g || ' minutes')::interval, g
+FROM generate_series(1, 10001) AS g
+WHERE NOT EXISTS (SELECT 1 FROM public.max_rows_seed LIMIT 1);
 SQL

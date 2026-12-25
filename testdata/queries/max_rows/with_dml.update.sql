@@ -1,0 +1,1 @@
+WITH x AS (UPDATE small.s1 SET id = id RETURNING id) SELECT * FROM x

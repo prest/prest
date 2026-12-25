@@ -408,12 +408,9 @@ func (p *postgres) acquireUncachedStmt(ctx context.Context, db *sqlx.DB, tx *sql
 }
 
 func (p *postgres) acquireCachedStmt(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string) (*sql.Stmt, func(), error) {
-	if tx != nil {
-		return prepareOnTx(ctx, tx, SQL)
-	}
 	s := p.getStmts()
-	if !s.cacheable(nil, SQL) {
-		return prepareHeld(ctx, db, SQL)
+	if !s.cacheable(tx, SQL) {
+		return p.acquireUncachedStmt(ctx, db, tx, SQL)
 	}
 	stmt, release, err := s.cache.acquire(ctx, s, p.conn.CacheKeyForDB(db), db.DB, SQL, func(ctx context.Context) (*sql.Stmt, error) {
 		return db.PrepareContext(ctx, SQL)
@@ -422,6 +419,44 @@ func (p *postgres) acquireCachedStmt(ctx context.Context, db *sqlx.DB, tx *sql.T
 		return prepareHeld(ctx, db, SQL)
 	}
 	return stmt, release, err
+}
+
+func (p *postgres) acquireGuardedStmt(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bare, SQL string) (*sql.Stmt, func(), error) {
+	s := p.getStmts()
+	if s.cacheable(tx, SQL) {
+		stmt, release, err := s.cache.acquire(ctx, s, p.conn.CacheKeyForDB(db), db.DB, SQL, func(ctx context.Context) (*sql.Stmt, error) {
+			if err := p.guardBare(ctx, db, nil, bare); err != nil {
+				return nil, err
+			}
+			return db.PrepareContext(ctx, SQL)
+		})
+		if !errors.Is(err, errNoSlot) {
+			return stmt, release, err
+		}
+	}
+	if err := p.guardBare(ctx, db, tx, bare); err != nil {
+		return nil, nil, err
+	}
+	return p.acquireUncachedStmt(ctx, db, tx, SQL)
+}
+
+func openSession(ctx context.Context, db *sqlx.DB, tx *sql.Tx) (describeSession, func(), error) {
+	if tx != nil {
+		return tx, func() {}, nil
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, func() { _ = conn.Close() }, nil
+}
+
+func prepareOnSession(ctx context.Context, s describeSession, SQL string) (*sql.Stmt, func(), error) {
+	stmt, err := s.PrepareContext(ctx, SQL)
+	if err != nil {
+		return nil, nil, err
+	}
+	return stmt, closeStmtFunc(stmt), nil
 }
 
 func prepareCallerOwned(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string) (*sql.Stmt, error) {

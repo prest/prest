@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
@@ -13,7 +15,9 @@ import (
 	"github.com/prest/prest/v2/adapters/postgres/internal/connection"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/querystore"
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/stretchr/testify/require"
 )
 
@@ -190,6 +194,188 @@ func TestListQueries_Success(t *testing.T) {
 	require.Equal(t, "get_all", queries[0].Name)
 	require.Equal(t, "SELECT 1", queries[0].ReadSQL)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The registry listing is bounded by http.max_rows like every other read.
+func TestListQueriesMaxRows(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default cap without filters", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		mock.ExpectQuery(`FROM ` + qualifiedQueriesTable + ` WHERE 1=1 LIMIT 10000$`).
+			WillReturnRows(sampleStoredQueryRow())
+
+		_, err := adapter.ListQueries(context.Background(), "", "")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("configured cap after filters", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		adapter.cfg.HTTPMaxRows = 7
+		mock.ExpectQuery(`AND location = \$2 LIMIT 7$`).
+			WithArgs("mydb", "fulltable").
+			WillReturnRows(sampleStoredQueryRow())
+
+		_, err := adapter.ListQueries(context.Background(), "mydb", "fulltable")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+// With a request budget the registry listing reserves before it reads, fetches
+// at most grant+1 rows, and refuses a listing larger than its grant.
+func TestListQueriesRequestBudget(t *testing.T) {
+	t.Parallel()
+
+	t.Run("over the grant is refused and released", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectQuery(`FROM ` + qualifiedQueriesTable + ` WHERE 1=1 LIMIT \$1\) q LIMIT \$2$`).
+			WillReturnRows(countedStoredQueryRows(2, 3))
+
+		out, err := adapter.ListQueries(rowbudget.WithBudget(context.Background(), b), "", "")
+		require.ErrorIs(t, err, dberr.ErrTooManyRows)
+		require.Nil(t, out)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("within the grant spends the rows", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectQuery(`AND location = \$2 LIMIT \$3\) q LIMIT \$4$`).
+			WithArgs("mydb", "fulltable", int64(3), int64(2)).
+			WillReturnRows(countedStoredQueryRows(2, 2))
+
+		out, err := adapter.ListQueries(rowbudget.WithBudget(context.Background(), b), "mydb", "fulltable")
+		require.NoError(t, err)
+		require.Len(t, out, 2)
+		require.Equal(t, 0, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("driver errors release the grant", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		b := rowbudget.New(2)
+		ctx := rowbudget.WithBudget(context.Background(), b)
+
+		mock.ExpectQuery(`LIMIT \$2$`).WillReturnError(errors.New("boom"))
+		_, err := adapter.ListQueries(ctx, "", "")
+		require.Error(t, err)
+		require.Equal(t, 2, b.Remaining())
+
+		mock.ExpectQuery(`LIMIT \$2$`).
+			WillReturnRows(countedStoredQueryRows(1, 1).RowError(0, errors.New("row boom")))
+		_, err = adapter.ListQueries(ctx, "", "")
+		require.Error(t, err)
+		require.Equal(t, 2, b.Remaining())
+
+		// A row that does not scan releases the grant too.
+		mock.ExpectQuery(`LIMIT \$2$`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+		_, err = adapter.ListQueries(ctx, "", "")
+		require.Error(t, err)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func countedStoredQueryRows(n int, total int64) *sqlmock.Rows {
+	rows := sqlmock.NewRows(append(append([]string{}, storedQueryColumns...), "prest_total"))
+	for i := 1; i <= n; i++ {
+		rows.AddRow(int64(i), "", "fulltable", fmt.Sprintf("q%d", i),
+			"SELECT 1", nil, nil, nil, nil, nil, "2024-01-01", "2024-01-02", total)
+	}
+	return rows
+}
+
+// S61: the budgeted registry listing counts the limited set with a window in
+// the database and sends at most the grant. Both LIMITs are bound.
+func TestListQueriesBudgetNeverReceivesProbeRow(t *testing.T) {
+	t.Parallel()
+
+	const outer = `^SELECT q\.\*, count\(\*\) OVER \(\) AS prest_total FROM \(SELECT id, .*`
+
+	t.Run("total above the grant is refused from grant rows", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		b := rowbudget.New(2)
+		// Two rows reach prestd; the window says the limited set held three.
+		mock.ExpectQuery(outer+`FROM `+regexp.QuoteMeta(qualifiedQueriesTable)+` WHERE 1=1 LIMIT \$1\) q LIMIT \$2$`).
+			WithArgs(int64(3), int64(2)).
+			WillReturnRows(countedStoredQueryRows(2, 3))
+
+		out, err := adapter.ListQueries(rowbudget.WithBudget(context.Background(), b), "", "")
+		require.ErrorIs(t, err, dberr.ErrTooManyRows)
+		require.Nil(t, out)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("total at the grant succeeds and spends the rows", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectQuery(outer+`AND database_alias = \$1 AND location = \$2 LIMIT \$3\) q LIMIT \$4$`).
+			WithArgs("mydb", "fulltable", int64(3), int64(2)).
+			WillReturnRows(countedStoredQueryRows(2, 2))
+
+		out, err := adapter.ListQueries(rowbudget.WithBudget(context.Background(), b), "mydb", "fulltable")
+		require.NoError(t, err)
+		require.Len(t, out, 2)
+		require.Equal(t, "q2", out[1].Name)
+		require.Equal(t, 0, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("grant 0 asks only whether a row exists", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		ctx := rowbudget.WithBudget(context.Background(), rowbudget.New(0))
+
+		// An outer LIMIT 0 would hide the rows and their count, so an existing
+		// entry on an exhausted budget is refused.
+		mock.ExpectQuery(`^SELECT EXISTS \(SELECT id, .* WHERE 1=1 AND database_alias = \$1\)$`).
+			WithArgs("mydb").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		out, err := adapter.ListQueries(ctx, "mydb", "")
+		require.ErrorIs(t, err, dberr.ErrTooManyRows)
+		require.Nil(t, out)
+
+		// No entry: an empty listing.
+		mock.ExpectQuery(`^SELECT EXISTS \(SELECT id, .* WHERE 1=1\)$`).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		out, err = adapter.ListQueries(ctx, "", "")
+		require.NoError(t, err)
+		require.Empty(t, out)
+
+		// A failed existence check is an error.
+		mock.ExpectQuery(`^SELECT EXISTS`).WillReturnError(errors.New("boom"))
+		_, err = adapter.ListQueries(ctx, "", "")
+		require.Error(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("an empty listing spends nothing", func(t *testing.T) {
+		t.Parallel()
+		adapter, mock := withQueryRegistryMock(t)
+		b := rowbudget.New(2)
+		mock.ExpectQuery(outer+`LIMIT \$1\) q LIMIT \$2$`).
+			WithArgs(int64(3), int64(2)).
+			WillReturnRows(countedStoredQueryRows(0, 0))
+
+		out, err := adapter.ListQueries(rowbudget.WithBudget(context.Background(), b), "", "")
+		require.NoError(t, err)
+		require.Empty(t, out)
+		require.Equal(t, 2, b.Remaining())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestListQueries_WithFilters(t *testing.T) {

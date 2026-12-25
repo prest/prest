@@ -20,6 +20,8 @@ var ErrUnavailable = errors.New("database unavailable")
 
 var ErrIntegrityViolation = errors.New("integrity constraint violation")
 
+var ErrTooManyRows = errors.New("result exceeds the maximum number of rows")
+
 type IntegrityKind int
 
 const (
