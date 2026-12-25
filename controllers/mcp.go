@@ -1216,10 +1216,14 @@ func filterSchemaForColumn(col mcpColumn) map[string]any {
 }
 
 func valueSchemaForColumn(col mcpColumn) map[string]any {
+	// Postgres and MySQL report different data_type names for the same kinds
+	// of column (MySQL: int, tinyint, double, datetime, ...), so map both.
 	switch strings.ToLower(col.DataType) {
-	case "smallint", "integer", "bigint", "serial", "bigserial":
+	case "smallint", "integer", "bigint", "serial", "bigserial",
+		"tinyint", "mediumint", "int":
 		return map[string]any{"type": "integer"}
-	case "numeric", "decimal", "real", "double precision":
+	case "numeric", "decimal", "real", "double precision",
+		"float", "double":
 		return map[string]any{"type": "number"}
 	case "boolean":
 		return map[string]any{"type": "boolean"}
@@ -1227,10 +1231,16 @@ func valueSchemaForColumn(col mcpColumn) map[string]any {
 		return map[string]any{"type": "object"}
 	case "date":
 		return map[string]any{"type": "string", "format": "date"}
-	case "timestamp without time zone", "timestamp with time zone":
+	case "timestamp without time zone", "timestamp with time zone",
+		"timestamp":
 		return map[string]any{"type": "string", "format": "date-time"}
 	case "time without time zone", "time with time zone":
 		return map[string]any{"type": "string", "format": "time"}
+	// MySQL DATETIME is returned without a timezone offset and MySQL TIME is a
+	// duration (e.g. "36:00:00" or "-12:00:00"), so neither matches the
+	// JSON Schema date-time/time formats; advertise them as plain strings.
+	case "datetime", "time":
+		return map[string]any{"type": "string"}
 	default:
 		return map[string]any{"type": "string"}
 	}
