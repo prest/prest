@@ -7,7 +7,7 @@ require (
 	github.com/XSAM/otelsql v0.44.0
 	github.com/clbanning/mxj v1.8.4
 	github.com/corazawaf/coraza-coreruleset/v4 v4.25.0
-	github.com/corazawaf/coraza/v3 v3.8.2
+	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-redis/redismock/v9 v9.2.0
 	github.com/go-sql-driver/mysql v1.11.0
