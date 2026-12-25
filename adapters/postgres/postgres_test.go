@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -3285,14 +3289,41 @@ func TestGetDatabase(t *testing.T) {
 }
 
 func TestGetStmt(t *testing.T) {
-	t.Parallel()
-
 	adapter := testAdapter()
 	adapter.ClearStmt()
 	stmt := adapter.GetStmt()
 	require.NotNil(t, stmt)
 	require.NotNil(t, stmt.Mtx)
 	require.NotNil(t, stmt.PrepareMap)
+	require.Empty(t, stmt.PrepareMap)
+
+	// The snapshot lists exactly this adapter's cached texts, at most capacity
+	// of them, and editing it never reaches the cache.
+	withProcessCapacity(t, 2)
+	pg, mock, _ := withStmtSQLMock(t, true)
+	other, otherMock, _ := withStmtSQLMock(t, true)
+	otherMock.ExpectPrepare(aggSQL("SELECT 0")).ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
+	require.NoError(t, other.QueryCtx(context.Background(), "SELECT 0").Err())
+	for _, q := range []string{"SELECT 1", "SELECT 2", "SELECT 3"} {
+		mock.ExpectPrepare(aggSQL(q)).ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
+		require.NoError(t, pg.QueryCtx(context.Background(), q).Err())
+	}
+
+	snap := pg.GetStmt().PrepareMap
+	require.Len(t, snap, 1)
+	var texts []string
+	for _, byText := range snap {
+		for text := range byText {
+			texts = append(texts, text)
+		}
+		delete(byText, aggSQL("SELECT 3"))
+	}
+	require.ElementsMatch(t, []string{aggSQL("SELECT 2"), aggSQL("SELECT 3")}, texts)
+	snap["extra"] = map[string]*sql.Stmt{}
+	require.Equal(t, 2, processStmts.len())
+	require.Equal(t, 2, snapshotLen(pg))
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.NoError(t, otherMock.ExpectationsWereMet())
 }
 
 func TestPingAll(t *testing.T) {
@@ -4764,4 +4795,716 @@ func TestFieldsPermissionsRejectsReservedTables(t *testing.T) {
 			})
 		}
 	}
+}
+
+// withProcessCapacity empties the process-wide statement cache and sets its
+// capacity to n for one serial test, restoring the previous capacity after.
+// Callers must not use t.Parallel().
+func withProcessCapacity(t *testing.T, n int) {
+	t.Helper()
+	prev := processStmts.setCapacity(0)
+	processStmts.setCapacity(n)
+	t.Cleanup(func() { processStmts.setCapacity(prev) })
+	t.Cleanup(processStmts.stopSweeper)
+}
+
+// withStmtSQLMock is withSQLMock with pg.cache set to cache, exact SQL
+// matching and a single connection, so a statement is prepared exactly once.
+func withStmtSQLMock(t *testing.T, cache bool) (*postgres, sqlmock.Sqlmock, *sqlx.DB) {
+	t.Helper()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	sqlxDB := sqlx.NewDb(db, "sqlmock")
+	cfg := defaultTestConf()
+	cfg.PGCache = cache
+	pg := New(cfg).(*postgres)
+	pg.conn.SetDatabase(defaultMockDB)
+	pg.conn.InjectDBForTest(pg.conn.GetURI(defaultMockDB), sqlxDB)
+	t.Cleanup(func() { pg.conn.ResetPoolForTest() })
+	t.Cleanup(pg.ClearStmt)
+	t.Cleanup(processStmts.stopSweeper)
+	return pg, mock, sqlxDB
+}
+
+func aggSQL(q string) string {
+	return fmt.Sprintf("SELECT json_agg(s) FROM (%s) s", q)
+}
+
+func snapshotLen(pg *postgres) int {
+	n := 0
+	for _, byText := range pg.GetStmt().PrepareMap {
+		n += len(byText)
+	}
+	return n
+}
+
+func jsonAggRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`))
+}
+
+// assertQueryCtxBounded runs every text through QueryCtx with pg.cache on at
+// the given capacity and checks the cache never holds more than capacity
+// statements and the first, evicted statement is closed.
+func assertQueryCtxBounded(t *testing.T, capacity int, texts []string) {
+	t.Helper()
+	require.Greater(t, len(texts), capacity)
+	withProcessCapacity(t, capacity)
+	pg, mock, _ := withStmtSQLMock(t, true)
+	for i, q := range texts {
+		prep := mock.ExpectPrepare(aggSQL(q))
+		if i == 0 {
+			prep.WillBeClosed()
+		}
+		prep.ExpectQuery().WillReturnRows(jsonAggRows())
+	}
+	for _, q := range texts {
+		require.NoError(t, pg.QueryCtx(context.Background(), q).Err())
+		require.LessOrEqual(t, processStmts.len(), capacity)
+	}
+	require.Equal(t, capacity, processStmts.len())
+	require.Equal(t, capacity, snapshotLen(pg))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDefaultCacheBounded(t *testing.T) {
+	// pg.cache defaults to true (config/db.go); with the default capacity one
+	// text past the bound evicts and closes the oldest statement.
+	require.Equal(t, 512, defaultStmtCacheSize)
+	texts := make([]string, defaultStmtCacheSize+1)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("SELECT id FROM t WHERE id > %d", i)
+	}
+	assertQueryCtxBounded(t, defaultStmtCacheSize, texts)
+
+	t.Run("200 distinct 3.5 KiB texts stay within the default 512 KiB budget", func(t *testing.T) {
+		require.Equal(t, 512<<10, maxCachedBytes)
+		require.Equal(t, 4<<10, maxCachedSQLLen)
+		processStmts.mu.Lock()
+		budget := processStmts.maxBytes
+		processStmts.mu.Unlock()
+		require.Equal(t, maxCachedBytes, budget)
+
+		withProcessCapacity(t, defaultStmtCacheSize)
+		pg, mock, _ := withStmtSQLMock(t, true)
+		texts := make([]string, 200)
+		for i := range texts {
+			texts[i] = sizedSQL(fmt.Sprintf("%03d", i), 3584)
+			prep := mock.ExpectPrepare(aggSQL(texts[i]))
+			if i == 0 {
+				prep.WillBeClosed()
+			}
+			prep.ExpectQuery().WillReturnRows(jsonAggRows())
+		}
+		for _, q := range texts {
+			require.NoError(t, pg.QueryCtx(context.Background(), q).Err())
+			require.LessOrEqual(t, StmtCacheBytesExported(), maxCachedBytes)
+		}
+		require.Less(t, processStmts.len(), len(texts))
+		require.Greater(t, processStmts.len(), maxCachedBytes/(4<<10))
+		requireBytesConsistent(t, processStmts)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestPaginatedSQLBounded(t *testing.T) {
+	// Every _page value renders a distinct LIMIT/OFFSET text (K5 keeps the
+	// text); the cache still holds at most the default capacity.
+	adapter := testAdapter()
+	texts := make([]string, defaultStmtCacheSize+1)
+	for i := range texts {
+		r, err := http.NewRequest(http.MethodGet, fmt.Sprintf("/db/public/t?_page=%d&_page_size=10", i+1), nil)
+		require.NoError(t, err)
+		page, err := adapter.PaginateIfPossible(r)
+		require.NoError(t, err)
+		texts[i] = `SELECT * FROM "public"."t" ` + page
+	}
+	assertQueryCtxBounded(t, defaultStmtCacheSize, texts)
+}
+
+func TestSelectSQLBounded(t *testing.T) {
+	// Distinct _select and _order values splice distinct identifiers into the
+	// text; at capacity 4 only 4 statements stay cached.
+	adapter := testAdapter()
+	texts := make([]string, 12)
+	for i := range texts {
+		sel, err := adapter.SelectFields([]string{fmt.Sprintf("c%d", i)})
+		require.NoError(t, err)
+		r, err := http.NewRequest(http.MethodGet, fmt.Sprintf("/db/public/t?_order=c%d", i), nil)
+		require.NoError(t, err)
+		order, err := adapter.OrderByRequest(r)
+		require.NoError(t, err)
+		texts[i] = sel + ` "public"."t"` + order
+	}
+	assertQueryCtxBounded(t, 4, texts)
+}
+
+func TestScriptSQLBounded(t *testing.T) {
+	// Script templates render request values into the text before
+	// ExecuteScriptsCtx; reads stay within the capacity and writes take the
+	// uncached path, so each write statement is closed at release.
+	withProcessCapacity(t, 4)
+	pg, mock, _ := withStmtSQLMock(t, true)
+	var reads, writes []string
+	for i := 0; i < 10; i++ {
+		data := map[string]interface{}{"v": strconv.Itoa(i)}
+		q, _, err := pg.ParseScriptTemplate("read", `SELECT * FROM t WHERE c = '{{.v}}'`, data)
+		require.NoError(t, err)
+		reads = append(reads, q)
+		w, _, err := pg.ParseScriptTemplate("write", `UPDATE t SET c = '{{.v}}'`, data)
+		require.NoError(t, err)
+		writes = append(writes, w)
+	}
+	for i := range reads {
+		prep := mock.ExpectPrepare(aggSQL(reads[i]))
+		if i == 0 {
+			prep.WillBeClosed()
+		}
+		prep.ExpectQuery().WillReturnRows(jsonAggRows())
+		mock.ExpectPrepare(writes[i]).WillBeClosed().ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	ctx := context.Background()
+	for i := range reads {
+		require.NoError(t, pg.ExecuteScriptsCtx(ctx, http.MethodGet, reads[i], nil).Err())
+		require.NoError(t, pg.ExecuteScriptsCtx(ctx, http.MethodPost, writes[i], nil).Err())
+		require.LessOrEqual(t, processStmts.len(), 4)
+	}
+	require.Equal(t, 4, snapshotLen(pg))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUncachedStmtClosed(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("pg.cache off: the statement is closed at release and never cached", func(t *testing.T) {
+		pg, mock, db := withStmtSQLMock(t, false)
+		before := processStmts.len()
+		mock.ExpectPrepare("SELECT 1").WillBeClosed()
+
+		stmt, release, err := pg.acquireCachedStmt(ctx, db, nil, "SELECT 1")
+		require.NoError(t, err)
+		require.NotNil(t, stmt)
+		require.Error(t, mock.ExpectationsWereMet())
+		release()
+		release()
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Equal(t, before, processStmts.len())
+		require.Equal(t, 0, snapshotLen(pg))
+	})
+
+	t.Run("a prepare error returns no statement and no release", func(t *testing.T) {
+		pg, mock, db := withStmtSQLMock(t, false)
+		mock.ExpectPrepare("SELECT broken").WillReturnError(errors.New("syntax error"))
+
+		stmt, release, err := pg.acquireCachedStmt(ctx, db, nil, "SELECT broken")
+		require.Error(t, err)
+		require.Nil(t, stmt)
+		require.Nil(t, release)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a tx statement is closed at release, not at tx end, and never cached", func(t *testing.T) {
+		withProcessCapacity(t, 4)
+		pg, mock, db := withStmtSQLMock(t, true)
+		mock.ExpectBegin()
+		tx, err := db.Begin()
+		require.NoError(t, err)
+		mock.ExpectPrepare("SELECT 1").WillBeClosed()
+
+		_, release, err := pg.acquireCachedStmt(ctx, nil, tx, "SELECT 1")
+		require.NoError(t, err)
+		release()
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Equal(t, 0, processStmts.len())
+		mock.ExpectRollback()
+		require.NoError(t, tx.Rollback())
+	})
+
+	t.Run("a text over 4 KiB with pg.cache on is not cached and is closed at release", func(t *testing.T) {
+		withProcessCapacity(t, 4)
+		pg, mock, db := withStmtSQLMock(t, true)
+		require.Equal(t, 4<<10, maxCachedSQLLen)
+		long := sizedSQL("over", 4097)
+		atLimit := sizedSQL("limit", 4096)
+		mock.ExpectPrepare(long).WillBeClosed()
+		mock.ExpectPrepare(atLimit)
+
+		_, release, err := pg.acquireCachedStmt(ctx, db, nil, long)
+		require.NoError(t, err)
+		require.Equal(t, 0, processStmts.len())
+		release()
+		_, release, err = pg.acquireCachedStmt(ctx, db, nil, atLimit)
+		require.NoError(t, err)
+		release()
+		require.Equal(t, 1, processStmts.len())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestQueryCtxClosesStmt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failing bool
+	}{{"success", false}, {"query error", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			q := mock.ExpectPrepare(aggSQL("SELECT 1")).WillBeClosed().ExpectQuery()
+			if tc.failing {
+				q.WillReturnError(errors.New("boom"))
+			} else {
+				q.WillReturnRows(jsonAggRows())
+			}
+			sc := pg.QueryCtx(context.Background(), "SELECT 1")
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestQueryClosesStmt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failing bool
+	}{{"success", false}, {"query error", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			q := mock.ExpectPrepare(aggSQL("SELECT 1")).WillBeClosed().ExpectQuery()
+			if tc.failing {
+				q.WillReturnError(errors.New("boom"))
+			} else {
+				q.WillReturnRows(jsonAggRows())
+			}
+			sc := pg.Query("SELECT 1")
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestQueryCountClosesStmt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failing bool
+	}{{"success", false}, {"query error", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			q := mock.ExpectPrepare("SELECT COUNT(*) FROM t").WillBeClosed().ExpectQuery()
+			if tc.failing {
+				q.WillReturnError(errors.New("boom"))
+			} else {
+				q.WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+			}
+			sc := pg.QueryCount("SELECT COUNT(*) FROM t")
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestQueryCountCtxClosesStmt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failing bool
+	}{{"success", false}, {"query error", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			q := mock.ExpectPrepare("SELECT COUNT(*) FROM t").WillBeClosed().ExpectQuery()
+			if tc.failing {
+				q.WillReturnError(errors.New("boom"))
+			} else {
+				q.WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+			}
+			sc := pg.QueryCountCtx(context.Background(), "SELECT COUNT(*) FROM t")
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestWriteSQLClosesStmt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failing bool
+	}{{"success", false}, {"exec error", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			e := mock.ExpectPrepare("UPDATE t SET c = 1").WillBeClosed().ExpectExec()
+			if tc.failing {
+				e.WillReturnError(errors.New("boom"))
+			} else {
+				e.WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			sc := pg.WriteSQL("UPDATE t SET c = 1", nil)
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestWriteSQLCtxClosesStmt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failing bool
+	}{{"success", false}, {"exec error", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			e := mock.ExpectPrepare("UPDATE t SET c = 1").WillBeClosed().ExpectExec()
+			if tc.failing {
+				e.WillReturnError(errors.New("boom"))
+			} else {
+				e.WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			sc := pg.WriteSQLCtx(context.Background(), "UPDATE t SET c = 1", nil)
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestInsertClosesStmt(t *testing.T) {
+	t.Parallel()
+	const insertSQL = `INSERT INTO "t"("name") VALUES($1)`
+	const prepared = insertSQL + ` RETURNING row_to_json("t")`
+	for _, tc := range []struct {
+		name    string
+		failing bool
+		tx      bool
+	}{{"success", false, false}, {"query error", true, false}, {"in a transaction", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, db := withStmtSQLMock(t, false)
+			var tx *sql.Tx
+			if tc.tx {
+				mock.ExpectBegin()
+				var err error
+				tx, err = db.Begin()
+				require.NoError(t, err)
+			}
+			q := mock.ExpectPrepare(prepared).WillBeClosed().ExpectQuery()
+			if tc.failing {
+				q.WillReturnError(errors.New("boom"))
+			} else {
+				q.WillReturnRows(sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"x"}`)))
+			}
+			var sc interface{ Err() error }
+			if tc.tx {
+				sc = pg.InsertWithTransaction(tx, insertSQL, "x")
+			} else {
+				sc = pg.Insert(insertSQL, "x")
+			}
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+			if tc.tx {
+				mock.ExpectRollback()
+				require.NoError(t, tx.Rollback())
+			}
+		})
+	}
+}
+
+// writeCase drives the delete and update close tests: plain exec, exec error,
+// RETURNING and a transaction.
+type writeCase struct {
+	name      string
+	failing   bool
+	returning bool
+	tx        bool
+}
+
+var writeCases = []writeCase{
+	{name: "success"},
+	{name: "exec error", failing: true},
+	{name: "returning", returning: true},
+	{name: "returning query error", returning: true, failing: true},
+	{name: "in a transaction", tx: true},
+}
+
+func runWriteClosesStmt(t *testing.T, base string, run func(pg *postgres, tx *sql.Tx, SQL string) interface{ Err() error }) {
+	for _, tc := range writeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, db := withStmtSQLMock(t, false)
+			var tx *sql.Tx
+			if tc.tx {
+				mock.ExpectBegin()
+				var err error
+				tx, err = db.Begin()
+				require.NoError(t, err)
+			}
+			SQL := base
+			if tc.returning {
+				SQL += " RETURNING *"
+			}
+			prep := mock.ExpectPrepare(SQL).WillBeClosed()
+			switch {
+			case tc.returning && tc.failing:
+				prep.ExpectQuery().WillReturnError(errors.New("boom"))
+			case tc.returning:
+				prep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+			case tc.failing:
+				prep.ExpectExec().WillReturnError(errors.New("boom"))
+			default:
+				prep.ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			sc := run(pg, tx, SQL)
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+			if tc.tx {
+				mock.ExpectRollback()
+				require.NoError(t, tx.Rollback())
+			}
+		})
+	}
+}
+
+func TestDeleteClosesStmt(t *testing.T) {
+	t.Parallel()
+	runWriteClosesStmt(t, `DELETE FROM "t" WHERE "id"=$1`, func(pg *postgres, tx *sql.Tx, SQL string) interface{ Err() error } {
+		if tx != nil {
+			return pg.DeleteWithTransaction(tx, SQL, 1)
+		}
+		return pg.Delete(SQL, 1)
+	})
+}
+
+func TestUpdateClosesStmt(t *testing.T) {
+	t.Parallel()
+	runWriteClosesStmt(t, `UPDATE "t" SET "name"=$1`, func(pg *postgres, tx *sql.Tx, SQL string) interface{ Err() error } {
+		if tx != nil {
+			return pg.UpdateWithTransaction(tx, SQL, "x")
+		}
+		return pg.Update(SQL, "x")
+	})
+}
+
+func TestBatchInsertValuesClosesStmt(t *testing.T) {
+	t.Parallel()
+	const insertSQL = `INSERT INTO "t"("name") VALUES($1),($2)`
+	const prepared = insertSQL + ` RETURNING row_to_json("t")`
+	for _, tc := range []struct {
+		name    string
+		rows    func() *sqlmock.Rows
+		queryEr bool
+		failing bool
+		ctx     bool
+	}{
+		{name: "success", rows: func() *sqlmock.Rows {
+			return sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"a"}`)).AddRow([]byte(`{"name":"b"}`))
+		}},
+		{name: "success with context", ctx: true, rows: func() *sqlmock.Rows {
+			return sqlmock.NewRows([]string{"row_to_json"}).AddRow([]byte(`{"name":"a"}`))
+		}},
+		{name: "query error", queryEr: true, failing: true},
+		{name: "scan error closes the rows", failing: true, rows: func() *sqlmock.Rows {
+			return sqlmock.NewRows([]string{"a", "b"}).AddRow(1, 2)
+		}},
+		{name: "scan error with context closes the rows", ctx: true, failing: true, rows: func() *sqlmock.Rows {
+			return sqlmock.NewRows([]string{"a", "b"}).AddRow(1, 2)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pg, mock, _ := withStmtSQLMock(t, false)
+			q := mock.ExpectPrepare(prepared).WillBeClosed().ExpectQuery()
+			if tc.queryEr {
+				q.WillReturnError(errors.New("boom"))
+			} else {
+				q.WillReturnRows(tc.rows()).RowsWillBeClosed()
+			}
+			var sc interface{ Err() error }
+			if tc.ctx {
+				sc = pg.BatchInsertValuesCtx(context.Background(), insertSQL, "a", "b")
+			} else {
+				sc = pg.BatchInsertValues(insertSQL, "a", "b")
+			}
+			require.Equal(t, tc.failing, sc.Err() != nil)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestClearStmtClosesStmts(t *testing.T) {
+	withProcessCapacity(t, 8)
+	pg, mock, db := withStmtSQLMock(t, true)
+	for _, q := range []string{"SELECT 1", "SELECT 2"} {
+		mock.ExpectPrepare(aggSQL(q)).WillBeClosed().ExpectQuery().WillReturnRows(jsonAggRows())
+		require.NoError(t, pg.QueryCtx(context.Background(), q).Err())
+	}
+	require.Equal(t, 2, snapshotLen(pg))
+	mock.ExpectPrepare("SELECT 3").WillBeClosed()
+	held, release, err := pg.acquireCachedStmt(context.Background(), db, nil, "SELECT 3")
+	require.NoError(t, err)
+
+	// ClearStmt closes the idle statements at once and the held one only at
+	// its release.
+	pg.ClearStmt()
+	require.Equal(t, 0, snapshotLen(pg))
+	require.Equal(t, 0, processStmts.len())
+	require.False(t, stmtClosed(held))
+	require.Error(t, mock.ExpectationsWereMet())
+	release()
+	require.True(t, stmtClosed(held))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestStmtCacheDropsClosedPools(t *testing.T) {
+	withProcessCapacity(t, 8)
+	pgA, mockA, _ := withStmtSQLMock(t, true)
+	pgB, mockB, _ := withStmtSQLMock(t, true)
+	ctx := context.Background()
+	mockA.ExpectPrepare(aggSQL("SELECT 1")).WillBeClosed().ExpectQuery().WillReturnRows(jsonAggRows())
+	mockB.ExpectPrepare(aggSQL("SELECT 1")).ExpectQuery().WillReturnRows(jsonAggRows())
+	require.NoError(t, pgA.QueryCtx(ctx, "SELECT 1").Err())
+	require.NoError(t, pgB.QueryCtx(ctx, "SELECT 1").Err())
+	require.Equal(t, 2, processStmts.len())
+
+	owner := pgA.getStmts()
+	var stmtA *sql.Stmt
+	for _, byText := range processStmts.snapshot(owner) {
+		stmtA = byText[aggSQL("SELECT 1")]
+	}
+	require.NotNil(t, stmtA)
+
+	// Close drops and closes the adapter's statements before the pools; a
+	// pool close alone would leave them cached and never mark them closed.
+	mockA.ExpectClose()
+	Close(pgA)
+	require.Empty(t, processStmts.snapshot(owner))
+	require.Equal(t, 1, processStmts.len())
+	require.True(t, stmtClosed(stmtA))
+	require.NoError(t, mockA.ExpectationsWereMet())
+
+	// The second adapter's entry survives: a repeat query hits the cache.
+	mockB.ExpectQuery(aggSQL("SELECT 1")).WillReturnRows(jsonAggRows())
+	require.NoError(t, pgB.QueryCtx(ctx, "SELECT 1").Err())
+	require.Equal(t, 1, snapshotLen(pgB))
+	require.NoError(t, mockB.ExpectationsWereMet())
+}
+
+// directPrepareViolations lists calls in f that prepare a statement outside
+// the bounded cache: Prepare or PrepareContext anywhere but stmt_cache.go and
+// the tx-local pq.CopyIn prepares of BatchInsertCopy, and any legacy or sqlx
+// prepare helper outside stmt_cache.go.
+func directPrepareViolations(fset *token.FileSet, name string, f *ast.File) []string {
+	var out []string
+	for _, decl := range f.Decls {
+		funcName := ""
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			funcName = fn.Name.Name
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "Prepare", "PrepareContext":
+				if name == "stmt_cache.go" || funcName == "BatchInsertCopy" || funcName == "BatchInsertCopyCtx" {
+					return true
+				}
+			case "Conn", "PrepareTx", "PrepareTxContext", "Preparex", "PreparexContext", "PrepareNamed", "PrepareNamedContext":
+				if name == "stmt_cache.go" {
+					return true
+				}
+			default:
+				return true
+			}
+			out = append(out, fmt.Sprintf("%s: %s calls %s", fset.Position(call.Pos()), funcName, sel.Sel.Name))
+			return true
+		})
+	}
+	return out
+}
+
+func TestNoDirectPrepare(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the guard catches a direct prepare", func(t *testing.T) {
+		t.Parallel()
+		src := `package postgres
+func (a *postgres) bad() { a.db.Prepare("x"); a.PrepareTxContext(nil, nil, "y"); a.db.Preparex("z"); a.db.Conn(nil) }
+func (a *postgres) BatchInsertCopy() { tx.Prepare("copy") }`
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "postgres.go", src, 0)
+		require.NoError(t, err)
+		require.Len(t, directPrepareViolations(fset, "postgres.go", f), 4)
+		require.Empty(t, directPrepareViolations(fset, "stmt_cache.go", f))
+	})
+
+	t.Run("the cache allowlist guard sees every caller of acquireCachedStmt", func(t *testing.T) {
+		t.Parallel()
+		src := `package postgres
+func (a *postgres) query() { a.acquireCachedStmt(nil, nil, nil, "") }
+func (a *postgres) delete() { a.acquireCachedStmt(nil, nil, nil, ""); a.acquireUncachedStmt(nil, nil, nil, "") }`
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "postgres.go", src, 0)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"query", "delete"}, cachedEntryCallers(f))
+	})
+
+	t.Run("no non-test file bypasses the entry points and only the allowlist caches", func(t *testing.T) {
+		t.Parallel()
+		entries, err := os.ReadDir(".")
+		require.NoError(t, err)
+		fset := token.NewFileSet()
+		parsed := 0
+		var violations, cachedCallers []string
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, name, nil, 0)
+			require.NoError(t, err)
+			parsed++
+			violations = append(violations, directPrepareViolations(fset, name, f)...)
+			cachedCallers = append(cachedCallers, cachedEntryCallers(f)...)
+		}
+		require.Greater(t, parsed, 5)
+		require.Empty(t, violations)
+		// Only statements whose one-column result pREST builds itself may be
+		// cached (S60). A new caller must be reviewed and added here.
+		require.ElementsMatch(t, []string{"query", "Query", "fullInsert", "PrepareExported"}, cachedCallers)
+	})
+}
+
+// cachedEntryCallers lists the functions in f that call acquireCachedStmt,
+// once per call.
+func cachedEntryCallers(f *ast.File) []string {
+	var out []string
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		ast.Inspect(fn, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "acquireCachedStmt" {
+				out = append(out, fn.Name.Name)
+			}
+			return true
+		})
+	}
+	return out
 }

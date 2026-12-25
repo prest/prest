@@ -35,12 +35,13 @@ func (adapter *postgres) WriteSQL(sql string, values []interface{}) (sc adapters
 		sc = &scanner.PrestScanner{Error: fmt.Errorf("connection get error: %w", err)}
 		return
 	}
-	stmt, err := adapter.Prepare(db, sql)
+	stmt, release, err := adapter.acquireUncachedStmt(context.Background(), db, nil, sql)
 	if err != nil {
 		slog.Error("could not prepare sql", "err", logsafe.Error(err))
 		sc = &scanner.PrestScanner{Error: fmt.Errorf("could not prepare sql: %w", err)}
 		return
 	}
+	defer release()
 
 	valuesAux := make([]interface{}, 0, len(values))
 	for i := 0; i < len(values); i++ {
@@ -89,18 +90,13 @@ func (adapter *postgres) WriteSQLCtx(ctx context.Context, SQL string, values []i
 // writeSQL runs the write statement of WriteSQLCtx on tx, or on db when tx is
 // nil.
 func (adapter *postgres) writeSQL(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, values []interface{}) (sc adapters.Scanner) {
-	var stmt *sql.Stmt
-	var err error
-	if tx != nil {
-		stmt, err = adapter.PrepareTxContext(ctx, tx, SQL)
-	} else {
-		stmt, err = adapter.PrepareContext(ctx, db, SQL)
-	}
+	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
 	if err != nil {
 		slog.Error("could not prepare sql", "err", logsafe.Error(err))
 		sc = &scanner.PrestScanner{Error: fmt.Errorf("could not prepare sql: %w", err)}
 		return
 	}
+	defer release()
 
 	valuesAux := make([]interface{}, 0, len(values))
 	for i := 0; i < len(values); i++ {

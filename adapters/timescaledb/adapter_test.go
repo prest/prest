@@ -1,10 +1,14 @@
 package timescaledb
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/requestquery"
 	"github.com/stretchr/testify/require"
@@ -176,4 +180,47 @@ func TestNewWrapsAdapterWithRegistryPorts(t *testing.T) {
 	_, isChecker := inner.(adapters.ScriptPermissionsChecker)
 	require.True(t, isRegistry)
 	require.True(t, isChecker)
+}
+
+func TestTimescaleStmtBounded(t *testing.T) {
+	// TimescaleDB wraps the postgres adapter, so its queries share the bounded
+	// process-wide statement cache. Not parallel: it changes the capacity.
+	restoreEmpty := postgres.SetStmtCacheCapacityExported(0)
+	restore := postgres.SetStmtCacheCapacityExported(2)
+	t.Cleanup(func() {
+		restore()
+		restoreEmpty()
+	})
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	ts := New(&config.Prest{
+		PGDatabase:  "tsdb",
+		PGHost:      "localhost",
+		PGPort:      5432,
+		PGUser:      "u",
+		PGSSLMode:   "disable",
+		PGCache:     true,
+		JSONAggType: "json_agg",
+	}).(*Adapter)
+	require.NoError(t, postgres.InjectDBExported(ts.Adapter, sqlx.NewDb(db, "sqlmock")))
+	t.Cleanup(func() { postgres.Close(ts.Adapter) })
+
+	texts := []string{"SELECT 1", "SELECT 2", "SELECT 3"}
+	for i, q := range texts {
+		prep := mock.ExpectPrepare("SELECT json_agg(s) FROM (" + q + ") s")
+		if i == 0 {
+			prep.WillBeClosed()
+		}
+		prep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[]`)))
+	}
+	for _, q := range texts {
+		require.NoError(t, ts.QueryCtx(context.Background(), q).Err())
+		require.LessOrEqual(t, postgres.StmtCacheLenExported(), 2)
+	}
+	require.Equal(t, 2, postgres.StmtCacheLenExported())
+	require.NoError(t, mock.ExpectationsWereMet())
 }

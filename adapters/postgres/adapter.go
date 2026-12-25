@@ -26,6 +26,7 @@ func Close(a adapters.Adapter) {
 	if !ok {
 		return
 	}
+	p.ClearStmt()
 	p.ConnManager().CloseAllAndResetPool()
 }
 

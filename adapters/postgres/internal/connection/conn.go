@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lib/pq"
 	"github.com/prest/prest/v2/config"
@@ -41,6 +42,8 @@ type Manager struct {
 // do not use this function directly, use Get() instead
 // nolint:revive
 var dbConnect = sqlx.Connect
+
+var connMaxIdleTime = time.Minute
 
 // defaultDriverName is the lib/pq driver used to open pooled connections when
 // no instrumented driver is injected.
@@ -375,6 +378,7 @@ func (m *Manager) AddDatabaseToPool(name string) (*sqlx.DB, error) {
 		maxIdle, maxOpen := m.poolLimitsFor(name)
 		DB.SetMaxIdleConns(maxIdle)
 		DB.SetMaxOpenConns(maxOpen)
+		DB.SetConnMaxIdleTime(connMaxIdleTime)
 		if m.afterConnect != nil {
 			m.afterConnect(DB.DB)
 		}

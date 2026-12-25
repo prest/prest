@@ -1895,15 +1895,70 @@ func BenchmarkPrepare(b *testing.B) {
 	}
 }
 
-func TestDisableCache(t *testing.T) {
-	t.Parallel()
-	testCfg := setupTestDB(t)
-	cfg := *testCfg
-	cfg.PGCache = false
+// singleSessionAdapter returns a connected adapter whose pool holds exactly one
+// connection (max open 1, idle 1), so pg_prepared_statements counts everything
+// the adapter keeps on the server.
+func singleSessionAdapter(t *testing.T, pgCache bool) adapters.Adapter {
+	t.Helper()
+	cfg := *setupTestDB(t)
+	cfg.PGMaxOpenConn = 1
+	cfg.PGMaxIdleConn = 1
+	cfg.PGCache = pgCache
 	pg := postgres.New(&cfg)
 	if err := postgres.Connect(pg); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { postgres.Close(pg) })
+	return pg
+}
+
+// preparedStatements counts the statements the server holds for the adapter's
+// session, including the statement that counts them when it is cached.
+func preparedStatements(t *testing.T, pg adapters.Adapter) int {
+	t.Helper()
+	sc := pg.(adapters.QueryExecutor).QueryCtx(context.Background(), `SELECT count(*) AS n FROM pg_prepared_statements`)
+	if err := sc.Err(); err != nil {
+		t.Fatalf("count prepared statements: %v", err)
+	}
+	var rows []struct {
+		N int `json:"n"`
+	}
+	if err := json.Unmarshal(sc.Bytes(), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("unexpected count answer %q: %v", sc.Bytes(), err)
+	}
+	return rows[0].N
+}
+
+// TestPreparedStatementsBounded: 30 distinct statement texts through a cached
+// adapter leave at most the cache capacity prepared on the server.
+// serial: the statement cache and its capacity are process-wide.
+func TestPreparedStatementsBounded(t *testing.T) {
+	const capacity = 8
+	restore := postgres.SetStmtCacheCapacityExported(capacity)
+	t.Cleanup(restore)
+	pg := singleSessionAdapter(t, true)
+
+	// 30 distinct texts, each a different literal.
+	// Expected: every query succeeds. Why: eviction must not break a running query.
+	for i := 0; i < 30; i++ {
+		sc := pg.(adapters.QueryExecutor).QueryCtx(context.Background(), fmt.Sprintf(`SELECT %d AS v`, i))
+		if err := sc.Err(); err != nil {
+			t.Fatalf("query %d: %v", i, err)
+		}
+	}
+	if n := preparedStatements(t, pg); n > capacity {
+		t.Errorf("expected at most %d prepared statements on the server, got %d", capacity, n)
+	}
+	if n := postgres.StmtCacheLenExported(); n > capacity {
+		t.Errorf("expected at most %d cached statements, got %d", capacity, n)
+	}
+}
+
+// TestDisableCache: with the cache off no statement is cached and none is
+// left prepared on the server after the query ends.
+func TestDisableCache(t *testing.T) {
+	t.Parallel()
+	pg := singleSessionAdapter(t, false)
 	postgres.ClearStmtExported(pg)
 	sc := pg.(adapters.QueryExecutor).Query(`SELECT * FROM "TestCase"`)
 	if err := sc.Err(); err != nil {
@@ -1912,6 +1967,24 @@ func TestDisableCache(t *testing.T) {
 	for _, dbMap := range postgres.GetStmtExported(pg).PrepareMap {
 		if _, ok := dbMap[`SELECT jsonb_agg(s) FROM (SELECT * FROM "TestCase") s`]; ok {
 			t.Error("has query in cache")
+		}
+	}
+
+	// 20 distinct texts with the cache off.
+	// Expected: the server holds at most the probe's own statement. Why: a
+	// leaked statement stays prepared on the session until the pool closes.
+	for i := 0; i < 20; i++ {
+		sc := pg.(adapters.QueryExecutor).QueryCtx(context.Background(), fmt.Sprintf(`SELECT %d AS v`, i))
+		if err := sc.Err(); err != nil {
+			t.Fatalf("query %d: %v", i, err)
+		}
+	}
+	if n := preparedStatements(t, pg); n > 1 {
+		t.Errorf("expected at most 1 prepared statement (the probe), got %d", n)
+	}
+	for _, dbMap := range postgres.GetStmtExported(pg).PrepareMap {
+		if len(dbMap) != 0 {
+			t.Errorf("expected an empty statement snapshot, got %d entries", len(dbMap))
 		}
 	}
 }

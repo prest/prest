@@ -19,4 +19,5 @@ var (
 	ErrInvalidVectorOrder     = errors.New("invalid vector order specification")
 	ErrInvalidVectorFilter    = errors.New("invalid vector distance filter")
 	ErrInvalidVectorThreshold = errors.New("invalid vector distance threshold")
+	ErrStmtNotCacheable       = errors.New("statement cannot be cached; use a transaction or disable pg.cache")
 )

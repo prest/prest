@@ -114,6 +114,51 @@ func TestAddDatabaseToPool_appliesPoolLimits(t *testing.T) {
 	require.Equal(t, 25, db.Stats().MaxOpenConnections)
 }
 
+// TestPoolIdleTimeBounded checks that an idle pooled connection, and with it
+// every server-side prepared statement it holds, is closed after
+// connMaxIdleTime. Not parallel: it overrides connMaxIdleTime and dbConnect.
+func TestPoolIdleTimeBounded(t *testing.T) {
+	require.Equal(t, time.Minute, connMaxIdleTime)
+	origIdle := connMaxIdleTime
+	connMaxIdleTime = 10 * time.Millisecond
+	t.Cleanup(func() { connMaxIdleTime = origIdle })
+
+	m := NewManager(&config.Prest{
+		PGDatabase:    "testdb",
+		PGMaxIdleConn: 2,
+		PGMaxOpenConn: 10,
+	})
+	var mock sqlmock.Sqlmock
+	origConnect := dbConnect
+	dbConnect = func(driverName, dataSourceName string) (*sqlx.DB, error) {
+		mockDB, mk, err := sqlmock.New()
+		if err != nil {
+			return nil, err
+		}
+		mk.ExpectClose()
+		mock = mk
+		return sqlx.NewDb(mockDB, "sqlmock"), nil
+	}
+	t.Cleanup(func() { dbConnect = origConnect })
+
+	db, err := m.AddDatabaseToPool("testdb")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	// Take a connection and hand it back, so it sits idle in the pool.
+	conn, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+
+	// database/sql's cleaner closes the idle connection once it is older
+	// than connMaxIdleTime.
+	require.Eventually(t, func() bool {
+		return db.Stats().MaxIdleTimeClosed >= 1
+	}, 5*time.Second, 50*time.Millisecond)
+	require.Equal(t, 0, db.Stats().Idle)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // Once maxPools distinct pools exist, a new name is refused with
 // dberr.ErrUnavailable (HTTP 503) and no connection is attempted. Names
 // already pooled keep working.

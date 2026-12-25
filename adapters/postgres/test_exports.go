@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/prest/prest/v2/adapters"
@@ -77,6 +78,51 @@ func PrepareExported(a adapters.Adapter, db *sqlx.DB, sql string) error {
 	if !ok {
 		return ErrNotPostgresAdapter
 	}
-	_, err := p.Prepare(db, sql)
-	return err
+	_, release, err := p.acquireCachedStmt(context.Background(), db, nil, sql)
+	if err != nil {
+		return err
+	}
+	release()
+	return nil
+}
+
+func SetStmtCacheCapacityExported(n int) (restore func()) {
+	prev := processStmts.setCapacity(n)
+	return func() { processStmts.setCapacity(prev) }
+}
+
+func StmtCacheLenExported() int {
+	return processStmts.len()
+}
+
+func SetStmtCacheByteBudgetExported(n int) (restore func()) {
+	prev := processStmts.setByteBudget(n)
+	return func() { processStmts.setByteBudget(prev) }
+}
+
+func StmtCacheBytesExported() int {
+	return processStmts.byteLen()
+}
+
+func StmtCacheLiveExported() int {
+	return processStmts.liveLen()
+}
+
+func SetStmtCacheIdleTTLExported(ttl, interval time.Duration) (restore func()) {
+	prevTTL, prevInterval := processStmts.setIdleTTL(ttl, interval)
+	return func() { processStmts.setIdleTTL(prevTTL, prevInterval) }
+}
+
+func InjectDBExported(a adapters.Adapter, db *sqlx.DB) error {
+	p, ok := a.(*postgres)
+	if !ok {
+		return ErrNotPostgresAdapter
+	}
+	name := p.conn.GetDatabase()
+	if name == "" {
+		name = p.cfg.PGDatabase
+		p.conn.SetDatabase(name)
+	}
+	p.conn.InjectDBForTest(p.conn.GetURI(name), db)
+	return nil
 }
