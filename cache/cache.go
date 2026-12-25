@@ -7,7 +7,14 @@ type Config struct {
 	StoragePath string     `mapstructure:"storagepath"`
 	SufixFile   string     `mapstructure:"sufixfile"`
 	Endpoints   []Endpoint `mapstructure:"endpoints"`
+	MaxEntries  int        `mapstructure:"maxentries"`
+	MaxBytes    int64      `mapstructure:"maxbytes"`
 }
+
+const (
+	DefaultMaxEntries = 10000
+	DefaultMaxBytes   = 64 << 20
+)
 
 // Endpoint specific configuration for specific endpoint
 type Endpoint struct {

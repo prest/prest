@@ -161,6 +161,46 @@ func TestScriptHandler_Execute_WithCache(t *testing.T) {
 	require.Equal(t, "cached", cacher.value)
 }
 
+// Twenty GETs of a listed script with distinct query strings, writing into a
+// real store capped at five entries: every response is served, and the store
+// keeps one file and at most five entries.
+func TestScriptCacheBounded(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	const n = 20
+	scripts := mockgen.NewMockScriptRunner(ctrl)
+	scripts.EXPECT().ResolveScript(gomock.Any(), http.MethodGet, "queries", "list", "prest-test").Return(scriptsource.ScriptSource{
+		Name: "list.read.sql", Content: "SELECT 1",
+	}, nil).Times(n)
+	scripts.EXPECT().ParseScriptTemplate(gomock.Any(), gomock.Any(), gomock.Any()).Return(`SELECT 1`, nil, nil).Times(n)
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	scanner.EXPECT().Err().Return(nil).Times(n)
+	scanner.EXPECT().Bytes().Return([]byte(`[{"one":1}]`)).AnyTimes()
+
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().ExecuteScriptsCtx(gomock.Any(), http.MethodGet, `SELECT 1`, gomock.Any()).Return(scanner).Times(n)
+
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().IsRegistered("prest-test").Return(true).Times(n)
+	cfg := boundedCache(t)
+	h := NewScriptHandler(Deps{Scripts: scripts, Executor: executor, DB: db, PGDatabase: "prest-test", Cache: cfg})
+
+	for i := range n {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/queries/list?x=%d", i), nil)
+		req = mux.SetURLVars(req, map[string]string{"queriesLocation": "queries", "script": "list", "database": "prest-test"})
+		req = req.WithContext(withTestTimeout(req.Context()))
+		rec := httptest.NewRecorder()
+		h.Execute(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `[{"one":1}]`, rec.Body.String())
+	}
+	requireBoundedStore(t, cfg)
+}
+
 // TestScriptHandler_Execute_RejectsInterpolatedRejectedParam is the fix for the
 // silent-failure half of issue #1030: a parameter the screen refuses used to be
 // blanked, leaving the query to run with ” and return rows for a different

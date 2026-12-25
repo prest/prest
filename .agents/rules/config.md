@@ -39,5 +39,7 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 | `http.allowed_hosts` entry with a port | Warn and match the host without it; dropping it could empty the list, which turns the Host check off |
 | `http.request_id_header` not a valid header name | Warn and leave request IDs off |
 | `pg.request_settings` not a boolean | Warn and leave request settings off |
+| `cache.maxentries` / `cache.maxbytes` `<= 0` or invalid | Warn and use the default (10000 / 67108864); never unlimited |
+| `cache.time` or `cache.endpoints[].time` `<= 0` | Warn and keep it; nothing is stored for that scope (not raised to the default, which would start caching) |
 
 Update this table when the behavior changes.

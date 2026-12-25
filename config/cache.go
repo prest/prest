@@ -17,6 +17,16 @@ func setCacheDefaults(v *viper.Viper) {
 	v.SetDefault("cache.time", 10)
 	v.SetDefault("cache.storagepath", defaultCacheStoragePath)
 	v.SetDefault("cache.sufixfile", ".cache.prestd.db")
+	v.SetDefault("cache.maxentries", cache.DefaultMaxEntries)
+	v.SetDefault("cache.maxbytes", cache.DefaultMaxBytes)
+}
+
+func positiveOrDefault(v *viper.Viper, key string, def int64) int64 {
+	if n := v.GetInt64(key); n > 0 {
+		return n
+	}
+	slog.Warn("config key invalid, using default", "key", key, "default", def)
+	return def
 }
 
 // ensureDir ensures path exists as a writable directory.
@@ -77,6 +87,21 @@ func loadCacheConfig(v *viper.Viper, cfg *Prest) {
 	cfg.Cache.Time = v.GetInt("cache.time")
 	cfg.Cache.StoragePath = v.GetString("cache.storagepath")
 	cfg.Cache.SufixFile = v.GetString("cache.sufixfile")
+	cfg.Cache.MaxEntries = int(positiveOrDefault(v, "cache.maxentries", cache.DefaultMaxEntries))
+	cfg.Cache.MaxBytes = positiveOrDefault(v, "cache.maxbytes", cache.DefaultMaxBytes)
 
 	cfg.Cache.Endpoints = unmarshalKeyOrZero[[]cache.Endpoint](v, "cache.endpoints")
+	warnNonPositiveCacheTimes(cfg.Cache)
+}
+
+func warnNonPositiveCacheTimes(c cache.Config) {
+	const msg = "cache time not positive, nothing is stored"
+	if c.Time <= 0 {
+		slog.Warn(msg, "key", "cache.time", "value", c.Time)
+	}
+	for _, e := range c.Endpoints {
+		if e.Time <= 0 {
+			slog.Warn(msg, "key", "cache.endpoints", "endpoint", e.Endpoint, "value", e.Time)
+		}
+	}
 }

@@ -18,13 +18,15 @@ func testConfig() *Config {
 func buntCacheConfig(t *testing.T) *Config {
 	t.Helper()
 
-	return &Config{
+	cfg := &Config{
 		Enabled:     true,
 		Time:        10,
 		StoragePath: t.TempDir(),
 		SufixFile:   ".cache.prestd.db",
 		Endpoints:   []Endpoint{},
 	}
+	t.Cleanup(func() { _ = cfg.Close() })
+	return cfg
 }
 
 func TestClearEndpoints(t *testing.T) {

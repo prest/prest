@@ -47,7 +47,7 @@ func Open(rawURL, prefix string) (Store, error) {
 	if rawURL != "" {
 		u, err := url.Parse(rawURL)
 		if err != nil || u.Scheme == "" {
-			return nil, errors.New("cache: store URL must be scheme://...")
+			return nil, errors.New("cache: store URL must have the form scheme://host")
 		}
 		scheme = strings.ToLower(u.Scheme)
 	}

@@ -3,6 +3,7 @@ package middlewares
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -332,6 +333,28 @@ func cacheDigest(t *testing.T, h negroni.Handler, requestID, tenant string) (str
 	n.ServeHTTP(httptest.NewRecorder(), req)
 	require.Regexp(t, `^[0-9a-f]{64}$`, digest)
 	return digest, settings
+}
+
+// Every distinct claims JSON gives a distinct settings digest and so a
+// distinct key; the keys still share one file and the entry cap.
+func TestSettingsDigestClaimsBounded(t *testing.T) {
+	t.Parallel()
+
+	cfg := boundedCache(t)
+	for i := range 20 {
+		req := httptest.NewRequest(http.MethodGet, "/prest/public/test", nil)
+		claims := json.RawMessage(fmt.Sprintf(`{"sub":"s","tenant_id":"t%d"}`, i))
+		req = req.WithContext(context.WithValue(req.Context(), pctx.JWTClaimsKey, claims))
+		key := ""
+		n := negroni.New(requestSettings(""))
+		n.UseHandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			key = CacheKey(r)
+			cfg.BuntSet(key, `[]`)
+		})
+		n.ServeHTTP(httptest.NewRecorder(), req)
+		require.Contains(t, key, "&__prest_settings=")
+	}
+	requireBoundedStore(t, cfg)
 }
 
 // The SQL sees the request-ID header, but the cache digest leaves it out:

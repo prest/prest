@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/prest/prest/v2/cache"
 	"github.com/prest/prest/v2/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/buntdb"
 	"github.com/urfave/negroni/v3"
 )
 
@@ -263,6 +265,142 @@ func TestLoadFuncWithFakePlugin(t *testing.T) {
 	assert.Equal(t, `{"ok":true}`, ret.ReturnJson)
 	assert.Equal(t, -1, ret.StatusCode)
 	assert.Equal(t, "hello", httpVars["file"])
+}
+
+// Plugin responses are cached under r.URL.String() for any method. Twenty
+// distinct URLs, GET and POST mixed, through Handler() into a real store
+// capped at five entries: every body is served, and the store keeps one file
+// and at most five entries.
+func TestPluginCacheBounded(t *testing.T) {
+	dir := t.TempDir()
+	soPath := filepath.Join(dir, "hello.so")
+	require.NoError(t, os.WriteFile(soPath, []byte("placeholder"), 0o644))
+	t.Cleanup(func() {
+		loadedFuncMu.Lock()
+		delete(loadedFunc, soPath)
+		loadedFuncMu.Unlock()
+	})
+
+	cacheCfg := cache.Config{
+		Enabled:     true,
+		Time:        5,
+		StoragePath: t.TempDir(),
+		SufixFile:   ".cache.prestd.db",
+		MaxEntries:  5,
+	}
+	t.Cleanup(func() { _ = cacheCfg.Close() })
+
+	httpVars := map[string]string{}
+	urlQuery := map[string][]string{}
+	plg := New(&config.Prest{PluginPath: dir, Cache: cacheCfg})
+	plg.open = func(string) (pluginLib, error) {
+		return fakePluginLib{symbols: map[string]any{
+			"HTTPVars":         &httpVars,
+			"URLQuery":         &urlQuery,
+			"GETHelloHandler":  func() string { return `{"get":true}` },
+			"POSTHelloHandler": func() string { return `{"post":true}` },
+		}}, nil
+	}
+	h := plg.Handler()
+
+	for i := range 20 {
+		method, want := http.MethodGet, `{"get":true}`
+		if i%2 == 1 {
+			method, want = http.MethodPost, `{"post":true}`
+		}
+		r := mux.SetURLVars(httptest.NewRequest(method, fmt.Sprintf("/_PLUGIN/hello/Hello?i=%d", i), nil), map[string]string{
+			"file": "hello", "func": "Hello",
+		})
+		rec := httptest.NewRecorder()
+		h(rec, r)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, want, rec.Body.String())
+	}
+
+	entries, err := os.ReadDir(cacheCfg.StoragePath)
+	require.NoError(t, err)
+	var files []string
+	for _, e := range entries {
+		files = append(files, e.Name())
+	}
+	require.Equal(t, []string{"prestd" + cacheCfg.SufixFile}, files)
+
+	db, err := cacheCfg.BuntConnect("")
+	require.NoError(t, err)
+	n := 0
+	require.NoError(t, db.View(func(tx *buntdb.Tx) error {
+		return tx.Ascend("", func(string, string) bool { n++; return true })
+	}))
+	require.Positive(t, n)
+	require.LessOrEqual(t, n, 5)
+}
+
+// The plugin route writes the cache under r.URL.String() on every request.
+// One URL 50 times, GET and POST mixed, with a distinct 10 KiB body each time:
+// every body is served, and the store file keeps the size it had after the
+// first request (S45).
+func TestPluginCacheRewriteFileFlat(t *testing.T) {
+	dir := t.TempDir()
+	soPath := filepath.Join(dir, "hello.so")
+	require.NoError(t, os.WriteFile(soPath, []byte("placeholder"), 0o644))
+	t.Cleanup(func() {
+		loadedFuncMu.Lock()
+		delete(loadedFunc, soPath)
+		loadedFuncMu.Unlock()
+	})
+
+	cacheCfg := cache.Config{
+		Enabled:     true,
+		Time:        5,
+		StoragePath: t.TempDir(),
+		SufixFile:   ".cache.prestd.db",
+	}
+	t.Cleanup(func() { _ = cacheCfg.Close() })
+
+	body := func(i int) string {
+		return fmt.Sprintf(`{"i":%d,"pad":"%s"}`, i, strings.Repeat("x", 10*1024))
+	}
+	call := 0
+	next := func() string {
+		b := body(call)
+		call++
+		return b
+	}
+	httpVars := map[string]string{}
+	urlQuery := map[string][]string{}
+	plg := New(&config.Prest{PluginPath: dir, Cache: cacheCfg})
+	plg.open = func(string) (pluginLib, error) {
+		return fakePluginLib{symbols: map[string]any{
+			"HTTPVars":         &httpVars,
+			"URLQuery":         &urlQuery,
+			"GETHelloHandler":  next,
+			"POSTHelloHandler": next,
+		}}, nil
+	}
+	h := plg.Handler()
+
+	file := filepath.Join(cacheCfg.StoragePath, "prestd"+cacheCfg.SufixFile)
+	var first int64
+	for i := range 50 {
+		method := http.MethodGet
+		if i%2 == 1 {
+			method = http.MethodPost
+		}
+		r := mux.SetURLVars(httptest.NewRequest(method, "/_PLUGIN/hello/Hello?same=1", nil), map[string]string{
+			"file": "hello", "func": "Hello",
+		})
+		rec := httptest.NewRecorder()
+		h(rec, r)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, body(i), rec.Body.String())
+
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		if i == 0 {
+			first = info.Size()
+		}
+		require.Equal(t, first, info.Size(), "request %d grew the store file", i)
+	}
 }
 
 type fakePluginLib struct {

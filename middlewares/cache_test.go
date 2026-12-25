@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/buntdb"
 	"github.com/urfave/negroni/v3"
 
 	"github.com/prest/prest/v2/cache"
@@ -134,6 +138,119 @@ func TestCacheMiddleware_CacheLookup(t *testing.T) {
 		require.True(t, called, "bob must recompute the response, not receive alice's cached one")
 		require.Empty(t, rec.Header().Get("Cache-Server"))
 	})
+}
+
+// boundedCache is an enabled cache on a temp dir that holds at most five
+// entries; its store is closed when the test ends.
+func boundedCache(t *testing.T) *cache.Config {
+	t.Helper()
+	cfg := &cache.Config{
+		Enabled:     true,
+		Time:        5,
+		StoragePath: t.TempDir(),
+		SufixFile:   ".cache.prestd.db",
+		MaxEntries:  5,
+	}
+	t.Cleanup(func() { _ = cfg.Close() })
+	return cfg
+}
+
+// requireBoundedStore asserts that the storage dir holds only the fixed-name
+// store file and the store holds at most five entries.
+func requireBoundedStore(t *testing.T, cfg *cache.Config) {
+	t.Helper()
+	entries, err := os.ReadDir(cfg.StoragePath)
+	require.NoError(t, err)
+	var files []string
+	for _, e := range entries {
+		files = append(files, e.Name())
+	}
+	require.Equal(t, []string{"prestd" + cfg.SufixFile}, files)
+
+	db, err := cfg.BuntConnect("")
+	require.NoError(t, err)
+	n := 0
+	require.NoError(t, db.View(func(tx *buntdb.Tx) error {
+		return tx.Ascend("", func(string, string) bool { n++; return true })
+	}))
+	require.Positive(t, n)
+	require.LessOrEqual(t, n, 5)
+}
+
+// Every distinct URL is a distinct key, but the keys share one file and the
+// entry cap.
+func TestCacheKeyBoundedStore(t *testing.T) {
+	t.Parallel()
+
+	cfg := boundedCache(t)
+	for i := range 20 {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/prest/public/test?_page_size=%d", i), nil)
+		cfg.BuntSet(CacheKey(req), `[]`)
+	}
+	requireBoundedStore(t, cfg)
+}
+
+// Anonymous GETs (no user in the context) go through the middleware read and
+// the handler's write; they stay inside the bound too.
+func TestCacheAnonymousBounded(t *testing.T) {
+	t.Parallel()
+
+	cfg := boundedCache(t)
+	h := CacheMiddleware(cfg, nil)
+	for i := range 20 {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/prest/public/test?anon=%d", i), nil)
+		called := false
+		h.ServeHTTP(httptest.NewRecorder(), req, func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			cfg.BuntSet(CacheKey(r), `[{"anon":true}]`)
+		})
+		require.True(t, called, "a distinct URL is a miss")
+	}
+	requireBoundedStore(t, cfg)
+}
+
+// Whitelisted URLs skip the cache read, but the handler still writes; those
+// writes are bounded as well.
+func TestCacheWhitelistWriteBounded(t *testing.T) {
+	t.Parallel()
+
+	cfg := boundedCache(t)
+	h := CacheMiddleware(cfg, []string{`^/prest/public/test`})
+	for i := range 20 {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/prest/public/test?w=%d", i), nil)
+		called := false
+		h.ServeHTTP(httptest.NewRecorder(), req, func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			cfg.BuntSet(CacheKey(r), `[]`)
+		})
+		require.True(t, called)
+	}
+	requireBoundedStore(t, cfg)
+}
+
+// A whitelisted URL skips the cache read, so its handler writes the same key
+// on every request. With distinct 10 KiB bodies, 50 requests leave the store
+// file the size it had after the first (S45).
+func TestCacheWhitelistRewriteFileFlat(t *testing.T) {
+	t.Parallel()
+
+	cfg := boundedCache(t)
+	h := CacheMiddleware(cfg, []string{`^/prest/public/test`})
+	file := filepath.Join(cfg.StoragePath, "prestd"+cfg.SufixFile)
+	var first int64
+	for i := range 50 {
+		body := fmt.Sprintf(`[{"i":%d,"pad":"%s"}]`, i, strings.Repeat("x", 10*1024))
+		req := httptest.NewRequest(http.MethodGet, "/prest/public/test?same=1", nil)
+		h.ServeHTTP(httptest.NewRecorder(), req, func(_ http.ResponseWriter, r *http.Request) {
+			cfg.BuntSet(CacheKey(r), body)
+		})
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		if i == 0 {
+			first = info.Size()
+		}
+		require.Equal(t, first, info.Size(), "request %d grew the store file", i)
+	}
 }
 
 // settingsInput is what a request carries into its settings: the verified

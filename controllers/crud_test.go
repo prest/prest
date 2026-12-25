@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,10 +19,12 @@ import (
 	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
+	"github.com/prest/prest/v2/cache"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/middlewares"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/buntdb"
 	"go.uber.org/mock/gomock"
 )
 
@@ -553,6 +557,159 @@ func TestCRUDHandler_Select_WithCache(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, middlewares.CacheKey(req), cacher.key)
 	require.Contains(t, cacher.value, "cached")
+}
+
+// boundedCache is an enabled cache on a temp dir that holds at most five
+// entries; its store is closed when the test ends.
+func boundedCache(t *testing.T) *cache.Config {
+	t.Helper()
+	cfg := &cache.Config{
+		Enabled:     true,
+		Time:        5,
+		StoragePath: t.TempDir(),
+		SufixFile:   ".cache.prestd.db",
+		MaxEntries:  5,
+	}
+	t.Cleanup(func() { _ = cfg.Close() })
+	return cfg
+}
+
+// requireBoundedStore asserts that the storage dir holds only the fixed-name
+// store file and the store holds between one and five entries.
+func requireBoundedStore(t *testing.T, cfg *cache.Config) {
+	t.Helper()
+	entries, err := os.ReadDir(cfg.StoragePath)
+	require.NoError(t, err)
+	var files []string
+	for _, e := range entries {
+		files = append(files, e.Name())
+	}
+	require.Equal(t, []string{"prestd" + cfg.SufixFile}, files)
+
+	db, err := cfg.BuntConnect("")
+	require.NoError(t, err)
+	n := 0
+	require.NoError(t, db.View(func(tx *buntdb.Tx) error {
+		return tx.Ascend("", func(string, string) bool { n++; return true })
+	}))
+	require.Positive(t, n)
+	require.LessOrEqual(t, n, 5)
+}
+
+// Twenty GETs with distinct query strings through the CRUD handler, writing
+// into a real store capped at five entries: every response is served, and the
+// store keeps one file and at most five entries.
+func TestCRUDSelectCacheBounded(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	const n = 20
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "test", "read", "").Return([]string{"name"}, nil).Times(n)
+
+	sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+	sqlBuilder.EXPECT().SelectFields([]string{"name"}).Return(`"name"`, nil).Times(n)
+	sqlBuilder.EXPECT().SelectSQL(`"name"`, "prest-test", "public", "test").Return(`SELECT "name" FROM t`).Times(n)
+
+	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().CountByRequest(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().JoinByRequest(gomock.Any()).Return(nil, nil).Times(n)
+	builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("", nil, nil).Times(n)
+	builder.EXPECT().GroupByClause(gomock.Any()).Return("").Times(n)
+	builder.EXPECT().TimeBucketClause(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil).Times(n)
+
+	scanner := mockgen.NewMockScanner(ctrl)
+	scanner.EXPECT().Err().Return(nil).Times(n)
+	scanner.EXPECT().Bytes().Return([]byte(`[{"name":"row"}]`)).Times(2 * n)
+
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner).Times(n)
+
+	cfg := boundedCache(t)
+	h := NewCRUDHandler(Deps{
+		Perms: perms, SQL: sqlBuilder, Builder: builder, Executor: executor, DB: mockDatabaseRegistry(ctrl), Cache: cfg,
+	})
+
+	for i := range n {
+		req := crudRequest(http.MethodGet, fmt.Sprintf("/prest-test/public/test?_page_size=%d", i), map[string]string{
+			"database": "prest-test", "schema": "public", "table": "test",
+		})
+		rec := httptest.NewRecorder()
+		h.Select(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `[{"name":"row"}]`, rec.Body.String())
+	}
+	requireBoundedStore(t, cfg)
+}
+
+// The CRUD handler writes the cache on every GET it serves. Fifty identical
+// GETs whose results differ (10 KiB each) are all served with their own body,
+// and the store file keeps the size it had after the first (S45).
+func TestCRUDSelectRewriteFileFlat(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	const n = 50
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "test", "read", "").Return([]string{"name"}, nil).Times(n)
+
+	sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+	sqlBuilder.EXPECT().SelectFields([]string{"name"}).Return(`"name"`, nil).Times(n)
+	sqlBuilder.EXPECT().SelectSQL(`"name"`, "prest-test", "public", "test").Return(`SELECT "name" FROM t`).Times(n)
+
+	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+	builder.EXPECT().DistinctClause(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().CountByRequest(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().JoinByRequest(gomock.Any()).Return(nil, nil).Times(n)
+	builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("", nil, nil).Times(n)
+	builder.EXPECT().GroupByClause(gomock.Any()).Return("").Times(n)
+	builder.EXPECT().TimeBucketClause(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().OrderByRequest(gomock.Any()).Return("", nil).Times(n)
+	builder.EXPECT().PaginateIfPossible(gomock.Any()).Return("", nil).Times(n)
+
+	body := func(i int) string {
+		return fmt.Sprintf(`[{"name":"row-%d","pad":"%s"}]`, i, strings.Repeat("x", 10*1024))
+	}
+	call := 0
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, string, ...any) adapters.Scanner {
+		scanner := mockgen.NewMockScanner(ctrl)
+		scanner.EXPECT().Err().Return(nil)
+		scanner.EXPECT().Bytes().Return([]byte(body(call))).AnyTimes()
+		call++
+		return scanner
+	}).Times(n)
+
+	cfg := boundedCache(t)
+	h := NewCRUDHandler(Deps{
+		Perms: perms, SQL: sqlBuilder, Builder: builder, Executor: executor, DB: mockDatabaseRegistry(ctrl), Cache: cfg,
+	})
+
+	file := filepath.Join(cfg.StoragePath, "prestd"+cfg.SufixFile)
+	var first int64
+	for i := range n {
+		req := crudRequest(http.MethodGet, "/prest-test/public/test?same=1", map[string]string{
+			"database": "prest-test", "schema": "public", "table": "test",
+		})
+		rec := httptest.NewRecorder()
+		h.Select(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, body(i), rec.Body.String())
+
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		if i == 0 {
+			first = info.Size()
+		}
+		require.Equal(t, first, info.Size(), "request %d grew the store file", i)
+	}
 }
 
 func TestCRUDHandler_Select_RelationNotFound(t *testing.T) {

@@ -207,6 +207,10 @@ services:
 
   prestd-cache:
     <<: *prestd-service
+    volumes:
+      - ../..:/workspace
+      - prestd-bin:/prestd-bin:ro
+      - prestd-cache-store:/tmp/prest-cache
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -224,10 +228,66 @@ services:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3004/_health || exit 1"]
       <<: *prestd-healthcheck
 
+  # Same config as prestd-cache with the count cap at 5 and its own store.
+  # Only TestCacheBoundedAtCap talks to it, once per stack: the cap is shared
+  # by every client, so a second run would meet a full cache.
+  prestd-cache-bounded:
+    <<: *prestd-service
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest_cache.toml
+      PREST_DEBUG: "true"
+      PREST_JWT_DEFAULT: "false"
+      PREST_AUTH_ENABLED: "true"
+      PREST_JWT_KEY: integration-test-secret-key-32b!!
+      PREST_CACHE_STORAGEPATH: /tmp/prest-cache-bounded
+      PREST_CACHE_MAXENTRIES: "5"
+      PREST_HTTP_PORT: "3016"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3016/_health || exit 1"]
+      <<: *prestd-healthcheck
+
+  # Same config as prestd-cache with test6 whitelisted: whitelisted URLs skip
+  # the cache read, so every request rewrites its entry. The store file must
+  # stay flat. Only TestCacheRewriteFileFlat talks to it.
+  prestd-cache-rewrite:
+    <<: *prestd-service
+    volumes:
+      - ../..:/workspace
+      - prestd-bin:/prestd-bin:ro
+      - prestd-cache-rewrite-store:/tmp/prest-cache-rewrite
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest_cache.toml
+      PREST_DEBUG: "true"
+      PREST_JWT_DEFAULT: "false"
+      PREST_AUTH_ENABLED: "true"
+      PREST_JWT_KEY: integration-test-secret-key-32b!!
+      PREST_JWT_WHITELIST: "^/auth$ ^/prest-test/public/test6"
+      PREST_CACHE_STORAGEPATH: /tmp/prest-cache-rewrite
+      PREST_HTTP_PORT: "3017"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3017/_health || exit 1"]
+      <<: *prestd-healthcheck
+
   # Cache + pg.request_settings: a cached response must be keyed on the
   # settings SQL sees (claims and headers), minus the generated request ID.
   prestd-cache-settings:
     <<: *prestd-service
+    volumes:
+      - ../..:/workspace
+      - prestd-bin:/prestd-bin:ro
+      - prestd-cache-settings-store:/tmp/prest-cache-settings
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -508,8 +568,15 @@ services:
       - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
       - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
       - prestd-bin:/prestd-bin:ro
+      - prestd-cache-store:/prest-cache-store:ro
+      - prestd-cache-settings-store:/prest-cache-settings-store:ro
+      - prestd-cache-rewrite-store:/prest-cache-rewrite-store:ro
     depends_on:
       prestd:
+        condition: service_healthy
+      prestd-cache-rewrite:
+        condition: service_healthy
+      prestd-cache-bounded:
         condition: service_healthy
       prestd-multicluster:
         condition: service_healthy
@@ -553,6 +620,11 @@ services:
       PREST_MULTICLUSTER_TEST_URL: http://prestd-multicluster:3001
       PREST_AUTH_TEST_URL: http://prestd-auth:3002
       PREST_CACHE_TEST_URL: http://prestd-cache:3004
+      PREST_CACHE_STORE_DIR: /prest-cache-store
+      PREST_CACHE_SETTINGS_STORE_DIR: /prest-cache-settings-store
+      PREST_CACHE_BOUNDED_TEST_URL: http://prestd-cache-bounded:3016
+      PREST_CACHE_REWRITE_TEST_URL: http://prestd-cache-rewrite:3017
+      PREST_CACHE_REWRITE_STORE_DIR: /prest-cache-rewrite-store
       PREST_QUERIES_TEST_URL: http://prestd-queries:3003
       PREST_TIMEZONE_TEST_URL: http://prestd-timezone:3006
       PREST_ALLOWED_HOSTS_TEST_URL: http://prestd-timezone:3006
@@ -574,6 +646,9 @@ services:
 
 volumes:
   prestd-bin:
+  prestd-cache-store:
+  prestd-cache-settings-store:
+  prestd-cache-rewrite-store:
   prest-it-gomodcache:
     external: true
   prest-it-gocache:

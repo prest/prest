@@ -2,6 +2,7 @@ package controllers_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -217,6 +218,29 @@ func TestCacheRequestSettings_HeadersIsolateTenantsScript(t *testing.T) {
 	globex := cacheGet(t, base+cacheSettingsQuery, h("globex"))
 	require.Equal(t, "globex", tenantOf(globex))
 	require.False(t, globex.cached)
+}
+
+// Every distinct header value used to add a key, and so a file. 100 distinct
+// non-credential header values still leave one store file.
+func TestCacheStorageFlatHeaders(t *testing.T) {
+	t.Parallel()
+	base := helpers.CacheRequestSettingsServerURL(t)
+	dir := helpers.CacheSettingsStoreDir(t)
+	token := helpers.SignToken(t, map[string]any{"sub": "shared"})
+	nonce := cacheHeaders(t, "", nil)["X-Test-Run"]
+
+	for i := 0; i < 100; i++ {
+		// Same URL, a distinct X-Tenant value each time: a new key, 200.
+		r := cacheGet(t, base+cacheSettingsView, map[string]string{
+			"Authorization": "Bearer " + token,
+			"X-Test-Run":    nonce,
+			"X-Tenant":      fmt.Sprintf("tenant-%d", i),
+		})
+		require.Equal(t, http.StatusOK, r.status, "i=%d body: %s", i, r.body)
+	}
+
+	// All of them share the one store file.
+	require.Equal(t, []string{cacheStoreFile}, storeFiles(t, dir))
 }
 
 // The service sets PREST_HTTP_REQUEST_ID_HEADER=X-Request-Id. That header is

@@ -93,6 +93,54 @@ func CacheRequestSettingsServerURL(t *testing.T) string {
 	return envURL(t, "PREST_CACHE_SETTINGS_TEST_URL")
 }
 
+// CacheBoundedServerURL returns the base URL for the cache prestd service run
+// with PREST_CACHE_MAXENTRIES=5 and its own storage path. Only
+// TestCacheBoundedAtCap may use it: the cap is shared by every client.
+func CacheBoundedServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_CACHE_BOUNDED_TEST_URL")
+}
+
+// CacheStoreDir returns the directory where the cache service
+// (CacheServerURL) keeps its store, mounted read-only into the tests
+// container. It skips when the service is not deployed and fails when the
+// service is deployed but the mount is not configured.
+func CacheStoreDir(t *testing.T) string {
+	t.Helper()
+	return storeDir(t, "PREST_CACHE_TEST_URL", "PREST_CACHE_STORE_DIR")
+}
+
+// CacheSettingsStoreDir is CacheStoreDir for the cache and request-settings
+// service (CacheRequestSettingsServerURL).
+func CacheSettingsStoreDir(t *testing.T) string {
+	t.Helper()
+	return storeDir(t, "PREST_CACHE_SETTINGS_TEST_URL", "PREST_CACHE_SETTINGS_STORE_DIR")
+}
+
+// CacheRewriteServerURL returns the base URL for the cache prestd service
+// whose test6 route is whitelisted, so every request rewrites its entry.
+func CacheRewriteServerURL(t *testing.T) string {
+	t.Helper()
+	return envURL(t, "PREST_CACHE_REWRITE_TEST_URL")
+}
+
+// CacheRewriteStoreDir is CacheStoreDir for the rewrite service
+// (CacheRewriteServerURL).
+func CacheRewriteStoreDir(t *testing.T) string {
+	t.Helper()
+	return storeDir(t, "PREST_CACHE_REWRITE_TEST_URL", "PREST_CACHE_REWRITE_STORE_DIR")
+}
+
+func storeDir(t *testing.T, urlKey, dirKey string) string {
+	t.Helper()
+	envURL(t, urlKey)
+	dir := strings.TrimSpace(os.Getenv(dirKey))
+	if dir == "" {
+		t.Fatalf("%s is set but %s is not: mount the service's cache volume into the tests container", urlKey, dirKey)
+	}
+	return dir
+}
+
 // ExposeServerURL returns the base URL for the prestd service with [expose]
 // enabled and every listing off (testdata/prest_expose.toml).
 func ExposeServerURL(t *testing.T) string {

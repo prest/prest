@@ -315,9 +315,19 @@ allowcredentials = true
 # ------------------------------------------------------------------------
 [cache]
 enabled = false
-time = 10 # seconds
+# Entry lifetime in minutes. time <= 0 here, or a per-endpoint time that is 0 or unset, stores nothing.
+time = 10
 storagepath = "./"
 sufixfile = ".cache.prestd.db"
+# A cached entry is kept until it expires; a later write of the same key does not replace or refresh it.
+# Entries live in one file, "prestd<sufixfile>", under storagepath.
+# Run one prestd process per storagepath.
+# Files named "*<sufixfile>" written by earlier versions (one per URL) are not
+# removed automatically; delete them once after upgrading.
+# Maximum number of live entries; a new key is refused at the cap. <= 0 uses the default.
+maxentries = 10000
+# Total size (64 MiB) of keys plus bodies of live entries. <= 0 uses the default.
+maxbytes = 67108864
 
 # Per-endpoint overrides of the cache settings above.
 # [[cache.endpoints]]
