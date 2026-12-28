@@ -417,7 +417,6 @@ func TestMCPArgsChargedOnce(t *testing.T) {
 	})
 
 	t.Run("the second charge covers the walk and the decode of the arguments", func(t *testing.T) {
-		sweepGCOff(t)
 		ctrl := gomock.NewController(t)
 		h := NewMCPHandler(mcpUnregisteredDeps(ctrl))
 		// TotalAlloc counts every goroutine. The measurement is exclusive only
@@ -425,8 +424,10 @@ func TestMCPArgsChargedOnce(t *testing.T) {
 		// sweep asserts that before and after each point.
 		// The goroutine of the subtest before this one may still be exiting,
 		// so the baseline waits for it; the checks around each point do not.
+		// Each look takes a 1 MiB buffer, so it waits with the collector on.
 		stray, baseline := settledGoroutines()
 		require.Empty(t, stray, "goroutines before the sweep")
+		sweepGCOff(t)
 		for _, shape := range mcpArgsShapes() {
 			worst, worstCharge, minHeadroom, maxPerCJ := int64(0), int64(0), 0.0, 0.0
 			// The full grid stops at 2^19 + 1: a denser point would allocate more than 64 MiB.
