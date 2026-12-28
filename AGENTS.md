@@ -51,7 +51,7 @@ Open the files that match the task **before** editing. They are rules, not backg
 ```sh
 go vet ./... && make build                     # after any Go change
 gofmt -l <files you touched>                   # must print nothing
-make test-unit                                 # unit tests: race detector, 30s per package, coverage.out
+make test-unit                                 # unit tests: race detector, coverage.out
 make test-integration-postgres                 # shared suites + Postgres (alias: make test-integration)
 make test-integration-timescaledb              # TimescaleDB only
 make test-integration-mysql                    # MySQL only

@@ -83,13 +83,13 @@ func chargedCtx(c requestbudget.Charger) context.Context {
 }
 
 func pkRows(names ...string) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"})
+	rows := sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"})
 	for _, n := range names {
-		extra := ""
+		extra, dataType := "", "varchar"
 		if n == "id" {
-			extra = "auto_increment"
+			extra, dataType = "auto_increment", "bigint"
 		}
-		rows.AddRow(n, extra)
+		rows.AddRow(n, extra, dataType)
 	}
 	return rows
 }

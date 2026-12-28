@@ -16,6 +16,7 @@ jobs:
   integration-mysql:
     name: integration-mysql (${{ matrix.image }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:

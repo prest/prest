@@ -98,17 +98,26 @@ SELECT n FROM seq
 WHERE NOT EXISTS (SELECT 1 FROM max_rows_write_seed);
 -- VARCHAR key with only non-numeric values: MySQL compares such a key with the
 -- integer a JSON boolean binds to (false -> 0) numerically, so every row here
--- matches `id = 0`. Backs the insert read-back bound test.
+-- matches `id = 0`. '#first' sorts before '0', so it is the row such a lookup
+-- finds first. Backs the insert read-back tests.
 CREATE TABLE IF NOT EXISTS readback_keys (
   id VARCHAR(64) PRIMARY KEY,
   v VARCHAR(64)
 );
 INSERT INTO readback_keys (id, v)
 SELECT k, CONCAT('seed-', k) FROM (
-  SELECT 'alpha' AS k UNION ALL SELECT 'beta' UNION ALL SELECT 'gamma'
+  SELECT '#first' AS k UNION ALL SELECT 'alpha' UNION ALL SELECT 'beta' UNION ALL SELECT 'gamma'
   UNION ALL SELECT 'delta' UNION ALL SELECT 'epsilon' UNION ALL SELECT 'zeta'
 ) seeds
 WHERE NOT EXISTS (SELECT 1 FROM readback_keys);
+-- ENUM key: a boolean is stored as the member with that index (true -> 'low'),
+-- not as the text '1', which is another member here.
+CREATE TABLE IF NOT EXISTS readback_enum_keys (
+  id ENUM('low', 'high', '1') PRIMARY KEY,
+  v VARCHAR(64)
+);
+INSERT INTO readback_enum_keys (id, v)
+SELECT '1', 'seed-1' WHERE NOT EXISTS (SELECT 1 FROM readback_enum_keys);
 SQL
 
 mysql -h "$host" -P "$port" -u "${PREST_PG_USER}" other <<'SQL'

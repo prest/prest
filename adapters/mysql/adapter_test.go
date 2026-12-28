@@ -214,7 +214,7 @@ func TestInsertUpdateDelete(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(4, 1))
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id`= ? LIMIT 1").
 		WithArgs(int64(4)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(4), "ada"))
@@ -276,7 +276,7 @@ func TestBatchInsertCopy(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"@@auto_increment_increment"}).AddRow(int64(1)))
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?) LIMIT 2").
 		WithArgs(int64(10), int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(10), "a").AddRow(int64(11), "b"))
@@ -298,7 +298,7 @@ func TestBatchInsertAutoIncrementStep(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"@@auto_increment_increment"}).AddRow(int64(2)))
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?) LIMIT 2").
 		WithArgs(int64(10), int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(10), "a").AddRow(int64(12), "b"))
@@ -368,7 +368,7 @@ func TestUpdateReturningCapturedKey(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`items` WHERE `status`=? FOR UPDATE").
 		WithArgs("open").
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(int64(1)))
@@ -395,7 +395,7 @@ func TestUpdateReturningAssignsPrimaryKey(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectRollback()
 	sc := a.UpdateCtx(ctx, "UPDATE `shop`.`items` SET `id`=? WHERE `name`=? RETURNING `id`", int64(9), "bea")
 	require.Error(t, sc.Err())
@@ -410,7 +410,7 @@ func TestUpdateReturningNoPrimaryKey(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}))
 	mock.ExpectQuery(statements.TableExists).
 		WithArgs("shop", "items").
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(int64(1)))
@@ -430,7 +430,7 @@ func TestUpdateReturningMissingTable(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery(statements.PKColumns).
 			WithArgs("shop", "missing").
-			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}))
+			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}))
 		mock.ExpectQuery(statements.TableExists).
 			WithArgs("shop", "missing").
 			WillReturnRows(sqlmock.NewRows([]string{"1"}))
@@ -448,7 +448,7 @@ func TestUpdateReturningNoMatch(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "", "bigint"))
 	mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`items` WHERE `id`=? FOR UPDATE").
 		WithArgs(int64(4)).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(int64(0)))
@@ -472,7 +472,7 @@ func TestUpdateReturningKeyPredicates(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "", "bigint"))
 	mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`items` FOR UPDATE").
 		WithoutArgs().
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(int64(2)))
@@ -493,7 +493,7 @@ func TestUpdateReturningKeyPredicates(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "pair").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("a", "").AddRow("b", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("a", "", "bigint").AddRow("b", "", "bigint"))
 	mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`pair` WHERE `a`=? AND `b`=? FOR UPDATE").
 		WithArgs(int64(1), int64(2)).
 		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(int64(2)))
@@ -535,7 +535,7 @@ func TestPrimaryKeysCacheHit(t *testing.T) {
 	_, err = a.primaryKeys(ctx, tx, "shop", "items")
 	require.Error(t, err)
 
-	rows := sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment")
+	rows := sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint")
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
 		WillReturnRows(rows)
@@ -1348,7 +1348,7 @@ func TestMySQLCRUDWriteNoCountWrap(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(4, 1))
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id`= ? LIMIT 1").
 		WithArgs(int64(4)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(4), "ada"))

@@ -417,13 +417,17 @@ func TestMCPArgsChargedOnce(t *testing.T) {
 	})
 
 	t.Run("the second charge covers the walk and the decode of the arguments", func(t *testing.T) {
-		sweepGCOff(t)
 		ctrl := gomock.NewController(t)
 		h := NewMCPHandler(mcpUnregisteredDeps(ctrl))
 		// TotalAlloc counts every goroutine. The measurement is exclusive only
 		// while every other goroutine is parked in package testing, so the
 		// sweep asserts that before and after each point.
-		baseline := requireOnlyParkedTestingGoroutines(t)
+		// The goroutine of the subtest before this one may still be exiting,
+		// so the baseline waits for it; the checks around each point do not.
+		// Each look takes a 1 MiB buffer, so it waits with the collector on.
+		stray, baseline := settledGoroutines()
+		require.Empty(t, stray, "goroutines before the sweep")
+		sweepGCOff(t)
 		for _, shape := range mcpArgsShapes() {
 			worst, worstCharge, minHeadroom, maxPerCJ := int64(0), int64(0), 0.0, 0.0
 			// The full grid stops at 2^19 + 1: a denser point would allocate more than 64 MiB.
@@ -514,6 +518,19 @@ func strayGoroutine() (string, int) {
 	return "", count
 }
 
+// settledGoroutines is strayGoroutine once the goroutines that are about to
+// exit have gone: package testing lets a test go on while the goroutine of the
+// subtest before it is still returning. It yields a bounded number of times,
+// so a goroutine that stays is still reported.
+func settledGoroutines() (string, int) {
+	stray, count := strayGoroutine()
+	for i := 0; stray != "" && i < 1000; i++ {
+		runtime.Gosched()
+		stray, count = strayGoroutine()
+	}
+	return stray, count
+}
+
 // The sweep's exclusivity check sees a goroutine an earlier test left behind,
 // whether it is parked outside package testing or still running, and passes
 // once it has exited. It inspects every goroutine of the process, so it runs
@@ -522,7 +539,7 @@ func TestStrayGoroutineDetected(t *testing.T) {
 	if !measuredAlone(t) {
 		return
 	}
-	stray, _ := strayGoroutine()
+	stray, _ := settledGoroutines()
 	require.Empty(t, stray, "only the test runner's goroutines exist before the leak")
 
 	release, exited := make(chan struct{}), make(chan struct{})
@@ -540,6 +557,8 @@ func TestStrayGoroutineDetected(t *testing.T) {
 		runtime.Gosched()
 	}
 	require.Contains(t, stray, "leftBehindByEarlierTest")
+	stray, _ = settledGoroutines()
+	require.Contains(t, stray, "leftBehindByEarlierTest", "waiting does not hide a goroutine that stays")
 
 	// A goroutine that never parks (it could allocate at any time) is seen
 	// as well, once the parked one has gone.
@@ -560,6 +579,8 @@ func TestStrayGoroutineDetected(t *testing.T) {
 	require.Contains(t, stray, "TestStrayGoroutineDetected.func", "a running goroutine is not parked")
 	stop.Store(true)
 	<-stopped
+	stray, _ = settledGoroutines()
+	require.Empty(t, stray, "a goroutine that exits is waited for")
 }
 
 //go:noinline

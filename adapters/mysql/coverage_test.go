@@ -228,7 +228,7 @@ func TestWriteWrappersAndScripts(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("COLUMN_KEY").
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("sku", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("sku", "", "varchar"))
 	mock.ExpectCommit()
 	sc := a.Insert("INSERT INTO `shop`.`items`(`name`) VALUES(?)", "ada")
 	require.NoError(t, sc.Err())
@@ -242,7 +242,7 @@ func TestWriteWrappersAndScripts(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("COLUMN_KEY").
 		WithArgs("shop", "notes").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "", "bigint"))
 	mock.ExpectQuery("SELECT * FROM").
 		WithArgs(int64(9)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(9)))
@@ -267,7 +267,7 @@ func TestWriteWrappersAndScripts(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"@@auto_increment_increment"}).AddRow(int64(1)))
 	mock.ExpectQuery("COLUMN_KEY").
 		WithArgs("shop", "batch").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)).AddRow(int64(2)))
 	mock.ExpectCommit()
@@ -290,9 +290,9 @@ func TestWriteWrappersAndScripts(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"@@auto_increment_increment"}).AddRow(int64(1)))
 	mock.ExpectQuery("COLUMN_KEY").
 		WithArgs("shop", "pair").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).
-			AddRow("id", "auto_increment").
-			AddRow("sku", ""))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).
+			AddRow("id", "auto_increment", "bigint").
+			AddRow("sku", "", "varchar"))
 	mock.ExpectCommit()
 	sc = a.BatchInsertValuesCtx(ctx, "INSERT INTO `shop`.`pair`(`name`) VALUES(?)", "a")
 	require.NoError(t, sc.Err())
