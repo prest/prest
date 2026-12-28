@@ -17,6 +17,7 @@ import (
 type pkColumn struct {
 	name          string
 	autoIncrement bool
+	comparesText  bool
 }
 
 var (
@@ -195,19 +196,40 @@ func (a *Adapter) primaryKeys(ctx context.Context, tx *sql.Tx, schema, table str
 func scanPKColumns(rows *sql.Rows) ([]pkColumn, error) {
 	var cols []pkColumn
 	for rows.Next() {
-		var name, extra string
-		if err := rows.Scan(&name, &extra); err != nil {
+		var name, extra, dataType string
+		if err := rows.Scan(&name, &extra, &dataType); err != nil {
 			return nil, err
 		}
 		cols = append(cols, pkColumn{
 			name:          name,
 			autoIncrement: strings.Contains(strings.ToLower(extra), "auto_increment"),
+			comparesText:  isStringType(dataType),
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return cols, nil
+}
+
+func isStringType(dataType string) bool {
+	switch strings.ToLower(dataType) {
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext",
+		"binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return true
+	}
+	return false
+}
+
+func (pk pkColumn) lookupValue(v any) any {
+	b, ok := v.(bool)
+	if !ok || !pk.comparesText {
+		return v
+	}
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
 func pkWhere(pks []pkColumn, cols []string, params []any, res sql.Result) (string, []any, bool) {
@@ -229,7 +251,7 @@ func pkWhere(pks []pkColumn, cols []string, params []any, res sql.Result) (strin
 	for _, pk := range pks {
 		if v, ok := values[pk.name]; ok {
 			parts = append(parts, mustQuote(pk.name)+"= ?")
-			args = append(args, v)
+			args = append(args, pk.lookupValue(v))
 			continue
 		}
 		if pk.autoIncrement && lastID != 0 {
@@ -593,7 +615,7 @@ func (a *Adapter) batchImages(ctx context.Context, tx *sql.Tx, schema, table str
 				// The key came from the column default; it cannot be selected back.
 				return nil, fmt.Errorf("primary key omitted in a batch record")
 			}
-			args = append(args, v)
+			args = append(args, pk.lookupValue(v))
 		}
 	} else if pk.autoIncrement {
 		id, err := res.LastInsertId()

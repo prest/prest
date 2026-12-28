@@ -177,7 +177,7 @@ func TestBatchInsertCopyDefaultMarkers(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"@@auto_increment_increment"}).AddRow(int64(1)))
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?) LIMIT 2").
 		WithArgs(int64(10), int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "qty"}).AddRow(int64(10), "a", int64(1)).AddRow(int64(11), "b", int64(2)))
@@ -198,7 +198,7 @@ func TestBatchInsertValuesDefaultMarkers(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"@@auto_increment_increment"}).AddRow(int64(1)))
 	mock.ExpectQuery(statements.PKColumns).
 		WithArgs("shop", "items").
-		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+		WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 	mock.ExpectQuery("SELECT * FROM `shop`.`items` WHERE `id` IN (?,?) LIMIT 2").
 		WithArgs(int64(10), int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "qty"}).AddRow(int64(10), "a", int64(1)).AddRow(int64(11), "b", int64(2)))

@@ -21,7 +21,7 @@ func TestMySQLUpdateReturningMaxRows(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery(statements.PKColumns).
 			WithArgs("shop", "items").
-			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 		// The locked count sees max+1 matching rows, so no key select and no UPDATE may follow.
 		mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`items` WHERE `status`=? FOR UPDATE").
 			WithArgs("open").
@@ -38,7 +38,7 @@ func TestMySQLUpdateReturningMaxRows(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery(statements.PKColumns).
 			WithArgs("shop", "items").
-			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 		mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`items` WHERE `status`=? FOR UPDATE").
 			WithArgs("open").
 			WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(int64(2)))
@@ -64,7 +64,7 @@ func TestMySQLUpdateReturningMaxRows(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery(statements.PKColumns).
 			WithArgs("shop", "items").
-			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA"}).AddRow("id", "auto_increment"))
+			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME", "EXTRA", "DATA_TYPE"}).AddRow("id", "auto_increment", "bigint"))
 		mock.ExpectQuery("SELECT COUNT(*) FROM `shop`.`items` WHERE `status`=? FOR UPDATE").
 			WithArgs("open").
 			WillReturnError(context.DeadlineExceeded)
