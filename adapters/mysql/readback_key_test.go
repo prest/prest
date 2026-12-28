@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -97,34 +98,36 @@ func TestInsertReadBackBooleanCompositeKey(t *testing.T) {
 }
 
 // One boolean in the IN list is enough to make MySQL compare a string key as a
-// number, so every boolean of a batch is bound as text for string keys only.
+// number, so every boolean of a batch is bound as text for string keys only. A
+// JSON number is a json.Number, which the driver already binds as its text, so
+// a batch that mixes both has no number in its list.
 func TestBatchReadBackBooleanKeys(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		dataType string
 		want     []driver.Value
 	}{
-		{"varchar", []driver.Value{"0", "zz", "1"}},
-		{"enum", []driver.Value{false, "zz", true}},
+		{"varchar", []driver.Value{"0", "zz", "1", "5"}},
+		{"enum", []driver.Value{false, "zz", true, "5"}},
 	} {
 		t.Run(tc.dataType, func(t *testing.T) {
 			t.Parallel()
 			a, mock := withMock(t)
 			ctx := context.WithValue(context.Background(), pctx.DBNameKey, "shop")
 			mock.ExpectBegin()
-			mock.ExpectExec("INSERT INTO `shop`.`tags`(`code`) VALUES(?),(?),(?)").
-				WithArgs(false, "zz", true).
-				WillReturnResult(sqlmock.NewResult(0, 3))
+			mock.ExpectExec("INSERT INTO `shop`.`tags`(`code`) VALUES(?),(?),(?),(?)").
+				WithArgs(false, "zz", true, "5").
+				WillReturnResult(sqlmock.NewResult(0, 4))
 			mock.ExpectQuery(statements.PKColumns).
 				WithArgs("shop", "tags").
 				WillReturnRows(typedPKRows([2]string{"code", tc.dataType}))
-			mock.ExpectQuery("SELECT * FROM `shop`.`tags` WHERE `code` IN (?,?,?) LIMIT 3").
+			mock.ExpectQuery("SELECT * FROM `shop`.`tags` WHERE `code` IN (?,?,?,?) LIMIT 4").
 				WithArgs(tc.want...).
-				WillReturnRows(sqlmock.NewRows([]string{"code"}).AddRow("0").AddRow("1").AddRow("zz"))
+				WillReturnRows(sqlmock.NewRows([]string{"code"}).AddRow("0").AddRow("1").AddRow("5").AddRow("zz"))
 			mock.ExpectCommit()
-			sc := a.BatchInsertValuesCtx(ctx, "INSERT INTO `shop`.`tags`(`code`) VALUES(?),(?),(?)", false, "zz", true)
+			sc := a.BatchInsertValuesCtx(ctx, "INSERT INTO `shop`.`tags`(`code`) VALUES(?),(?),(?),(?)", false, "zz", true, json.Number("5"))
 			require.NoError(t, sc.Err())
-			require.JSONEq(t, `[{"code":"0"},{"code":"1"},{"code":"zz"}]`, string(sc.Bytes()))
+			require.JSONEq(t, `[{"code":"0"},{"code":"1"},{"code":"5"},{"code":"zz"}]`, string(sc.Bytes()))
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

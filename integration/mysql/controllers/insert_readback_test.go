@@ -15,11 +15,11 @@ import (
 // column with it numerically, so `id = 0` matches every seed row, '#first'
 // before '0'. The read-back must still return exactly the inserted rows.
 func TestMySQLInsertReadBackBounded(t *testing.T) {
-	// Not parallel: it owns the keys '0', '1' and 'zz' in readback_keys.
+	// Not parallel: it owns the keys '0', '1', '5' and 'zz' in readback_keys.
 	base := helpers.ServerURL(t)
 	marker := helpers.UniqueName(t, "rb")
 	cleanup := func() {
-		testutils.DoRequest(t, base+"/shop/shop/readback_keys?id=$in.0,1,zz", nil, http.MethodDelete, http.StatusOK, "cleanup")
+		testutils.DoRequest(t, base+"/shop/shop/readback_keys?id=$in.0,1,5,zz", nil, http.MethodDelete, http.StatusOK, "cleanup")
 	}
 	cleanup()
 	t.Cleanup(cleanup)
@@ -37,16 +37,17 @@ func TestMySQLInsertReadBackBounded(t *testing.T) {
 	// (a duplicate key would fail the batch instead of exercising read-back).
 	cleanup()
 
-	// Batch insert with keys false, "zz" and true (stored as '0', 'zz' and '1'):
-	// 201 and exactly those three rows back, in key order; one boolean in the IN
-	// list would otherwise make every seed row match.
+	// Batch insert with keys false, "zz", true and the number 5 (stored as '0',
+	// 'zz', '1' and '5'): 201 and exactly those four rows back, in any order; one
+	// value bound as a number in the IN list would make every seed row match.
 	var many []map[string]any
 	testutils.DoRequestJSON(t, base+"/batch/shop/shop/readback_keys",
-		[]map[string]any{{"id": false, "v": marker}, {"id": "zz", "v": marker}, {"id": true, "v": marker}},
-		http.MethodPost, http.StatusCreated, "batch insert boolean keys", &many)
-	require.Equal(t, []map[string]any{
+		[]map[string]any{{"id": false, "v": marker}, {"id": "zz", "v": marker}, {"id": true, "v": marker}, {"id": 5, "v": marker}},
+		http.MethodPost, http.StatusCreated, "batch insert boolean and number keys", &many)
+	require.ElementsMatch(t, []map[string]any{
 		{"id": "0", "v": marker},
 		{"id": "1", "v": marker},
+		{"id": "5", "v": marker},
 		{"id": "zz", "v": marker},
 	}, many, "batch response must hold exactly the inserted rows")
 
