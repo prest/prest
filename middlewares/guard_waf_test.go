@@ -784,17 +784,27 @@ func guardSweepShapes() []guardSweepShape {
 // does not stop the world.
 const guardHeapObjects = "/memory/classes/heap/objects:bytes"
 
+// guardGCPercent is the GC percent of a measurement (see guardPeakHeap).
+const guardGCPercent = 5
+
+// guardStopTheWorldGC is the GODEBUG setting that makes the collector mark and
+// sweep with the program stopped. The runtime reads it at start, so
+// startGuardEngineRun sets it for the measurement processes.
+const guardStopTheWorldGC = "gcstoptheworld=2"
+
 // guardPeakHeap runs fn and returns the highest heap-objects reading taken
 // while it ran, minus the reading after two forced GCs before it started.
 //
-// Method: the caller sets the GC percent to 1, so the collector runs whenever
-// the heap grows by about 1% over the last marked heap; a heap reading taken
-// at any instant is then within about 1% of the live heap at the last cycle
-// plus what was allocated since, and never below the live heap. A goroutine
-// reads the heap every 50 µs (no stop-the-world) until fn returns and once
-// more after. A GC cycle at 1% lasts about 2 ms on these inspections, so
-// every cycle is read many times and the peak recorded covers every live
-// byte fn held at once, to within a fraction of that 1%.
+// Method: the caller sets the GC percent to guardGCPercent, so the collector
+// runs whenever the heap grows by about that much over the last marked heap,
+// and the process runs with guardStopTheWorldGC, so fn allocates nothing while
+// a cycle marks and sweeps. A heap reading taken at any instant is then the
+// live heap at the last cycle plus what was allocated since: never below the
+// live heap, and at most guardGCPercent of garbage above it. With the
+// concurrent collector the garbage allocated during a cycle counted too, and
+// on a machine with few free CPUs it was larger than the live heap. A
+// goroutine reads the heap every 50 µs (no stop-the-world) until fn returns
+// and once more after.
 // Two GCs before the run empty sync.Pool (and its victim cache), so Coraza's
 // and Go's pools start cold and fn pays for every object it uses.
 func guardPeakHeap(fn func()) int64 {
@@ -926,7 +936,11 @@ func startGuardEngineRun(group []string, timeout time.Duration) *guardEngineRun 
 	}
 	run.path = out.Name()
 	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = append(os.Environ(), guardEngineShapeEnv+"="+strings.Join(group, ","))
+	godebug := guardStopTheWorldGC
+	if inherited := os.Getenv("GODEBUG"); inherited != "" {
+		godebug = inherited + "," + godebug
+	}
+	cmd.Env = append(os.Environ(), guardEngineShapeEnv+"="+strings.Join(group, ","), "GODEBUG="+godebug)
 	cmd.Stdout, cmd.Stderr = out, out
 	run.err = cmd.Start()
 	_ = out.Close()
@@ -1002,7 +1016,7 @@ func TestMain(m *testing.M) {
 }
 
 // guardEngineGroups splits the shapes over the child processes: the three JSON
-// shapes of many values take seconds each at GC percent 1 under -race, so each
+// shapes of many values take seconds each under -race, so each
 // gets its own process; the others take under a second together and share one.
 func guardEngineGroups() [][]string {
 	alone := map[string]bool{"json short keys": true, "json number array": true, "json string array": true}
@@ -1040,7 +1054,8 @@ func guardChargeCoversEngine(t *testing.T, shapes []string) {
 		guardSweepPoint(t, h, s, 64)
 	}
 
-	gcPercent := debug.SetGCPercent(1)
+	require.Contains(t, os.Getenv("GODEBUG"), guardStopTheWorldGC, "the measurement needs the stop-the-world collector")
+	gcPercent := debug.SetGCPercent(guardGCPercent)
 	t.Cleanup(func() { debug.SetGCPercent(gcPercent) })
 
 	worst, worstAt := 0.0, ""

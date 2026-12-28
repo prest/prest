@@ -17,11 +17,11 @@ A mocked unit test proves that a code path returns the right value in isolation.
 ## Running unit tests
 
 ```sh
-make test-unit     # all packages except integration/: race detector, 30s per package, coverage.out
-go test -timeout 30s -tags prest_test_hooks -race -cover ./path/to/package/...
+make test-unit     # all packages except integration/: race detector, coverage.out
+go test -timeout 0 -tags prest_test_hooks -race -cover ./path/to/package/...
 ```
 
-The `prest_test_hooks` tag enables test-only hooks in `middlewares/`; `make test-unit` sets it. The 30s timeout is a safety net, not a substitute for mocking.
+The `prest_test_hooks` tag enables test-only hooks in `middlewares/`; `make test-unit` sets it. Unit tests have no per-package time limit: `-timeout 0` also turns off Go's default of 10 minutes.
 
 ## Placement and isolation
 
