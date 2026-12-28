@@ -1,12 +1,12 @@
 # Keeps type, size, blocker and triage labels on open PRs in sync.
-# Runs from the default branch under pull_request_target: it reads PR data
-# through the API only and never checks out or runs PR code.
+# Runs on reviews, commit statuses, finished checks and workflows, pushes to
+# main, an hourly schedule and manual dispatch. It runs from the default branch
+# (review events use the PR merge ref, same-repo PRs only), reads PR data through
+# the API only and never checks out or runs PR code.
 # One matrix job per PR, serialized per PR number across every event type.
 name: pr-labels
 
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
   pull_request_review:
     types: [submitted, edited, dismissed]
   status:
@@ -63,7 +63,6 @@ jobs:
             async function resolvePrNumbers(context, github) {
               const payload = context.payload || {};
               switch (context.eventName) {
-                case 'pull_request_target':
                 case 'pull_request_review':
                   return [payload.pull_request.number];
                 case 'status':
