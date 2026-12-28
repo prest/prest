@@ -1,0 +1,1 @@
+SELECT * FROM test7 ORDER BY {{.sort}}

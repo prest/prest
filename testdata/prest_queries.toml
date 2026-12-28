@@ -150,6 +150,11 @@ permissions = ["read"]
 
 [[queries.scripts]]
 location = "fulltable"
+name = "get_sorted"
+permissions = ["read"]
+
+[[queries.scripts]]
+location = "fulltable"
 name = "get_raw_param_dot"
 permissions = ["read"]
 

@@ -519,7 +519,8 @@ func (adapter *postgres) whereKeyAndValue(rawKey, v string, pid *int) (key strin
 			}
 		case "tsquery":
 			tsQueryField := strings.Split(keyInfo[0], "$")
-			if !ident.IsValid(tsQueryField[0]) {
+			tsQueryColumn, quoteErr := ident.Quote(tsQueryField[0])
+			if quoteErr != nil {
 				err = errors.Wrapf(ErrInvalidIdentifier, "%s", tsQueryField[0])
 				return
 			}
@@ -528,11 +529,11 @@ func (adapter *postgres) whereKeyAndValue(rawKey, v string, pid *int) (key strin
 					err = errors.Wrapf(ErrInvalidIdentifier, "%s", tsQueryField[1])
 					return
 				}
-				key = fmt.Sprintf(`%s @@ to_tsquery($%d::regconfig, $%d)`, tsQueryField[0], *pid, *pid+1)
+				key = fmt.Sprintf(`%s @@ to_tsquery($%d::regconfig, $%d)`, tsQueryColumn, *pid, *pid+1)
 				values = append(values, tsQueryField[1], value)
 				*pid += 2
 			} else {
-				key = fmt.Sprintf(`%s @@ to_tsquery($%d)`, tsQueryField[0], *pid)
+				key = fmt.Sprintf(`%s @@ to_tsquery($%d)`, tsQueryColumn, *pid)
 				values = append(values, value)
 				*pid++
 			}

@@ -1,7 +1,6 @@
 package mysql
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	gotemplate "text/template"
 
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/logsafe"
@@ -118,16 +116,15 @@ func queryLookupAliases(database string) []string {
 func (a *Adapter) ParseScriptTemplate(name, content string, templateData map[string]interface{}) (string, []interface{}, error) {
 	funcs := template.NewMySQLFuncRegistry(templateData)
 	funcs.MaxRows = a.cfg.MaxRows()
-	tpl := gotemplate.New(name).Funcs(funcs.RegistryAllFuncs())
-	tpl, err := tpl.Parse(content)
+	script, err := funcs.Parse(name, content)
 	if err != nil {
 		return "", nil, fmt.Errorf("could not parse template: %w", err)
 	}
-	var buff bytes.Buffer
-	if err = tpl.Execute(&buff, funcs.TemplateData); err != nil {
+	query, err := script.SQL()
+	if err != nil {
 		return "", nil, fmt.Errorf("could not execute template: %w", err)
 	}
-	return buff.String(), funcs.Args, nil
+	return query, funcs.Args, nil
 }
 
 func (a *Adapter) GetScript(verb, folder, scriptName string) (string, error) {

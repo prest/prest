@@ -89,8 +89,7 @@ func TestRequestColumns_MatchesBuilders(t *testing.T) {
 
 			for _, col := range refs.Columns {
 				quoted, _ := ident.Quote(col)
-				require.True(t, strings.Contains(sql, quoted) || strings.Contains(sql, "("+col+")") ||
-					strings.Contains(sql, col+" @@ to_tsquery("),
+				require.True(t, strings.Contains(sql, quoted) || strings.Contains(sql, "("+col+")"),
 					"column %q listed but not in builder SQL %q", col, sql)
 			}
 		})

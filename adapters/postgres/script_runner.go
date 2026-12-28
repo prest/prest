@@ -1,14 +1,12 @@
 package postgres
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	gotemplate "text/template"
 
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/internal/logsafe"
@@ -103,20 +101,17 @@ func (adapter *postgres) resolveScriptDatabase(ctx context.Context, verb, locati
 func (adapter *postgres) ParseScriptTemplate(name, content string, templateData map[string]interface{}) (sqlQuery string, values []interface{}, err error) {
 	funcs := template.NewFuncRegistry(templateData)
 	funcs.MaxRows = adapter.cfg.MaxRows()
-	tpl := gotemplate.New(name).Funcs(funcs.RegistryAllFuncs())
-
-	tpl, err = tpl.Parse(content)
+	script, err := funcs.Parse(name, content)
 	if err != nil {
 		slog.Error("could not parse template", "name", name, "err", err)
 		return "", nil, fmt.Errorf("could not parse template: %w", err)
 	}
 
-	var buff bytes.Buffer
-	err = tpl.Execute(&buff, funcs.TemplateData)
+	sqlQuery, err = script.SQL()
 	if err != nil {
 		return "", nil, fmt.Errorf("could not execute template: %w", err)
 	}
-	return buff.String(), funcs.Args, nil
+	return sqlQuery, funcs.Args, nil
 }
 
 // GetScript get SQL template file path (filesystem mode).

@@ -56,6 +56,12 @@ func TestTsqueryFilter(t *testing.T) {
 			wantStatus:  http.StatusBadRequest, injection: true,
 		},
 		{
+			// Unquoted, current_user is the connected role and this returned every row.
+			description: "a keyword before :tsquery is a column name: 400, no goku row",
+			query:       url.Values{"current_user:tsquery": {"postgres"}},
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
 			description: "invalid config identifier is rejected with 400 before reaching SQL",
 			query:       url.Values{"name$eng'lish:tsquery": {"goku"}},
 			wantStatus:  http.StatusBadRequest,

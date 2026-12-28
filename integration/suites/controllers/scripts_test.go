@@ -232,6 +232,30 @@ func TestExecuteFromScripts_RejectsUnquotedContextInjection(t *testing.T) {
 			"/_QUERIES/fulltable/get_unquoted?field1=" + url.QueryEscape("1 OR true"),
 			http.StatusBadRequest,
 		},
+		// `1 = 0 IS FALSE` is true for every row and uses no word of the keyword screen.
+		{
+			"GET unquoted-context script with a boolean test after the value is refused",
+			"/_QUERIES/fulltable/get_unquoted?field1=" + url.QueryEscape("0 IS FALSE"),
+			http.StatusBadRequest,
+		},
+		// A column name would compare the table with itself.
+		{
+			"GET unquoted-context script with a column name as the value is refused",
+			"/_QUERIES/fulltable/get_unquoted?field1=name",
+			http.StatusBadRequest,
+		},
+		// Where SQL expects a name, a column with a direction still works.
+		{
+			"GET script that sorts by the caller's column and direction returns OK",
+			"/_QUERIES/fulltable/get_sorted?sort=" + url.QueryEscape("name desc"),
+			http.StatusOK,
+		},
+		// The sort position takes one column, not an expression.
+		{
+			"GET script that sorts by an expression is refused",
+			"/_QUERIES/fulltable/get_sorted?sort=" + url.QueryEscape("name IS NULL"),
+			http.StatusBadRequest,
+		},
 	}
 
 	for _, tc := range testCases {

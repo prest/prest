@@ -356,6 +356,8 @@ func TestQueriesDatabase_UnquotedContextInjection(t *testing.T) {
 		{"UNION arm dumping a whole row via ::text", "1 UNION SELECT test7::text FROM test7"},
 		{"catalog read of role password hashes", "1 UNION SELECT passwd FROM pg_shadow"},
 		{"row-filter bypass needing no UNION", "1 OR true"},
+		{"boolean test that no screened word covers", "0 IS FALSE"},
+		{"column name compared with itself", "name"},
 	}
 	for _, tc := range payloads {
 		t.Log("unquoted context refuses: " + tc.description)
