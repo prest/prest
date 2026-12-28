@@ -5,9 +5,14 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +23,10 @@ import (
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/negroni/v3"
 	"go.uber.org/mock/gomock"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -607,4 +615,495 @@ func TestAuthHandler_Login_InvalidTableSkipsQuery(t *testing.T) {
 	h.Login(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// errAfterBytes returns data, then a read error, like a client that drops
+// mid-body or a body layer that refuses the rest.
+type errAfterBytes struct {
+	data []byte
+}
+
+func (e *errAfterBytes) Read(p []byte) (int, error) {
+	if len(e.data) > 0 {
+		n := copy(p, e.data)
+		e.data = e.data[n:]
+		return n, nil
+	}
+	return 0, errors.New("connection reset")
+}
+
+// Login with the body auth type never queries the user store after a body
+// read or decode error, or with empty credentials (S80): it answers 400 for
+// a body it cannot read or decode, and 401 for empty credentials.
+func TestLoginStopsOnBodyError(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		description string
+		body        io.Reader
+		status      int
+		message     string
+	}{
+		{"a read error after 3 bytes: 400, no query", &errAfterBytes{data: []byte(`{"u`)}, http.StatusBadRequest, "invalid request body"},
+		{"truncated JSON: 400, no query", strings.NewReader(`{`), http.StatusBadRequest, "invalid request body"},
+		{"an unknown field: 400, no query", strings.NewReader(`{"username":"a","password":"b","x":1}`), http.StatusBadRequest, "invalid request body"},
+		{"a wrong-typed value: 400, no query", strings.NewReader(`{"username":1}`), http.StatusBadRequest, "invalid request body"},
+		{"an empty body: 401, no query", strings.NewReader(""), http.StatusUnauthorized, ErrUserNotFound.Error()},
+		{"empty credentials: 401, no query", strings.NewReader(`{}`), http.StatusUnauthorized, ErrUserNotFound.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			// No EXPECT: any call to the user store fails the test.
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			h := NewAuthHandler(executor, pgDialect{}, testAuthConfig())
+			req := httptest.NewRequest(http.MethodPost, "/auth", tc.body)
+			rec := httptest.NewRecorder()
+
+			h.Login(rec, req)
+
+			require.Equal(t, tc.status, rec.Code)
+			var got map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			require.Equal(t, tc.message, got["error"])
+		})
+	}
+}
+
+// stepCharger records every charge. failAt > 0 refuses the failAt-th call and
+// every later one; onCharge runs before each call is decided.
+type stepCharger struct {
+	total    int64
+	calls    int
+	failAt   int
+	amounts  []int64
+	onCharge func()
+	// The transient mark is kept apart from the cumulative charges, as the
+	// body layer keeps it: marks records every ChargeTransient, callsAtMark
+	// the cumulative calls made before the first one, and a positive
+	// markLimit refuses a mark above it.
+	marks       []int64
+	callsAtMark int
+	markLimit   int64
+}
+
+func (c *stepCharger) ChargeTransient(n int64) error {
+	if len(c.marks) == 0 {
+		c.callsAtMark = c.calls
+	}
+	c.marks = append(c.marks, n)
+	if c.markLimit > 0 && n > c.markLimit {
+		return requestbudget.ErrExhausted
+	}
+	return nil
+}
+
+func (c *stepCharger) peakMark() int64 {
+	var peak int64
+	for _, m := range c.marks {
+		peak = max(peak, m)
+	}
+	return peak
+}
+
+func (c *stepCharger) Charge(n int64) error {
+	c.calls++
+	if c.onCharge != nil {
+		c.onCharge()
+	}
+	if c.failAt > 0 && c.calls >= c.failAt {
+		return requestbudget.ErrExhausted
+	}
+	c.total += n
+	c.amounts = append(c.amounts, n)
+	return nil
+}
+
+// readSpy counts the reads made on a request body.
+type readSpy struct {
+	r     io.Reader
+	reads int
+}
+
+func (s *readSpy) Read(p []byte) (int, error) {
+	s.reads++
+	return s.r.Read(p)
+}
+
+// chargeSweepSizes returns 2^k-1 and 2^k+1 for the exponents k, keeping
+// sizes up to limit. The default run checks k = lo, the midpoint and hi, which
+// fits the package's 30 s under -race; PREST_CHARGE_SWEEP=1 checks every k
+// from lo to hiFull.
+func chargeSweepSizes(lo, hi, hiFull, limit int) []int {
+	ks := []int{lo, (lo + hi) / 2, hi}
+	if os.Getenv("PREST_CHARGE_SWEEP") == "1" {
+		ks = ks[:0]
+		for k := lo; k <= hiFull; k++ {
+			ks = append(ks, k)
+		}
+	}
+	var sizes []int
+	for _, k := range ks {
+		for _, s := range []int{1<<k - 1, 1<<k + 1} {
+			if s <= limit {
+				sizes = append(sizes, s)
+			}
+		}
+	}
+	return sizes
+}
+
+// sweepGCOff turns the collector off for the rest of the test, so a point's
+// TotalAlloc delta is everything it allocated. Sweeps never run in parallel.
+func sweepGCOff(t *testing.T) {
+	t.Helper()
+	old := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(old) })
+}
+
+// coldAllocs starts fn on a collected heap and returns the bytes it allocated.
+func coldAllocs(fn func()) int64 {
+	runtime.GC()
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	return int64(after.TotalAlloc - before.TotalAlloc)
+}
+
+// padJSONString returns n bytes of JSON string content. With escaped set it
+// is made of A-style escapes of unit, which decode to one byte each.
+func padJSONString(n int, unit byte, escaped bool) string {
+	if !escaped {
+		return strings.Repeat(string(unit), n)
+	}
+	esc := fmt.Sprintf(`\u%04X`, unit)
+	return strings.Repeat(esc, n/len(esc)) + strings.Repeat(string(unit), n%len(esc))
+}
+
+type loginShape struct {
+	name     string
+	username func(n int) string
+	password func(n int) string
+}
+
+// loginShapes fill the username or the password so that the body is exactly
+// size bytes: lower and upper case (the ToLower copy), and escapes that
+// decode to fewer bytes than they take on the wire.
+func loginShapes() []loginShape {
+	fixed := func(s string) func(int) string { return func(int) string { return s } }
+	pad := func(unit byte, escaped bool) func(int) string {
+		return func(n int) string { return padJSONString(n, unit, escaped) }
+	}
+	return []loginShape{
+		{"long lower-case username", pad('a', false), fixed("secret")},
+		{"long upper-case username", pad('A', false), fixed("secret")},
+		{"long password", fixed("alice"), pad('p', false)},
+		{"escaped upper-case username", pad('A', true), fixed("secret")},
+		{"escaped password", fixed("alice"), pad('P', true)},
+	}
+}
+
+func loginBodyOfSize(size int, s loginShape) []byte {
+	const frame = len(`{"username":"","password":""}`)
+	user, pass := s.username(0), s.password(0)
+	if user == "" {
+		user = s.username(size - frame - len(pass))
+	} else {
+		pass = s.password(size - frame - len(user))
+	}
+	body := `{"username":"` + user + `","password":"` + pass + `"}`
+	if len(body) != size {
+		panic(fmt.Sprintf("login body of %d bytes, want %d", len(body), size))
+	}
+	return []byte(body)
+}
+
+// loginExecutor answers every user lookup: MD5 with one user, bcrypt with a
+// stored cost-4 hash (so the comparison runs).
+func loginExecutor(t *testing.T, ctrl *gomock.Controller, encrypt string) *mockgen.MockQueryExecutor {
+	t.Helper()
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	sc := mockgen.NewMockScanner(ctrl)
+	sc.EXPECT().Err().Return(nil).AnyTimes()
+	if encrypt == "bcrypt" {
+		hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+		require.NoError(t, err)
+		executor.EXPECT().Query(gomock.Any(), gomock.Any()).Return(sc).AnyTimes()
+		sc.EXPECT().Scan(gomock.Any()).DoAndReturn(func(dest interface{}) (int, error) {
+			*dest.(*loginRow) = loginRow{ID: 1, Username: "alice", Password: string(hash)}
+			return 1, nil
+		}).AnyTimes()
+		return executor
+	}
+	executor.EXPECT().Query(gomock.Any(), gomock.Any(), gomock.Any()).Return(sc).AnyTimes()
+	sc.EXPECT().Scan(gomock.Any()).DoAndReturn(func(dest interface{}) (int, error) {
+		*dest.(*auth.User) = auth.User{ID: 1, Username: "alice"}
+		return 1, nil
+	}).AnyTimes()
+	return executor
+}
+
+func loginRequest(body io.Reader, c requestbudget.Charger) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/auth", body)
+	if c != nil {
+		req = req.WithContext(requestbudget.With(req.Context(), c))
+	}
+	return req
+}
+
+// Login with the body auth type (S73): a body over 64 KiB gets 413 before any
+// read or store lookup, whether it declares its length or not; a body of
+// exactly 64 KiB still reaches the store; a fixed charge is taken before the
+// body is read and a refused charge stops there; at the default limits a
+// normal login is answered as before. The sweep checks that the fixed charge
+// covers what Login allocates for any body up to 64 KiB plus the driver's
+// bind copies of the credentials (2 x body, by analysis: the store is
+// mocked). Not parallel: the sweep sets the process-wide GC percent.
+func TestLoginBodyBounded(t *testing.T) {
+	const capBytes = 64 << 10
+	overCap := loginBodyOfSize(capBytes+1, loginShapes()[0])
+	tooLarge := `{"error":"login body exceeds 65536 bytes"}`
+
+	t.Run("(a) a declared length of 64 KiB + 1 gets 413 with no read, charge or store call", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		// No EXPECT: any call to the user store fails the test.
+		h := NewAuthHandler(mockgen.NewMockQueryExecutor(ctrl), pgDialect{}, testAuthConfig())
+		spy := &readSpy{r: bytes.NewReader(overCap)}
+		c := &stepCharger{}
+		req := loginRequest(spy, c)
+		req.ContentLength = int64(len(overCap))
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, req)
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, tooLarge, rec.Body.String())
+		require.Zero(t, spy.reads, "the body must not be read")
+		require.Zero(t, c.calls, "nothing is charged for a refused length")
+	})
+
+	t.Run("(b) a chunked body of 64 KiB + 1 gets 413 with no store call", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(mockgen.NewMockQueryExecutor(ctrl), pgDialect{}, testAuthConfig())
+		req := loginRequest(bytes.NewReader(overCap), &stepCharger{})
+		req.ContentLength = -1
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, req)
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, tooLarge, rec.Body.String())
+	})
+
+	t.Run("(c) exactly 64 KiB of valid JSON reaches the store", func(t *testing.T) {
+		for _, contentLength := range []int64{capBytes, -1} {
+			ctrl := gomock.NewController(t)
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			sc := mockgen.NewMockScanner(ctrl)
+			executor.EXPECT().Query(gomock.Any(), gomock.Any(), gomock.Any()).Return(sc).Times(1)
+			sc.EXPECT().Err().Return(nil)
+			sc.EXPECT().Scan(gomock.Any()).Return(0, nil)
+			h := NewAuthHandler(executor, pgDialect{}, testAuthConfig())
+			req := loginRequest(bytes.NewReader(loginBodyOfSize(capBytes, loginShapes()[0])), &stepCharger{})
+			req.ContentLength = contentLength
+			rec := httptest.NewRecorder()
+
+			h.Login(rec, req)
+
+			require.Equal(t, http.StatusUnauthorized, rec.Code, "Content-Length %d", contentLength)
+			ctrl.Finish()
+		}
+	})
+
+	t.Run("(d) the fixed charge is taken before the body is read", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(loginExecutor(t, ctrl, "MD5"), pgDialect{}, testAuthConfig())
+		spy := &readSpy{r: strings.NewReader(`{"username":"alice","password":"secret"}`)}
+		readsAtCharge := -1
+		c := &stepCharger{}
+		c.onCharge = func() {
+			if readsAtCharge < 0 {
+				readsAtCharge = spy.reads
+			}
+		}
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, loginRequest(spy, c))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Zero(t, readsAtCharge, "the charge must come before the first read")
+		require.Equal(t, 1, c.calls, "one fixed charge")
+		require.Positive(t, c.total)
+	})
+
+	t.Run("(e) a refused charge stops before any read or store call", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(mockgen.NewMockQueryExecutor(ctrl), pgDialect{}, testAuthConfig())
+		spy := &readSpy{r: strings.NewReader(`{"username":"alice","password":"secret"}`)}
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, loginRequest(spy, &stepCharger{failAt: 1}))
+
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		require.JSONEq(t, `{"error":"request budget exhausted"}`, rec.Body.String())
+		require.Zero(t, spy.reads)
+	})
+
+	t.Run("(e) behind the body layer, a budget below the charge gets its 413 with no store call", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(mockgen.NewMockQueryExecutor(ctrl), pgDialect{}, testAuthConfig())
+		// The body layer raises the budget to max_body, so both are set below the charge.
+		n := negroni.New(middlewares.BodyLimit(256<<10, 256<<10, time.Second))
+		n.UseHandlerFunc(h.Login)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader(`{"username":"alice","password":"secret"}`)))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, `{"error":"request body is too large to process"}`, rec.Body.String())
+	})
+
+	t.Run("a normal login at the default limits is answered as before", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(loginExecutor(t, ctrl, "MD5"), pgDialect{}, testAuthConfig())
+		n := negroni.New(middlewares.BodyLimit(config.DefaultHTTPMaxBodyBytes, config.DefaultHTTPMaxInflightBodyBytes, time.Second))
+		n.UseHandlerFunc(h.Login)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader(`{"username":"Alice","password":"secret"}`)))
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"token"`)
+	})
+
+	t.Run("a chunked small body is decoded as before", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(loginExecutor(t, ctrl, "MD5"), pgDialect{}, testAuthConfig())
+		req := loginRequest(strings.NewReader(`{"username":"alice","password":"secret"}`), &stepCharger{})
+		req.ContentLength = -1
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	t.Run("the basic auth type is neither capped nor charged", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		cfg := testAuthConfig()
+		cfg.AuthType = "basic"
+		h := NewAuthHandler(loginExecutor(t, ctrl, "MD5"), pgDialect{}, cfg)
+		spy := &readSpy{r: bytes.NewReader(overCap)}
+		c := &stepCharger{}
+		req := loginRequest(spy, c)
+		req.SetBasicAuth("alice", "secret")
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Zero(t, c.calls)
+		require.Zero(t, spy.reads)
+	})
+
+	t.Run("(f) the fixed charge covers the decode, lowercasing, digest and bind copies", func(t *testing.T) {
+		sweepGCOff(t)
+		for _, encrypt := range []string{"MD5", "bcrypt"} {
+			cfg := testAuthConfig()
+			cfg.Encrypt = encrypt
+			for _, shape := range loginShapes() {
+				worst := int64(0)
+				for i, size := range append([]int{64}, chargeSweepSizes(6, 16, 16, capBytes)...) {
+					ctrl := gomock.NewController(t)
+					h := NewAuthHandler(loginExecutor(t, ctrl, encrypt), pgDialect{}, cfg)
+					body := loginBodyOfSize(size, shape)
+					c := &stepCharger{amounts: make([]int64, 0, 4)}
+					req := loginRequest(bytes.NewReader(body), c)
+					rec := httptest.NewRecorder()
+					rec.Body.Grow(4 << 10)
+
+					delta := coldAllocs(func() { h.Login(rec, req) })
+					ctrl.Finish()
+					if i == 0 {
+						continue // warm-up: one-off lazy initialisation is not per request
+					}
+					need := delta + 2*int64(size)
+					require.Contains(t, []int{http.StatusOK, http.StatusUnauthorized}, rec.Code, "%s %s %d: %s", encrypt, shape.name, size, rec.Body.String())
+					require.GreaterOrEqual(t, c.total, need, "%s %s body %d: charge %d, allocated %d + bind %d", encrypt, shape.name, size, c.total, delta, 2*size)
+					worst = max(worst, need)
+				}
+				t.Logf("%-6s %-28s worst need %7d, charge %7d", encrypt, shape.name, worst, loginChargeSeen(t, cfg))
+			}
+		}
+	})
+}
+
+// paddedLogin is a login body of exactly size bytes: valid credentials and a
+// whitespace run, the shape that grows a decoder's buffer with no token.
+func paddedLogin(size int) string {
+	const creds = `{"username":"alice","password":"secret"`
+	return creds + strings.Repeat(" ", size-len(creds)-1) + "}"
+}
+
+// TestLoginDecoderCharged (C9, AC-12): Login's decoder is metered. A 64 KiB
+// whitespace-padded body charges its decoder window to the request's
+// transient mark after the fixed charge and before the decode ends; a budget
+// below that window answers 503 with no store query; the body layer answers
+// 413 when the window is past the per-request maximum.
+func TestLoginDecoderCharged(t *testing.T) {
+	const size = 64 << 10
+
+	t.Run("the window is charged after the fixed charge", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(loginExecutor(t, ctrl, "MD5"), pgDialect{}, testAuthConfig())
+		c := &stepCharger{}
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, loginRequest(strings.NewReader(paddedLogin(size)), c))
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, []int64{loginDecodeCharge}, c.amounts, "the fixed charge is the only cumulative one")
+		require.Equal(t, 1, c.callsAtMark, "the window is charged after the fixed charge")
+		require.GreaterOrEqual(t, c.peakMark(), int64(size), "the whole whitespace run is held and charged")
+	})
+
+	t.Run("a budget below the window gets 503 and no store query", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		// A store with no EXPECT: any user lookup fails the test.
+		h := NewAuthHandler(mockgen.NewMockQueryExecutor(ctrl), pgDialect{}, testAuthConfig())
+		c := &stepCharger{markLimit: size / 2}
+		rec := httptest.NewRecorder()
+
+		h.Login(rec, loginRequest(strings.NewReader(paddedLogin(size)), c))
+
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		require.JSONEq(t, `{"error":"request budget exhausted"}`, rec.Body.String())
+	})
+
+	t.Run("behind the body layer, a window past the request maximum gets 413", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h := NewAuthHandler(mockgen.NewMockQueryExecutor(ctrl), pgDialect{}, testAuthConfig())
+		// Room for the body and the fixed charge, not for the window.
+		n := negroni.New(middlewares.BodyLimit(size, size+loginDecodeCharge+size, time.Second))
+		n.UseHandlerFunc(h.Login)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/auth", strings.NewReader(paddedLogin(size))))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, `{"error":"request body is too large to process"}`, rec.Body.String())
+	})
+}
+
+func loginChargeSeen(t *testing.T, cfg AuthConfig) int64 {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	h := NewAuthHandler(loginExecutor(t, ctrl, cfg.Encrypt), pgDialect{}, cfg)
+	c := &stepCharger{}
+	h.Login(httptest.NewRecorder(), loginRequest(strings.NewReader(`{"username":"alice","password":"secret"}`), c))
+	return c.total
 }

@@ -2,8 +2,10 @@ package middlewares
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,10 +18,16 @@ import (
 	"github.com/corazawaf/coraza-coreruleset/v4"
 	"github.com/corazawaf/coraza/v3"
 	"github.com/corazawaf/coraza/v3/types"
+
+	"github.com/prest/prest/v2/requestbudget"
 )
 
 const (
 	guardDefaultMaxBodyBytes int64 = 8 << 10
+	guardEngineBase          int64 = 6 << 20
+	guardEngineArgFactor     int64 = 6 << 10
+	guardEngineArgBytes      int64 = 2 << 10
+	guardEngineByteFactor    int64 = 128
 
 	guardMsgForbidden       = "Forbidden"
 	guardMsgTooManyRequests = "Too many requests"
@@ -100,7 +108,13 @@ type guardVerdict struct {
 func (h *guardHandler) inspect(r *http.Request) (guardVerdict, error) {
 	body, truncated, err := h.readBodyPrefix(r)
 	if err != nil {
-		return guardVerdict{}, err
+		return guardVerdict{}, &guardBodyError{err: err}
+	}
+	if truncated {
+		body = []byte("body=" + url.QueryEscape(string(body)))
+	}
+	if err := requestbudget.From(r.Context()).Charge(guardEngineCharge(len(body))); err != nil {
+		return guardVerdict{}, &guardBodyError{err: err}
 	}
 
 	tx := h.waf.NewTransaction()
@@ -125,7 +139,6 @@ func (h *guardHandler) inspect(r *http.Request) (guardVerdict, error) {
 	}
 	if truncated {
 		tx.AddRequestHeader(guardRawBodyHeader, "1")
-		body = []byte("body=" + url.QueryEscape(string(body)))
 	}
 	if r.Host != "" {
 		tx.AddRequestHeader("Host", r.Host)
@@ -157,6 +170,33 @@ func (h *guardHandler) inspect(r *http.Request) (guardVerdict, error) {
 		return guardMatchedRules(tx, it.RuleID), nil
 	}
 	return guardVerdict{}, nil
+}
+
+func guardEngineCharge(n int) int64 {
+	if n <= 0 {
+		return 0
+	}
+	size := int64(n)
+	fixed := guardEngineBase + guardEngineArgFactor*min(size, guardEngineArgBytes)
+	if size > (math.MaxInt64-fixed)/guardEngineByteFactor {
+		return math.MaxInt64
+	}
+	return fixed + guardEngineByteFactor*size
+}
+
+type guardBodyError struct {
+	err error
+}
+
+func (e *guardBodyError) Error() string { return e.err.Error() }
+
+func (e *guardBodyError) Unwrap() error { return e.err }
+
+func guardBodyRefusal(err error) (int, string) {
+	if errors.Is(err, requestbudget.ErrExhausted) {
+		return http.StatusServiceUnavailable, guardMsgUnavailable
+	}
+	return http.StatusInternalServerError, guardMsgCheckFailed
 }
 
 func (h *guardHandler) readBodyPrefix(r *http.Request) ([]byte, bool, error) {

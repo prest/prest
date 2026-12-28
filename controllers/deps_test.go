@@ -50,6 +50,11 @@ func TestNewDepsFromConfig(t *testing.T) {
 	require.True(t, deps.AllowUnscopedWrites)
 	require.True(t, deps.AccessRestrict)
 	require.True(t, NewCatalogHandler(deps).restrict)
+	require.Equal(t, config.DefaultHTTPMaxBatchRecords, deps.MaxBatchRecords)
+
+	// A configured record cap is carried into Deps.
+	p.HTTPMaxBatchRecords = 42
+	require.Equal(t, 42, NewDepsFromConfig(p).MaxBatchRecords)
 }
 
 func TestNewDepsFromConfigMaxRows(t *testing.T) {

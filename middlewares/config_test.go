@@ -1,9 +1,12 @@
 package middlewares
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,4 +172,190 @@ func TestNew_CacheRunsAfterAuth(t *testing.T) {
 			assert.NotContains(t, rec.Body.String(), "secret")
 		})
 	}
+}
+
+// bodyRoute answers 200 after reading the whole body, or 400 when the read
+// fails, like a write handler.
+func bodyRoute(w http.ResponseWriter, r *http.Request) {
+	if _, err := io.ReadAll(r.Body); err != nil {
+		http.Error(w, `{"error":"bad body"}`, http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// postBody sends a POST whose body is counted; declared < 0 makes it chunked.
+func postBody(h http.Handler, size int, declared int64, token string) (*httptest.ResponseRecorder, *countingReader) {
+	src := &countingReader{r: strings.NewReader(strings.Repeat("a", size))}
+	req := httptest.NewRequest(http.MethodPost, "/prest-test/public/test", src)
+	req.ContentLength = declared
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec, src
+}
+
+// bodyLimitsAfterLogger counts the *bodyLimit layers in stack and reports
+// whether the only one sits right after the access log, ahead of HandlerSet.
+func bodyLimitsAfterLogger(stack []negroni.Handler) (count int, rightAfterLogger bool) {
+	for i, h := range stack {
+		if _, ok := h.(*bodyLimit); ok {
+			count++
+			if i > 0 {
+				_, rightAfterLogger = stack[i-1].(*negroni.Logger)
+			}
+		}
+	}
+	return count, rightAfterLogger
+}
+
+// Every stack has exactly one body layer, between the access log and
+// HandlerSet, so it wraps the real response write (S78).
+func TestBaseStackOneBodyLimit(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Prest{
+		HTTPAllowedHosts: []string{"api.example.com"},
+		CORSAllowOrigin:  []string{"*"},
+		ExposeConf:       config.ExposeConf{Enabled: true},
+	}
+	stacks := map[string][]negroni.Handler{
+		"New":                      New(cfg).Handlers(),
+		"New with a request ID":    New(&config.Prest{HTTPRequestIDHeader: "X-Request-Id"}).Handlers(),
+		"BaseStack":                BaseStack(30),
+		"baseStack with a request": baseStack(30, "X-Request-Id"),
+	}
+	for name, stack := range stacks {
+		count, placed := bodyLimitsAfterLogger(stack)
+		assert.Equal(t, 1, count, name)
+		assert.True(t, placed, "%s: the body layer follows the access log, ahead of HandlerSet", name)
+	}
+
+	plain := BaseStack(30)
+	require.Len(t, plain, 5, "Recovery, Logger, BodyLimit, HandlerSet, SetTimeoutToContext")
+	assert.IsType(t, &negroni.Recovery{}, plain[0])
+	assert.IsType(t, &negroni.Logger{}, plain[1])
+	assert.IsType(t, &bodyLimit{}, plain[2])
+	assert.IsType(t, negroni.HandlerFunc(nil), plain[3])
+	assert.IsType(t, negroni.HandlerFunc(nil), plain[4])
+
+	bl := newBodyLimit(1, 1, time.Second)
+	injected := baseStack(30, "", bl)
+	assert.Same(t, bl, injected[2], "an injected body layer is used as is")
+}
+
+func TestNewMountsBodyLimit(t *testing.T) {
+	t.Parallel()
+
+	const maxBody = 64
+	jwtConfig := func() *config.Prest {
+		return &config.Prest{
+			EnableDefaultJWT: true,
+			JWTKey:           testJWTHS256Key,
+			JWTAlgo:          "HS256",
+			HTTPMaxBodyBytes: maxBody,
+		}
+	}
+	// HandlerSet re-renders error bodies, trimming the trailing newline.
+	limitMsg := `{"error":"request body exceeds the limit of 64 bytes"}`
+
+	t.Run("an oversize chunked body without a token is rejected unread by JWT", func(t *testing.T) {
+		t.Parallel()
+		app := New(jwtConfig())
+		app.UseHandlerFunc(bodyRoute)
+
+		rec, src := postBody(app, maxBody+1, -1, "")
+
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Zero(t, src.calls.Load(), "auth answers before the body is read")
+	})
+
+	t.Run("an oversize chunked body with a valid token gets 413", func(t *testing.T) {
+		t.Parallel()
+		app := New(jwtConfig())
+		app.UseHandlerFunc(bodyRoute)
+		token := signTestJWTWithClaims(t, testJWTHS256Key, map[string]any{"UserInfo": map[string]any{}})
+
+		rec, _ := postBody(app, maxBody+1, -1, token)
+
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		assert.JSONEq(t, limitMsg, rec.Body.String())
+		assert.Equal(t, "close", rec.Header().Get("Connection"))
+	})
+
+	t.Run("a declared oversize body without a token gets 413 unread", func(t *testing.T) {
+		t.Parallel()
+		app := New(jwtConfig())
+		app.UseHandlerFunc(bodyRoute)
+
+		rec, src := postBody(app, maxBody+1, maxBody+1, "")
+
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		assert.JSONEq(t, limitMsg, rec.Body.String())
+		assert.Zero(t, src.calls.Load())
+	})
+
+	t.Run("a declared oversize body to a disallowed host gets 413 unread", func(t *testing.T) {
+		t.Parallel()
+		cfg := jwtConfig()
+		cfg.HTTPAllowedHosts = []string{"api.example.com"}
+		app := New(cfg)
+		app.UseHandlerFunc(bodyRoute)
+
+		// The body layer now sits ahead of AllowedHosts, so a declared
+		// length over the cap is refused first (plan v7, R1 row 8).
+		rec, src := postBody(app, maxBody+1, maxBody+1, "")
+
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		assert.JSONEq(t, limitMsg, rec.Body.String())
+		assert.Zero(t, src.calls.Load())
+	})
+
+	t.Run("a chunked oversize body to a disallowed host is answered by the host check unread", func(t *testing.T) {
+		t.Parallel()
+		cfg := jwtConfig()
+		cfg.HTTPAllowedHosts = []string{"api.example.com"}
+		app := New(cfg)
+		app.UseHandlerFunc(bodyRoute)
+
+		// Buffering is lazy: the host refusal still comes first.
+		rec, src := postBody(app, maxBody+1, -1, "")
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Zero(t, src.calls.Load())
+	})
+
+	t.Run("guard's prefix read triggers the buffer and gets 413", func(t *testing.T) {
+		t.Parallel()
+		cfg := &config.Prest{HTTPMaxBodyBytes: maxBody}
+		cfg.Guard.Enabled = true
+		cfg.Guard.PenetrationDetection = true
+		cfg.Guard.CacheFailOpen = true
+		cfg.Guard.CachePrefix = "prest_guard"
+		cfg.Guard.MaxBodyBytes = 8192
+		app := New(cfg)
+		app.UseHandlerFunc(bodyRoute)
+
+		rec, src := postBody(app, maxBody+1, -1, "")
+
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		assert.JSONEq(t, limitMsg, rec.Body.String())
+		assert.Positive(t, src.calls.Load())
+	})
+
+	t.Run("an empty config applies the 10 MiB default", func(t *testing.T) {
+		t.Parallel()
+		app := New(&config.Prest{})
+		app.UseHandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+		rec, src := postBody(app, 0, config.DefaultHTTPMaxBodyBytes+1, "")
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		assert.JSONEq(t, `{"error":"request body exceeds the limit of 10485760 bytes"}`, rec.Body.String())
+		assert.Zero(t, src.calls.Load())
+
+		rec, _ = postBody(app, 0, config.DefaultHTTPMaxBodyBytes, "")
+		assert.Equal(t, http.StatusOK, rec.Code)
+	})
 }

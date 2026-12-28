@@ -1,11 +1,10 @@
 package middlewares
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"strings"
 
@@ -67,19 +66,18 @@ func permissionByMethod(method string) (permission string) {
 	return
 }
 
-func renderFormat(w http.ResponseWriter, recorder *httptest.ResponseRecorder, format string) {
-	for key := range recorder.Header() {
-		w.Header().Set(key, recorder.Header().Get(key))
+func renderFormat(w http.ResponseWriter, header http.Header, code int, byt []byte, format string) {
+	for key := range header {
+		w.Header().Set(key, header.Get(key))
 	}
-	byt, _ := io.ReadAll(recorder.Body)
-	if recorder.Code >= 400 {
-		trimmed := strings.TrimSpace(string(byt))
+	if code >= 400 {
+		trimmed := bytes.TrimSpace(byt)
 		// Pass through bodies that are already JSON (e.g. MCP JSON-RPC errors,
 		// controller {"error":"..."} payloads) to avoid double-wrapping.
-		if json.Valid([]byte(trimmed)) {
-			byt = []byte(trimmed)
+		if json.Valid(trimmed) {
+			byt = trimmed
 		} else {
-			m := map[string]string{"error": trimmed}
+			m := map[string]string{"error": string(trimmed)}
 			byt, _ = json.MarshalIndent(m, "", "\t")
 		}
 	} else if format == rowsRenderer || format == columnsRenderer {
@@ -97,22 +95,22 @@ func renderFormat(w http.ResponseWriter, recorder *httptest.ResponseRecorder, fo
 		}
 		xmlStr := fmt.Sprintf("<objects>%s</objects>", string(xmldata))
 		w.Header().Set("Content-Type", "application/xml")
-		w.WriteHeader(recorder.Code)
+		w.WriteHeader(code)
 		w.Write([]byte(xmlStr))
 	case csvRenderer:
 		// Only a successful response is row data; an error keeps its
 		// {"error": ...} body, as with the rows renderer, and a body that
 		// is not rows goes out unchanged, as application/json.
-		if recorder.Code < 400 {
+		if code < 400 {
 			if out, ok := renderCSV(byt); ok {
 				w.Header().Set("Content-Type", csvContentType)
-				w.WriteHeader(recorder.Code)
+				w.WriteHeader(code)
 				w.Write(out)
 				return
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(recorder.Code)
+		w.WriteHeader(code)
 		w.Write(byt)
 	case msgpackRenderer:
 		// Errors are encoded too, as XML encodes them, so a client decodes
@@ -120,14 +118,14 @@ func renderFormat(w http.ResponseWriter, recorder *httptest.ResponseRecorder, fo
 		// no msgpack form and goes out unchanged, as application/json.
 		if packed, ok := renderMsgpack(byt); ok {
 			w.Header().Set("Content-Type", msgpackContentType)
-			w.WriteHeader(recorder.Code)
+			w.WriteHeader(code)
 			w.Write(packed)
 			return
 		}
 		fallthrough
 	default:
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(recorder.Code)
+		w.WriteHeader(code)
 		w.Write(byt)
 	}
 }

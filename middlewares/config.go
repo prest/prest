@@ -9,21 +9,25 @@ import (
 
 // BaseStack returns the default middleware handlers without config-specific layers.
 func BaseStack(timeout int) []negroni.Handler {
-	return baseStack(timeout, "")
+	return baseStack(timeout, "", BodyLimit(0, 0, 0))
 }
 
 // baseStack returns the default middleware handlers. A non-empty
 // requestIDHeader adds RequestIDMiddleware ahead of the access log, which
 // then ends each line with the request ID.
-func baseStack(timeout int, requestIDHeader string) []negroni.Handler {
+func baseStack(timeout int, requestIDHeader string, body ...negroni.Handler) []negroni.Handler {
 	stack := []negroni.Handler{negroni.NewRecovery()}
 	logger := negroni.NewLogger()
 	if requestIDHeader != "" {
 		stack = append(stack, RequestIDMiddleware(requestIDHeader))
 		logger.SetFormat(requestIDLogFormat(requestIDHeader))
 	}
+	if len(body) == 0 {
+		body = []negroni.Handler{BodyLimit(0, 0, 0)}
+	}
+	stack = append(stack, logger)
+	stack = append(stack, body...)
 	return append(stack,
-		logger,
 		HandlerSet(),
 		SetTimeoutToContext(timeout),
 	)
@@ -31,7 +35,8 @@ func baseStack(timeout int, requestIDHeader string) []negroni.Handler {
 
 // New builds the negroni middleware stack from config.
 func New(cfg *config.Prest) *negroni.Negroni {
-	stack := baseStack(cfg.HTTPTimeout, cfg.HTTPRequestIDHeader)
+	stack := baseStack(cfg.HTTPTimeout, cfg.HTTPRequestIDHeader,
+		BodyLimit(cfg.MaxBodyBytes(), cfg.MaxInflightBodyBytes(), cfg.ReadTimeout()))
 	stack = append(stack, RowBudget(cfg.MaxRows()))
 
 	// Ahead of CORS so a request for a host pREST does not serve is rejected

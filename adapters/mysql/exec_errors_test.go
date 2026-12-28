@@ -211,7 +211,7 @@ func TestBatchInsertValuesDefaultMarkers(t *testing.T) {
 
 func TestBatchFallbackOmitsDefaultMarkers(t *testing.T) {
 	// A record that left a column out must not echo the DEFAULT marker back as {}.
-	buf, err := batchFallback([]string{"a", "b"}, []any{1, batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, 2}, nil, 0)
+	buf, err := batchFallback([]string{"a", "b"}, []any{1, batchvalues.DefaultValue{}, batchvalues.DefaultValue{}, 2}, nil, 0, noCharge)
 	require.NoError(t, err)
 	require.JSONEq(t, `[{"a":1},{"b":2}]`, string(buf))
 }

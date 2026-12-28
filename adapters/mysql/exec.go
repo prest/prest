@@ -111,12 +111,12 @@ func (a *Adapter) QueryCtx(ctx context.Context, query string, params ...any) ada
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	rows, err := execQuery(ctx, db, query, params...)
+	rows, err := a.execQuery(ctx, db, query, params...)
 	if err != nil {
 		return scanErr(err)
 	}
 	defer rows.Close()
-	buf, more, err := scanJSONArray(rows, a.cfg.MaxRows())
+	buf, more, err := scanJSONArrayCharged(rows, a.cfg.MaxRows(), noCharge)
 	if more {
 		cancel()
 	}
@@ -128,7 +128,7 @@ func (a *Adapter) budgetedQuery(ctx context.Context, db queryer, b *rowbudget.Bu
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, count, err := boundedRead(ctx, db, query, granted, params)
+	buf, count, err := a.boundedRead(ctx, db, query, granted, params)
 	if err != nil {
 		_ = b.Settle(granted, 0)
 		return scanErr(err)
@@ -139,7 +139,7 @@ func (a *Adapter) budgetedQuery(ctx context.Context, db queryer, b *rowbudget.Bu
 	return scanBuf(buf, nil, true)
 }
 
-func boundedRead(ctx context.Context, db queryer, query string, granted int, params []any) ([]byte, int, error) {
+func (a *Adapter) boundedRead(ctx context.Context, db queryer, query string, granted int, params []any) ([]byte, int, error) {
 	if err := guardBare(ctx, db, query); err != nil {
 		if unpreparable(err) {
 			return nil, 0, errBoundedRead
@@ -147,15 +147,15 @@ func boundedRead(ctx context.Context, db queryer, query string, granted int, par
 		return nil, 0, err
 	}
 	if granted == 0 {
-		return existsRead(ctx, db, query, params)
+		return a.existsRead(ctx, db, query, params)
 	}
-	buf, count, err := countedRead(ctx, db, boundedSQL(query, ""), nil, granted, params)
+	buf, count, err := a.countedRead(ctx, db, boundedSQL(query, ""), nil, granted, params)
 	if mysqlErrorNumber(err) == 1060 {
-		names, nerr := metadataColumns(ctx, db, query, params)
+		names, nerr := a.metadataColumns(ctx, db, query, params)
 		if nerr != nil {
 			return nil, 0, nerr
 		}
-		buf, count, err = countedRead(ctx, db, boundedSQL(query, columnList(len(names))), names, granted, params)
+		buf, count, err = a.countedRead(ctx, db, boundedSQL(query, columnList(len(names))), names, granted, params)
 	}
 	if unboundableErrors[mysqlErrorNumber(err)] {
 		return nil, 0, errBoundedRead
@@ -163,9 +163,13 @@ func boundedRead(ctx context.Context, db queryer, query string, granted int, par
 	return buf, count, err
 }
 
-func existsRead(ctx context.Context, db queryer, query string, params []any) ([]byte, int, error) {
+func (a *Adapter) existsRead(ctx context.Context, db queryer, query string, params []any) ([]byte, int, error) {
 	var found int
-	err := execQueryRow(ctx, db, "SELECT EXISTS (\n"+query+"\n)", params...).Scan(&found)
+	row, err := a.execQueryRow(ctx, db, "SELECT EXISTS (\n"+query+"\n)", params...)
+	if err != nil {
+		return nil, 0, err
+	}
+	err = row.Scan(&found)
 	if unboundableErrors[mysqlErrorNumber(err)] {
 		return nil, 0, errBoundedRead
 	}
@@ -188,9 +192,9 @@ func columnList(n int) string {
 	return " (" + strings.Join(cols, ", ") + ")"
 }
 
-func countedRead(ctx context.Context, db queryer, stmt string, names []string, granted int, params []any) ([]byte, int, error) {
+func (a *Adapter) countedRead(ctx context.Context, db queryer, stmt string, names []string, granted int, params []any) ([]byte, int, error) {
 	args := append(append(make([]any, 0, len(params)+2), params...), granted+1, granted)
-	rows, err := execQuery(ctx, db, stmt, args...)
+	rows, err := a.execQuery(ctx, db, stmt, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -198,8 +202,8 @@ func countedRead(ctx context.Context, db queryer, stmt string, names []string, g
 	return scanCountedRows(rows, names, granted)
 }
 
-func metadataColumns(ctx context.Context, db queryer, query string, params []any) ([]string, error) {
-	rows, err := execQuery(ctx, db, "(\n"+query+"\n) LIMIT 0", params...)
+func (a *Adapter) metadataColumns(ctx context.Context, db queryer, query string, params []any) ([]string, error) {
+	rows, err := a.execQuery(ctx, db, "(\n"+query+"\n) LIMIT 0", params...)
 	if err != nil {
 		var me *mysql.MySQLError
 		if errors.As(err, &me) {
@@ -233,7 +237,11 @@ func (a *Adapter) QueryCountCtx(ctx context.Context, query string, params ...any
 		return scanErr(err)
 	}
 	var n int64
-	if err := execQueryRow(ctx, db, query, params...).Scan(&n); err != nil {
+	row, err := a.execQueryRow(ctx, db, query, params...)
+	if err != nil {
+		return scanErr(err)
+	}
+	if err := row.Scan(&n); err != nil {
 		return scanErr(err)
 	}
 	buf, err := json.Marshal(map[string]int64{"count": n})
@@ -354,13 +362,13 @@ func (a *Adapter) execRowsAffected(ctx context.Context, tx *sql.Tx, query string
 		err error
 	)
 	if tx != nil {
-		res, err = execStmt(ctx, tx, query, params...)
+		res, err = a.execStmt(ctx, tx, query, params...)
 	} else {
 		db, derr := a.dbFromCtx(ctx)
 		if derr != nil {
 			return scanErr(derr)
 		}
-		res, err = execStmt(ctx, db, query, params...)
+		res, err = a.execStmt(ctx, db, query, params...)
 	}
 	if err != nil {
 		return scanErr(err)
@@ -380,22 +388,32 @@ type queryer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func execQuery(ctx context.Context, q queryer, query string, args ...any) (*sql.Rows, error) {
+func (a *Adapter) execQuery(ctx context.Context, q queryer, query string, args ...any) (*sql.Rows, error) {
+	if err := a.chargeSend(ctx, query, args); err != nil {
+		return nil, err
+	}
 	// Adapter-built SQL: identifiers are quoted, values are bound arguments.
 	// codeql[go/sql-injection]
 	return q.QueryContext(ctx, query, args...)
 }
 
-func execQueryRow(ctx context.Context, q queryer, query string, args ...any) *sql.Row {
+func (a *Adapter) execQueryRow(ctx context.Context, q queryer, query string, args ...any) (*sql.Row, error) {
+	if err := a.chargeSend(ctx, query, args); err != nil {
+		return nil, err
+	}
 	// Adapter-built SQL: identifiers are quoted, values are bound arguments.
 	// codeql[go/sql-injection]
-	return q.QueryRowContext(ctx, query, args...)
+	return q.QueryRowContext(ctx, query, args...), nil
 }
 
 // execStmt drops batchvalues.DefaultValue markers: the SQL text already has
 // DEFAULT in those slots, so only real values are bound.
-func execStmt(ctx context.Context, q queryer, query string, args ...any) (sql.Result, error) {
+func (a *Adapter) execStmt(ctx context.Context, q queryer, query string, args ...any) (sql.Result, error) {
+	bound := batchvalues.BoundValues(args)
+	if err := a.chargeSend(ctx, query, bound); err != nil {
+		return nil, err
+	}
 	// Adapter-built SQL: identifiers are quoted, values are bound arguments.
 	// codeql[go/sql-injection]
-	return q.ExecContext(ctx, query, batchvalues.BoundValues(args)...)
+	return q.ExecContext(ctx, query, bound...)
 }

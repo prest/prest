@@ -29,6 +29,7 @@ import (
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
 	"github.com/prest/prest/v2/scanner"
 	"github.com/prest/prest/v2/template"
@@ -595,9 +596,11 @@ func (adapter *postgres) ReturningByRequest(r *http.Request) (returningSyntax st
 	queries := r.URL.Query()["_returning"]
 	if len(queries) > 0 {
 		cols := make([]string, 0, len(queries))
+		seen := make(map[string]struct{}, len(queries))
+		star := false
 		for _, q := range queries {
 			if q == "*" {
-				cols = append(cols, "*")
+				star = true
 				continue
 			}
 			if !ident.IsValid(q) {
@@ -605,44 +608,28 @@ func (adapter *postgres) ReturningByRequest(r *http.Request) (returningSyntax st
 				return
 			}
 			quoted, _ := ident.Quote(q)
+			key := q
+			if i := strings.LastIndexByte(q, '.'); i >= 0 {
+				key = q[i+1:]
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
 			cols = append(cols, quoted)
+		}
+		if star {
+			return "*", nil
 		}
 		returningSyntax = strings.Join(cols, ", ")
 	}
 	return
 }
 
-// sliceToJSONList converts a slice to a JSON list.
-func sliceToJSONList(ifaceSlice interface{}) (returnValue string, err error) {
-	v := reflect.ValueOf(ifaceSlice)
-
-	if v.Kind() == reflect.Invalid {
-		return "[]", ErrEmptyOrInvalidSlice
-	}
-
-	value := make([]string, 0)
-
-	for i := 0; i < v.Len(); i++ {
-		val := v.Index(i).Interface()
-		switch val.(type) {
-		case int, float64:
-			newVal := fmt.Sprint(val)
-			value = append(value, newVal)
-		default:
-			newVal := fmt.Sprintf(`"%s"`, val)
-			value = append(value, newVal)
-		}
-	}
-	returnValue = fmt.Sprintf(`[%v]`, strings.Join(value, ", "))
-	return
-}
-
 // SetByRequest create a set clause for SQL
 func (adapter *postgres) SetByRequest(r *http.Request, initialPlaceholderID int) (setSyntax string, values []interface{}, err error) {
-	body := make(map[string]interface{})
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber() // keep integers above 2^53 exact
-	if err = dec.Decode(&body); err != nil {
+	body, err := batchvalues.DecodeObject(batchvalues.NewChargedDecoder(r.Body, requestbudget.TransientFunc(requestbudget.From(r.Context()))), bodyDecodeOptions(r))
+	if err != nil {
 		return
 	}
 	defer r.Body.Close()
@@ -665,17 +652,17 @@ func (adapter *postgres) SetByRequest(r *http.Request, initialPlaceholderID int)
 		case reflect.Interface:
 			values = append(values, formatters.FormatArray(value))
 		case reflect.Map:
-			jsonData, err := json.Marshal(value)
-			if err != nil {
-				logErr(slog.LevelError, "error details", err)
+			jsonData, encErr := batchvalues.EncodeJSON(value, requestbudget.From(r.Context()).Charge)
+			if encErr != nil {
+				return "", nil, encErr
 			}
-			values = append(values, string(jsonData))
+			values = append(values, jsonData)
 		case reflect.Slice:
-			value, err = sliceToJSONList(value)
-			if err != nil {
-				logErr(slog.LevelError, "error details", err)
+			list, encErr := sliceToJSONList(value, requestbudget.From(r.Context()).Charge)
+			if encErr != nil {
+				return "", nil, encErr
 			}
-			values = append(values, value)
+			values = append(values, list)
 		default:
 			values = append(values, value)
 		}
@@ -699,10 +686,10 @@ func closer(body io.Closer) {
 
 // ParseBatchInsertRequest create insert SQL to batch request
 func (adapter *postgres) ParseBatchInsertRequest(r *http.Request) (colsName string, placeholders string, values []interface{}, err error) {
-	recordSet := make([]map[string]interface{}, 0)
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber() // keep integers above 2^53 exact
-	if err = dec.Decode(&recordSet); err != nil {
+	maxRecords := adapter.cfg.MaxBatchRecords()
+	opts := bodyDecodeOptions(r)
+	recordSet, err := batchvalues.DecodeArray(batchvalues.NewChargedDecoder(r.Body, requestbudget.TransientFunc(requestbudget.From(r.Context()))), maxRecords, opts)
+	if err != nil {
 		return
 	}
 	defer closer(r.Body)
@@ -712,6 +699,12 @@ func (adapter *postgres) ParseBatchInsertRequest(r *http.Request) (colsName stri
 	}
 	recordKeys, err := adapter.batchKeys(recordSet)
 	if err != nil {
+		return
+	}
+	if err = batchvalues.CheckCells(len(recordSet), len(recordKeys), maxRecords); err != nil {
+		return
+	}
+	if err = batchvalues.ChargeCells(opts.Charge, len(recordSet), len(recordKeys)); err != nil {
 		return
 	}
 	colsName = strings.Join(recordKeys, ",")
@@ -787,23 +780,36 @@ func (adapter *postgres) tableKeys(json map[string]interface{}) (keys []string) 
 	return
 }
 
-func (adapter *postgres) createPlaceholders(initial, lenValues int) (ret string) {
-	for i := initial; i <= lenValues; i++ {
-		if ret != "" {
-			ret += ","
-		}
-		ret += fmt.Sprintf("$%d", i)
+func (adapter *postgres) createPlaceholders(initial, lenValues int) string {
+	var b strings.Builder
+	if count := lenValues - initial + 1; count > 0 {
+		b.Grow(2 + count*(len(strconv.Itoa(lenValues))+2))
 	}
-	ret = fmt.Sprintf("(%s)", ret)
-	return
+	var digits [20]byte
+	b.WriteByte('(')
+	for i := initial; i <= lenValues; i++ {
+		if i > initial {
+			b.WriteByte(',')
+		}
+		b.WriteByte('$')
+		b.Write(strconv.AppendInt(digits[:0], int64(i), 10))
+	}
+	b.WriteByte(')')
+	return b.String()
+}
+
+func bodyDecodeOptions(r *http.Request) batchvalues.DecodeOptions {
+	return batchvalues.DecodeOptions{
+		MaxKeys: batchvalues.MaxColumns,
+		Charge:  requestbudget.From(r.Context()).Charge,
+		Stack:   requestbudget.StackFunc(requestbudget.From(r.Context())),
+	}
 }
 
 // ParseInsertRequest create insert SQL
 func (adapter *postgres) ParseInsertRequest(r *http.Request) (colsName string, colsValue string, values []interface{}, err error) {
-	body := make(map[string]interface{})
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber() // keep integers above 2^53 exact
-	if err = dec.Decode(&body); err != nil {
+	body, err := batchvalues.DecodeObject(batchvalues.NewChargedDecoder(r.Body, requestbudget.TransientFunc(requestbudget.From(r.Context()))), bodyDecodeOptions(r))
+	if err != nil {
 		return
 	}
 	defer closer(r.Body)
@@ -1130,6 +1136,9 @@ func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bar
 		return &scanner.PrestScanner{Error: err}, 0
 	}
 	defer release()
+	if err = chargeSend(ctx, params); err != nil {
+		return &scanner.PrestScanner{Error: err}, 0
+	}
 	var jsonData []byte
 	var n int
 	dest := []interface{}{&jsonData}
@@ -1237,6 +1246,9 @@ func (adapter *postgres) queryCount(ctx context.Context, db *sqlx.DB, tx *sql.Tx
 		Count int64 `json:"count"`
 	}
 
+	if err = chargeSend(ctx, params); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
 	row := p.QueryRowContext(ctx, params...)
 	if err = row.Scan(&result.Count); err != nil {
 		logErr(slog.LevelError, "log details", err)
@@ -1380,6 +1392,9 @@ func (adapter *postgres) BatchInsertCopyCtx(ctx context.Context, dbname, schema,
 	initOffSet := 0
 	limitOffset := len(keys)
 	for limitOffset <= len(values) {
+		if err = chargeCopyRow(ctx, values[initOffSet:limitOffset]); err != nil {
+			return &scanner.PrestScanner{Error: err}
+		}
 		_, err = stmt.ExecContext(ctx, values[initOffSet:limitOffset]...)
 		if err != nil {
 			logErr(slog.LevelError, "log details", err)
@@ -1426,68 +1441,51 @@ func (adapter *postgres) BatchInsertValuesCtx(ctx context.Context, SQL string, v
 // batchInsertValues runs the multi-row INSERT of BatchInsertValuesCtx on tx,
 // or on db when tx is nil.
 func (adapter *postgres) batchInsertValues(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, values ...interface{}) adapters.Scanner {
-	return adapter.fullInsert(ctx, db, tx, SQL, batchvalues.BoundValues(values), func(objects [][]byte) adapters.Scanner {
-		jsonData := append([]byte("["), bytes.Join(objects, []byte(","))...)
-		jsonData = append(jsonData, ']')
-		return &scanner.PrestScanner{
-			Buff:    bytes.NewBuffer(jsonData),
-			IsQuery: true,
-		}
-	})
+	return adapter.fullInsert(ctx, db, tx, SQL, batchvalues.BoundValues(values), true, collectAnswer)
 }
 
-func (adapter *postgres) fullInsert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params []interface{}, encode func(objects [][]byte) adapters.Scanner) adapters.Scanner {
-	maxRows := adapter.cfg.MaxRows()
-	capped, err := insertReturningSQL(SQL, maxRows)
+func (adapter *postgres) fullInsert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params []interface{}, isQuery bool, read insertReader) adapters.Scanner {
+	capped, err := insertReturningSQL(SQL, adapter.cfg.MaxRows())
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	if tx != nil {
-		return adapter.queryInsert(ctx, tx, capped, maxRows, params, encode)
+		return adapter.queryInsert(ctx, tx, capped, params, isQuery, read)
 	}
 	own, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		logErr(slog.LevelError, "could not begin transaction", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	return finishTx(own, adapter.queryInsert(ctx, own, capped, maxRows, params, encode))
+	return finishTx(own, adapter.queryInsert(ctx, own, capped, params, isQuery, read))
 }
 
-func (adapter *postgres) queryInsert(ctx context.Context, tx *sql.Tx, SQL string, maxRows int, params []interface{}, encode func(objects [][]byte) adapters.Scanner) adapters.Scanner {
+func (adapter *postgres) queryInsert(ctx context.Context, tx *sql.Tx, SQL string, params []interface{}, isQuery bool, read insertReader) adapters.Scanner {
 	stmt, release, err := adapter.acquireUncachedStmt(ctx, nil, tx, SQL)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer release()
+	if err = chargeSend(ctx, params); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
 	rows, err := stmt.QueryContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer rows.Close()
-	var objects [][]byte
-	for rows.Next() {
-		var count int64
-		var object []byte
-		if err = rows.Scan(&count, &object); err != nil {
-			logErr(slog.LevelError, "log details", err)
-			return &scanner.PrestScanner{Error: err}
-		}
-		if count > int64(maxRows) {
-			return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
-		}
-		if count == 0 {
-			continue
-		}
-		objects = append(objects, object)
+	jsonData, err := read(newCountedRows(rows, insertAnswerColumns, adapter.cfg.MaxRows()), requestbudget.From(ctx).Charge)
+	if err == nil {
+		err = rows.Close()
 	}
-	if err = rows.Err(); err != nil {
+	if err != nil {
 		logErr(slog.LevelError, "log details", err)
-		return &scanner.PrestScanner{Error: err}
+		return &scanner.PrestScanner{Error: err, Buff: &bytes.Buffer{}}
 	}
-	return encode(objects)
+	return &scanner.PrestScanner{Buff: bytes.NewBuffer(jsonData), IsQuery: isQuery}
 }
 
 func insertReturningSQL(SQL string, maxRows int) (string, error) {
@@ -1533,12 +1531,7 @@ func (adapter *postgres) InsertWithTransaction(tx *sql.Tx, SQL string, params ..
 
 func (adapter *postgres) insert(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	slog.Debug("generated SQL", "parameter_count", len(params))
-	return adapter.fullInsert(ctx, db, tx, SQL, params, func(objects [][]byte) adapters.Scanner {
-		if len(objects) == 0 {
-			return &scanner.PrestScanner{Error: sql.ErrNoRows, Buff: &bytes.Buffer{}}
-		}
-		return &scanner.PrestScanner{Buff: bytes.NewBuffer(objects[0])}
-	})
+	return adapter.fullInsert(ctx, db, tx, SQL, params, false, firstRowAnswer)
 }
 
 // Delete execute delete sql into a table
@@ -1571,7 +1564,7 @@ func (adapter *postgres) DeleteWithTransaction(tx *sql.Tx, SQL string, params ..
 func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
 	if strings.Contains(SQL, "RETURNING") {
-		return adapter.returning(ctx, db, tx, SQL, params...)
+		return adapter.returning(ctx, db, tx, SQL, marshalReturning, params...)
 	}
 	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
 	if err != nil {
@@ -1582,6 +1575,9 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	defer release()
 	var result sql.Result
 	var rowsAffected int64
+	if err = chargeSend(ctx, params); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
 	result, err = stmt.ExecContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
@@ -1606,7 +1602,7 @@ func (adapter *postgres) delete(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 // encodes the returned rows as a JSON array. A statement that fails, whether
 // when it starts (a constraint violation, a value of the wrong type) or while
 // its rows are read, is reported through the scanner like the Exec path does.
-func (adapter *postgres) queryReturning(ctx context.Context, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+func (adapter *postgres) queryReturning(ctx context.Context, tx *sql.Tx, SQL string, encode returningEncoder, params ...interface{}) adapters.Scanner {
 	maxRows := adapter.cfg.MaxRows()
 	stmt, release, err := adapter.acquireUncachedStmt(ctx, nil, tx, returningSQL(SQL, maxRows))
 	if err != nil {
@@ -1615,6 +1611,9 @@ func (adapter *postgres) queryReturning(ctx context.Context, tx *sql.Tx, SQL str
 		return &scanner.PrestScanner{Error: err}
 	}
 	defer release()
+	if err = chargeSend(ctx, params); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
 	rows, err := stmt.QueryContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "could not execute sql", err)
@@ -1630,58 +1629,28 @@ func (adapter *postgres) queryReturning(ctx context.Context, tx *sql.Tx, SQL str
 		logErr(slog.LevelError, "could not read returned columns", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	var data []map[string]interface{}
-	for rows.Next() {
-		var count int64
-		columns := make([]interface{}, len(cols))
-		columnPointers := make([]interface{}, len(cols))
-		columnPointers[0] = &count
-		for i := 1; i < len(columns); i++ {
-			columnPointers[i] = &columns[i]
-		}
-		if err = rows.Scan(columnPointers...); err != nil {
-			logErr(slog.LevelError, "row scan error", err)
-			return &scanner.PrestScanner{Error: err}
-		}
-		if count > int64(maxRows) {
-			return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
-		}
-		if count == 0 {
-			continue
-		}
-		m := make(map[string]interface{})
-		for i := 1; i < len(cols); i++ {
-			switch v := columns[i].(type) {
-			case []uint8:
-				m[cols[i]] = string(v)
-			default:
-				m[cols[i]] = v
-			}
-		}
-		data = append(data, m)
-	}
-	if err = rows.Err(); err != nil {
-		logErr(slog.LevelError, "could not execute sql", err)
+	jsonData, err := encode(newCountedRows(rows, len(cols), maxRows), cols[1:])
+	if err != nil {
+		logErr(slog.LevelError, "could not read returned rows", err)
 		logFailedSQL(SQL)
 		return &scanner.PrestScanner{Error: err}
 	}
-	jsonData, err := json.Marshal(data)
 	return &scanner.PrestScanner{
 		Error: err,
 		Buff:  bytes.NewBuffer(jsonData),
 	}
 }
 
-func (adapter *postgres) returning(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+func (adapter *postgres) returning(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, encode returningEncoder, params ...interface{}) adapters.Scanner {
 	if tx != nil {
-		return adapter.queryReturning(ctx, tx, SQL, params...)
+		return adapter.queryReturning(ctx, tx, SQL, encode, params...)
 	}
 	own, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		logErr(slog.LevelError, "could not begin transaction", err)
 		return &scanner.PrestScanner{Error: err}
 	}
-	return finishTx(own, adapter.queryReturning(ctx, own, SQL, params...))
+	return finishTx(own, adapter.queryReturning(ctx, own, SQL, encode, params...))
 }
 
 func returningSQL(SQL string, maxRows int) string {
@@ -1719,7 +1688,7 @@ func (adapter *postgres) UpdateWithTransaction(tx *sql.Tx, SQL string, params ..
 func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) (sc adapters.Scanner) {
 	if strings.Contains(SQL, "RETURNING") {
 		slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
-		return adapter.returning(ctx, db, tx, SQL, params...)
+		return adapter.returning(ctx, db, tx, SQL, chargedReturning(requestbudget.From(ctx).Charge), params...)
 	}
 	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
 	if err != nil {
@@ -1731,6 +1700,9 @@ func (adapter *postgres) update(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQ
 	slog.Debug("generated SQL", "sql", logsafe.Redact(SQL), "parameter_count", len(params))
 	var result sql.Result
 	var rowsAffected int64
+	if err = chargeSend(ctx, params); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
 	result, err = stmt.ExecContext(ctx, params...)
 	if err != nil {
 		logErr(slog.LevelError, "could not execute sql", err)

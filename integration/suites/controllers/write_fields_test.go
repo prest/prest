@@ -3,11 +3,13 @@ package controllers_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prest/prest/v2/integration/helpers"
 	"github.com/prest/prest/v2/integration/testutils"
@@ -385,4 +387,140 @@ func TestWriteFilterACL_WriteOnlyGuessesDenied(t *testing.T) {
 	status, body := writeFieldsRaw(t, openOnly+writeFieldsNameFilter(name), nil, http.MethodGet, token)
 	require.Equal(t, http.StatusOK, status)
 	require.Contains(t, body, secret)
+}
+
+// TestWriteFieldAllowlist_FilteredAnswerCharged (S101): when field rules filter
+// a write answer, the filter's copy is reserved inside the write, once, at about
+// 1.25x the answer, so a write whose answer fits the in-flight budget alone but
+// not with the filter's copy is refused (413 or 503) and rolled back, while
+// small writes and writes with a body near the 10 MiB cap are answered as
+// before. Window, at the default 512 MiB budget: 2128 rows with a 64 KiB role
+// make a 133 MiB answer; postgres update RETURNING charges about 3.2x that
+// (each row, the encoding and its copy), about 426 MiB, which fits alone (the
+// unrestricted server answers 200); the filter's reserve adds about 186 MiB
+// (1.4x the answer), 612 MiB in all, which does not fit.
+func TestWriteFieldAllowlist_FilteredAnswerCharged(t *testing.T) {
+	t.Parallel()
+	base := helpers.AuthServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+	table := base + "/prest-test/public/write_fields_restricted"
+	batch := base + "/batch/prest-test/public/write_fields_restricted"
+	openTable := helpers.ServerURL(t) + "/prest-test/public/write_fields_restricted"
+	openBatch := helpers.ServerURL(t) + "/batch/prest-test/public/write_fields_restricted"
+	many := helpers.UniqueName(t, "wf_charged_many")
+	few := helpers.UniqueName(t, "wf_charged_few")
+	nearCap := helpers.UniqueName(t, "wf_charged_cap")
+	role := strings.Repeat("r", 64<<10)
+	const manyRows = 2128
+
+	var capIDs []string
+	t.Cleanup(func() {
+		for _, s := range []string{many, many + "-moved", few, few + "-moved", nearCap} {
+			writeFieldsRaw(t, table+writeFieldsNameFilter(s), nil, http.MethodDelete, token)
+		}
+		if len(capIDs) > 0 {
+			writeFieldsRaw(t, table+"?id="+url.QueryEscape("$in."+strings.Join(capIDs, ",")), nil, http.MethodDelete, token)
+		}
+	})
+
+	// retryBusy sends a request to the unrestricted server again while it
+	// answers 503: the bodylimit tests load that server's budget on purpose.
+	retryBusy := func(method, target, body string) (int, string) {
+		status, out := doRaw(t, method, target, body)
+		for try := 0; status == http.StatusServiceUnavailable && try < 40; try++ {
+			time.Sleep(250 * time.Millisecond)
+			status, out = doRaw(t, method, target, body)
+		}
+		return status, out
+	}
+
+	// seed inserts rows through the unrestricted server in 1 MiB batches.
+	seed := func(name string, rows int) {
+		for rows > 0 {
+			chunk := min(rows, 16)
+			records := make([]map[string]interface{}, chunk)
+			for i := range records {
+				records[i] = map[string]interface{}{"name": name, "role": role}
+			}
+			buf, err := json.Marshal(records)
+			require.NoError(t, err)
+			status, body := retryBusy(http.MethodPost, openBatch, string(buf))
+			require.Equal(t, http.StatusCreated, status, "seed: %.200s", body)
+			rows -= chunk
+		}
+	}
+	countByName := func(name, scenario string) int {
+		var rows []map[string]interface{}
+		helpers.DoAuthRequestJSON(t, table+writeFieldsNameFilter(name), nil,
+			http.MethodGet, token, http.StatusOK, scenario, &rows)
+		return len(rows)
+	}
+
+	// Seed 2128 rows with a 64 KiB role through the unrestricted server.
+	// Expected: 201 for each batch. Why: role is not writable on the auth server.
+	seed(many, manyRows)
+
+	// Control: the same PATCH with _returning=* on the unrestricted server,
+	// keeping the name. Expected: 200 with every row, because the adapter's
+	// own charge for the 133 MiB answer fits the budget.
+	status, body := retryBusy(http.MethodPatch,
+		openTable+writeFieldsNameFilter(many)+"&_returning=*", fmt.Sprintf(`{"name":%q}`, many))
+	require.Equal(t, http.StatusOK, status, "control: %.200s", body)
+	require.Equal(t, manyRows, strings.Count(body, many))
+
+	// PATCH all 2128 rows to a new name on the auth server, every column back.
+	// Expected: refused (413 or 503). Why: the answer fits the budget alone,
+	// but not with the filter's reserve, which is charged inside the write.
+	status, body = writeFieldsRaw(t,
+		table+writeFieldsNameFilter(many)+"&_returning=*",
+		map[string]interface{}{"name": many + "-moved"}, http.MethodPatch, token)
+	require.True(t, status == http.StatusRequestEntityTooLarge || status == http.StatusServiceUnavailable,
+		"status %d: %.200s", status, body)
+
+	// GET by the original and the new name.
+	// Expected: 2128 rows still under the original name and none under the new
+	// one, because the refusal rolled the update back.
+	require.Equal(t, manyRows, countByName(many, "WFChargedRolledBack"))
+	require.Zero(t, countByName(many+"-moved", "WFChargedNotMoved"))
+
+	// Batch POST of 152 rows with a 64 KiB name (a 9.5 MiB body, near the
+	// 10 MiB cap) on the auth server. Expected: 201 with every row and no role:
+	// the filter's reserve is about 1.25x the answer, so normal writes fit.
+	capName := nearCap + strings.Repeat("n", 64<<10)
+	records := make([]map[string]interface{}, 152)
+	for i := range records {
+		records[i] = map[string]interface{}{"name": capName}
+	}
+	var capRows []map[string]interface{}
+	helpers.DoAuthRequestJSON(t, batch, records,
+		http.MethodPost, token, http.StatusCreated, "WFChargedNearCapBatch", &capRows)
+	require.Len(t, capRows, 152)
+	for _, r := range capRows {
+		require.NotContains(t, r, "role")
+		capIDs = append(capIDs, fmt.Sprint(r["id"]))
+	}
+
+	// PATCH one of those rows to a 9.5 MiB name with _returning=*.
+	// Expected: 200 with the row and no role, for the same reason.
+	var patched []map[string]interface{}
+	helpers.DoAuthRequestJSON(t,
+		table+"?id="+url.QueryEscape("$eq."+capIDs[0])+"&_returning=*",
+		map[string]interface{}{"name": nearCap + strings.Repeat("m", 152<<16)},
+		http.MethodPatch, token, http.StatusOK, "WFChargedNearCapUpdate", &patched)
+	require.Len(t, patched, 1)
+	require.NotContains(t, patched[0], "role")
+
+	// Seed two rows with the same 64 KiB role, then PATCH both the same way.
+	// Expected: 200 with both rows, each with id and name and no role, as today.
+	seed(few, 2)
+	var rows []map[string]interface{}
+	helpers.DoAuthRequestJSON(t, table+writeFieldsNameFilter(few)+"&_returning=*",
+		map[string]interface{}{"name": few + "-moved"},
+		http.MethodPatch, token, http.StatusOK, "WFChargedSmallAdmitted", &rows)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		require.Contains(t, r, "id")
+		require.Equal(t, few+"-moved", r["name"])
+		require.NotContains(t, r, "role")
+	}
 }

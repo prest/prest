@@ -94,7 +94,7 @@ func TestOperatorsBuildersAndErrors(t *testing.T) {
 
 	ret, err := a.ReturningByRequest(req("/t?_returning=id&_returning=*"))
 	require.NoError(t, err)
-	require.Equal(t, "`id`, *", ret)
+	require.Equal(t, "*", ret)
 	_, err = a.ReturningByRequest(req("/t?_returning=a%20b"))
 	require.Error(t, err)
 

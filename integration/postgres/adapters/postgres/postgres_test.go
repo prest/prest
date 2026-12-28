@@ -20,6 +20,7 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/integration/helpers"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/scanner"
 
 	"github.com/stretchr/testify/require"
@@ -1987,6 +1988,121 @@ func TestDisableCache(t *testing.T) {
 			t.Errorf("expected an empty statement snapshot, got %d entries", len(dbMap))
 		}
 	}
+}
+
+// With pg.cache on, statements shaped by the request body (insert column
+// order, batch record count, update columns) are prepared per call and never
+// kept, so a stream of distinct bodies cannot grow the cache. Reads still are.
+func TestWriteStatementsNotCached(t *testing.T) {
+	t.Parallel()
+	testCfg := setupTestDB(t)
+	cfg := *testCfg
+	cfg.PGCache = true
+	pg := postgres.New(&cfg)
+	if err := postgres.Connect(pg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { postgres.Close(pg) })
+	postgres.ClearStmtExported(pg)
+	ctx := context.Background()
+	name := helpers.UniqueName(t, "stmt_nocache")
+	t.Cleanup(func() {
+		testCfg.Adapter.Delete(`DELETE FROM "prest-test"."public"."test2" WHERE "name" LIKE $1`, name+"%")
+	})
+
+	// Three insert shapes: one column, two columns, the same two reversed.
+	// Expected: each insert succeeds and returns the inserted row.
+	inserts := []struct {
+		sql    string
+		values []interface{}
+	}{
+		{`INSERT INTO "prest-test"."public"."test2"("name") VALUES($1)`, []interface{}{name + "_1"}},
+		{`INSERT INTO "prest-test"."public"."test2"("name","number") VALUES($1,$2)`, []interface{}{name + "_2", 2}},
+		{`INSERT INTO "prest-test"."public"."test2"("number","name") VALUES($1,$2)`, []interface{}{3, name + "_3"}},
+	}
+	for _, in := range inserts {
+		sc := pg.InsertCtx(ctx, in.sql, in.values...)
+		require.NoError(t, sc.Err(), in.sql)
+		require.Contains(t, string(sc.Bytes()), name, in.sql)
+	}
+
+	// A two-record batch insert: its text grows with the record count.
+	// Expected: both rows come back in a JSON array.
+	sc := pg.BatchInsertValuesCtx(ctx, `INSERT INTO "prest-test"."public"."test2"("name") VALUES($1),($2)`, name+"_4", name+"_5")
+	require.NoError(t, sc.Err())
+	require.Contains(t, string(sc.Bytes()), name+"_5")
+
+	// An update of the rows this test inserted.
+	// Expected: all five rows are updated.
+	sc = pg.UpdateCtx(ctx, `UPDATE "prest-test"."public"."test2" SET "number"=$1 WHERE "name" LIKE $2`, 9, name+"%")
+	require.NoError(t, sc.Err())
+	require.JSONEq(t, `{"rows_affected":5}`, string(sc.Bytes()))
+
+	// A read through the same adapter, which the cache does keep.
+	// Expected: the read succeeds.
+	sc = pg.(adapters.QueryExecutor).Query(`SELECT * FROM "TestCase"`)
+	require.NoError(t, sc.Err())
+
+	stmts := postgres.GetStmtExported(pg)
+	stmts.Mtx.Lock()
+	defer stmts.Mtx.Unlock()
+	var selectCached bool
+	for _, dbMap := range stmts.PrepareMap {
+		for sql := range dbMap {
+			upper := strings.ToUpper(sql)
+			require.NotContains(t, upper, "INSERT", "write statement cached: %s", sql)
+			require.NotContains(t, upper, "UPDATE", "write statement cached: %s", sql)
+			if strings.Contains(sql, `SELECT * FROM "TestCase"`) {
+				selectCached = true
+			}
+		}
+	}
+	require.True(t, selectCached, "the read must stay cached")
+}
+
+type integrationCharger struct{}
+
+func (integrationCharger) Charge(int64) error { return nil }
+
+// During a request with a body (its context carries a charger) a read is
+// prepared for the call and never cached, so body-shaped read SQL such as MCP
+// select_table cannot grow the cache. Without a body the read is cached.
+func TestBodyRequestReadsNotCached(t *testing.T) {
+	t.Parallel()
+	testCfg := setupTestDB(t)
+	cfg := *testCfg
+	cfg.PGCache = true
+	pg := postgres.New(&cfg)
+	if err := postgres.Connect(pg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { postgres.Close(pg) })
+	postgres.ClearStmtExported(pg)
+	q := pg.(adapters.QueryExecutor)
+	entries := func() int {
+		stmts := postgres.GetStmtExported(pg)
+		stmts.Mtx.Lock()
+		defer stmts.Mtx.Unlock()
+		n := 0
+		for _, dbMap := range stmts.PrepareMap {
+			n += len(dbMap)
+		}
+		return n
+	}
+
+	// Two reads during a body request, differing only in their LIMIT literal.
+	// Expected: both succeed and the cache stays empty.
+	bodyCtx := requestbudget.With(context.Background(), integrationCharger{})
+	require.NoError(t, q.QueryCtx(bodyCtx, `SELECT * FROM "TestCase" LIMIT 1`).Err())
+	require.NoError(t, q.QueryCtx(bodyCtx, `SELECT * FROM "TestCase" LIMIT 2`).Err())
+	require.NoError(t, q.QueryCountCtx(bodyCtx, `SELECT COUNT(*) FROM "TestCase"`).Err())
+	require.Zero(t, entries(), "a body request must leave no cache entry")
+
+	// The same read without a body, twice.
+	// Expected: one entry, reused by the second call.
+	require.NoError(t, q.QueryCtx(context.Background(), `SELECT * FROM "TestCase" LIMIT 1`).Err())
+	require.NoError(t, q.QueryCtx(context.Background(), `SELECT * FROM "TestCase" LIMIT 1`).Err())
+	require.Equal(t, 1, entries())
 }
 
 func TestParseBatchInsertRequest(t *testing.T) {

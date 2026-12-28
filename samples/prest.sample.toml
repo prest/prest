@@ -68,6 +68,34 @@ timeout = 60 # seconds
 # empty, 0, negative or unparsable values use 10000; there is no unlimited
 # value. Env: PREST_HTTP_MAX_ROWS=10000
 # max_rows = 10000
+# http.max_body_bytes: largest request body one request may carry, in bytes. Env: PREST_HTTP_MAX_BODY_BYTES
+# max_body_bytes = 10485760
+# Total request-body bytes held across requests; must be at least max_body_bytes.
+# The budget counts buffered request bodies and the memory the server builds from them.
+# Live request-body memory stays within about 2 × this budget and the process heap within
+# about 4 × (Go GC headroom). Size it for peak concurrent uploads: a full budget answers
+# 503 after 1 s. With the guard on, each guarded request with a body also holds
+# 6 MiB + 6 KiB × min(n, 2 KiB) + 128 × n bytes until it finishes, n being the bytes
+# the WAF parses (at most 3 × guard.max_body_bytes + 5): 19 MiB for an 8 KiB body
+# and 22020736 bytes (about 21 MiB) at most at the default, so about 24 guarded
+# requests with a body fit the default budget at once. A budget below a request's
+# charge plus its body answers 413 to that request.
+# A request with a body that asks for a non-JSON _renderer also reserves 8 MiB of
+# this budget from the moment its body has arrived until its response is rendered
+# (a budget below 8 MiB refuses such requests with 413). A response larger than
+# 1 KiB to a request with a body is sent as JSON, with Prest-Renderer-Fallback: json
+# when another renderer was asked for.
+# Clients must read the response to a request with a body at no less than
+# http.max_body_bytes ÷ http.read_timeout per second (about 175 KB/s at the
+# defaults) once the first read_timeout of write time is used up, or the
+# connection is closed.
+# Env: PREST_HTTP_MAX_INFLIGHT_BODY_BYTES
+# max_inflight_body_bytes = 536870912
+# Seconds to read a whole request, also bounding each in-progress response write
+# of a request with a body. Env: PREST_HTTP_READ_TIMEOUT
+# read_timeout = 60
+# Most records in one batch array. Env: PREST_HTTP_MAX_BATCH_RECORDS
+# max_batch_records = 10000
 # Host header values pREST answers; any other host gets 400 Bad Request,
 # which blocks HTTP Host header attacks. Unset or empty answers every host.
 # Entries are matched case-insensitively and without the port. A leading dot

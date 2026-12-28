@@ -53,6 +53,7 @@ type Deps struct {
 	AllowUnscopedWrites bool
 	AccessRestrict      bool
 	MaxRows             int
+	MaxBatchRecords     int
 }
 
 // NewDepsFromConfig builds handler dependencies from application config.
@@ -94,6 +95,7 @@ func NewDepsFromConfig(p *config.Prest) Deps {
 		AllowUnscopedWrites: p.AccessConf.AllowUnscopedWrites,
 		AccessRestrict:      p.AccessConf.Restrict,
 		MaxRows:             p.MaxRows(),
+		MaxBatchRecords:     p.MaxBatchRecords(),
 		Auth: AuthConfig{
 			Enabled:  p.AuthEnabled,
 			AuthType: p.AuthType,

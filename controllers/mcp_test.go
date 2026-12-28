@@ -11,23 +11,559 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/helpers"
+	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
 	prestscanner "github.com/prest/prest/v2/scanner"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/negroni/v3"
 	"go.uber.org/mock/gomock"
 )
+
+type mcpCountingCharger struct{ total int64 }
+
+func (c *mcpCountingCharger) Charge(n int64) error {
+	c.total += n
+	return nil
+}
+
+type mcpFailingCharger struct{ calls, failAt int }
+
+func (c *mcpFailingCharger) Charge(int64) error {
+	c.calls++
+	if c.calls >= c.failAt {
+		return requestbudget.ErrExhausted
+	}
+	return nil
+}
+
+func denseFilters(size int) string {
+	return `{"a":[` + strings.TrimSuffix(strings.Repeat("{},", size/3), ",") + `]}`
+}
+
+func mcpFilterCall(arguments string) string {
+	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.select_table","arguments":{"database":"prest-test","schema":"public","table":"users","filters":` + arguments + `}}}`
+}
+
+func chargeJSONTotal(t *testing.T, raw string) int64 {
+	t.Helper()
+	c := &mcpCountingCharger{}
+	require.NoError(t, batchvalues.ChargeJSON([]byte(raw), c.Charge))
+	return c.total
+}
+
+// MCP charges its whole JSON-RPC body before decoding any of it: a value-dense
+// tools/call is refused by the budget before any adapter call, the charge
+// covers what the envelope, payload and argument decodes keep, initialize is
+// charged the same way, and invalid JSON still answers 400.
+func TestMCPChargesDecode(t *testing.T) {
+	t.Run("a value-dense tools/call over the budget gets 413 and no adapter call", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		// Mocks without EXPECT: any adapter call fails the test.
+		h := NewMCPHandler(Deps{
+			Catalog: mockgen.NewMockCatalogQuerier(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl),
+			Perms: mockgen.NewMockPermissionsChecker(ctrl), DB: mockgen.NewMockDatabaseRegistry(ctrl),
+			Dialect: pgDialect{}, PGDatabase: "prest-test",
+		})
+		n := negroni.New(middlewares.BodyLimit(2<<20, 4<<20, time.Second))
+		n.UseHandler(h)
+		rec := httptest.NewRecorder()
+		n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(mcpFilterCall(denseFilters(1<<20)))))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, `{"error":"request body is too large to process"}`, rec.Body.String())
+	})
+
+	t.Run("a small tools/call is charged the walk plus three copies", func(t *testing.T) {
+		t.Parallel()
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.no_such_tool","arguments":{"filters":{"a":[1,2,3]}}}}`
+		c := &mcpCountingCharger{}
+		req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		NewMCPHandler(Deps{}).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+		require.GreaterOrEqual(t, c.total, chargeJSONTotal(t, body)+3*int64(len(body)))
+	})
+
+	t.Run("initialize with a value-dense protocolVersion is charged the same way", func(t *testing.T) {
+		t.Parallel()
+		body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":` + denseFilters(64<<10) + `}}`
+		c := &mcpCountingCharger{}
+		req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		NewMCPHandler(Deps{}).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.GreaterOrEqual(t, c.total, chargeJSONTotal(t, body)+3*int64(len(body)))
+	})
+
+	t.Run("a refused charge stops before any decode", func(t *testing.T) {
+		t.Parallel()
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+		for failAt := 1; failAt <= 2; failAt++ {
+			c := &mcpFailingCharger{failAt: failAt}
+			req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			NewMCPHandler(Deps{}).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, "failAt %d", failAt)
+			require.Equal(t, failAt, c.calls)
+		}
+	})
+
+	t.Run("invalid JSON still answers 400 invalid request", func(t *testing.T) {
+		t.Parallel()
+		c := &mcpCountingCharger{}
+		req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(`{"jsonrpc":`))
+		rec := httptest.NewRecorder()
+		NewMCPHandler(Deps{}).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "invalid request")
+	})
+}
+
+// paddedRPC is a JSON-RPC request padded with whitespace to size bytes.
+func paddedRPC(method, params string, size int) []byte {
+	head := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params
+	return []byte(head + strings.Repeat(" ", size-len(head)-1) + `}`)
+}
+
+// TestHandleRPCDecoderCharged (C5, AC-12): handleRPC charges the copy of its
+// body before it makes it and its decoder windows as transient marks, so a
+// 4 MiB whitespace-padded JSON-RPC body is refused under a small budget before
+// any tool runs, and a refused copy allocates nothing of the body's size.
+func TestHandleRPCDecoderCharged(t *testing.T) {
+	const size = 4 << 20
+
+	t.Run("a 4 MiB padded tools/call under a small budget is refused with no tool call", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		// Mocks without EXPECT: any adapter call fails the test.
+		h := NewMCPHandler(Deps{
+			Catalog: mockgen.NewMockCatalogQuerier(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl),
+			Perms: mockgen.NewMockPermissionsChecker(ctrl), DB: mockgen.NewMockDatabaseRegistry(ctrl),
+			Dialect: pgDialect{}, PGDatabase: "prest-test",
+		})
+		n := negroni.New(middlewares.BodyLimit(5<<20, 6<<20, time.Second))
+		n.UseHandler(h)
+		body := paddedRPC("tools/call", `{"name":"prest.select_table","arguments":{"database":"prest-test","schema":"public","table":"users"}}`, size)
+		rec := httptest.NewRecorder()
+		n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", bytes.NewReader(body)))
+
+		require.Contains(t, []int{http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable}, rec.Code, rec.Body.String())
+	})
+
+	t.Run("the copy is charged exactly and the decoder window as a mark", func(t *testing.T) {
+		body := paddedRPC("initialize", `{}`, size)
+		c := &transientRecorder{}
+		req := httptest.NewRequest(http.MethodPost, "/_mcp", nil)
+		req.Body = lenBody{bytes.NewReader(body)}
+		rec := httptest.NewRecorder()
+		NewMCPHandler(Deps{}).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotEmpty(t, c.calls)
+		require.Equal(t, int64(size), c.calls[0], "the first charge is the copy of the body, exactly")
+		require.NotEmpty(t, c.marks, "the decoder windows are charged as transient marks")
+		require.GreaterOrEqual(t, slices.Max(c.marks), int64(size), "the whitespace run is inside a charged window")
+	})
+
+	t.Run("a refused copy charge allocates nothing of the body's size", func(t *testing.T) {
+		body := paddedRPC("initialize", `{}`, size)
+		req := httptest.NewRequest(http.MethodPost, "/_mcp", nil)
+		req.Body = lenBody{bytes.NewReader(body)}
+		c := newAllocOrderCharger(1 << 20)
+		rec := httptest.NewRecorder()
+		NewMCPHandler(Deps{}).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		require.Equal(t, []int64{size}, c.charges)
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		require.Less(t, int64(ms.TotalAlloc-c.start), int64(64<<10))
+	})
+}
+
+// The heap kept by handleRPC's decodes of a tools/call (envelope, tool
+// payload, select arguments, all held) stays within what MCP charges for the
+// body. Not parallel: MemStats is process-wide. The charge and the kept heap
+// are both per body byte (per value of a dense shape), so a 256 KiB sample
+// proves the same bound as a larger one and keeps the package fast.
+func TestMCPChargeCoversDecodes(t *testing.T) {
+	if !measuredAlone(t) {
+		return
+	}
+	const sample = 256 << 10
+	for name, arguments := range map[string]string{
+		"dense objects": denseFilters(sample),
+		"dense numbers": `{"a":[` + strings.TrimSuffix(strings.Repeat("1,", sample/2), ",") + `]}`,
+		"dense strings": `{"a":[` + strings.TrimSuffix(strings.Repeat(`"s",`, sample/4), ",") + `]}`,
+		// One-key objects pay for a map group each, the costliest shape per byte.
+		"dense one-key objects": `{"a":[` + strings.TrimSuffix(strings.Repeat(`{"":0},`, sample/7), ",") + `]}`,
+		"dense nested arrays":   `{"a":[` + strings.TrimSuffix(strings.Repeat(`[[1]],`, sample/6), ",") + `]}`,
+		"one-key chain":         `{"a":` + strings.Repeat(`{"":`, 5000) + `0` + strings.Repeat(`}`, 5000) + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := []byte(mcpFilterCall(arguments))
+			charge := chargeJSONTotal(t, string(raw)) + 3*int64(len(raw))
+
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			var req mcpJSONRPCRequest
+			require.NoError(t, json.NewDecoder(bytes.NewReader(raw)).Decode(&req))
+			var payload struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			require.NoError(t, decodeWithNumbers(req.Params, &payload))
+			var args mcpSelectArgs
+			require.NoError(t, decodeWithNumbers(payload.Arguments, &args))
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			runtime.KeepAlive(&req)
+			runtime.KeepAlive(&payload)
+			runtime.KeepAlive(&args)
+
+			live := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+			t.Logf("body %d: charge %d, live %d", len(raw), charge, live)
+			require.LessOrEqual(t, live, charge)
+		})
+	}
+}
+
+// mcpUnregisteredDeps answers no database as registered, so every tool stops
+// right after decoding its arguments; the catalog, executor and permission
+// mocks have no EXPECT, so any adapter call fails the test.
+func mcpUnregisteredDeps(ctrl *gomock.Controller) Deps {
+	db := mockgen.NewMockDatabaseRegistry(ctrl)
+	db.EXPECT().IsRegistered(gomock.Any()).Return(false).AnyTimes()
+	db.EXPECT().GetDatabase().Return("prest-test").AnyTimes()
+	db.EXPECT().Aliases().Return([]string{"prest-test"}).AnyTimes()
+	return Deps{
+		Catalog: mockgen.NewMockCatalogQuerier(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl),
+		Perms: mockgen.NewMockPermissionsChecker(ctrl), DB: db,
+		Dialect: pgDialect{}, PGDatabase: "prest-test",
+		Expose: config.ExposeConf{Enabled: true, DatabaseListing: true, SchemaListing: true, TableListing: true},
+	}
+}
+
+func mcpToolBody(tool, arguments string) string {
+	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + arguments + `}}`
+}
+
+type mcpArgsShape struct {
+	name string
+	args func(size int) string
+}
+
+// mcpArgsShapes build select arguments of about size bytes: dense filters of
+// each JSON kind, long column and order lists, one long string and escapes.
+func mcpArgsShapes() []mcpArgsShape {
+	const head = `{"database":"nope","schema":"public","table":"users",`
+	list := func(field, open, unit, close string) func(int) string {
+		return func(size int) string {
+			n := max((size-len(head)-len(field)-len(open)-len(close)-4)/(len(unit)+1), 1)
+			return head + `"` + field + `":` + open + strings.TrimSuffix(strings.Repeat(unit+",", n), ",") + close + `}`
+		}
+	}
+	str := func(escaped bool) func(int) string {
+		return func(size int) string {
+			return head + `"columns":["` + padJSONString(max(size-len(head)-16, 1), 'C', escaped) + `"]}`
+		}
+	}
+	return []mcpArgsShape{
+		{"dense filter objects", list("filters", `{"a":[`, `{}`, `]}`)},
+		{"dense one-key filter objects", list("filters", `{"a":[`, `{"":0}`, `]}`)},
+		{"dense filter numbers", list("filters", `{"a":[`, `1`, `]}`)},
+		{"dense nested filter arrays", list("filters", `{"a":[`, `[[1]]`, `]}`)},
+		{"many filter keys", func(size int) string {
+			n := max((size-len(head)-16)/12, 1)
+			var b strings.Builder
+			for i := range n {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				fmt.Fprintf(&b, `"k%07d":0`, i)
+			}
+			return head + `"filters":{` + b.String() + `}}`
+		}},
+		{"long column list", list("columns", `[`, `"c"`, `]`)},
+		{"long order_by list", list("order_by", `[`, `"o"`, `]`)},
+		{"one long column name", str(false)},
+		{"one escaped column name", str(true)},
+	}
+}
+
+// MCP tool arguments (S98) are charged a second time, by batchvalues.ChargeJSON
+// and a bound for the decoder's buffer, before they are decoded into the
+// tool's typed arguments: for every tool that takes arguments the recorded
+// total exceeds the first-tree charge plus three body copies by at least
+// ChargeJSON(arguments); a refused second charge answers 503 with no adapter
+// call; a normal select at the default limits is answered as before; and the
+// sweep checks that the second charge covers everything the ChargeJSON walk
+// and the typed decode of the arguments allocate. Not parallel: the sweep
+// sets the process-wide GC percent.
+func TestDecodeArgsChargedEmptyAndMalformed(t *testing.T) {
+	t.Parallel()
+	var charged int64
+	charge := func(n int64) error { charged += n; return nil }
+
+	for _, raw := range []string{"", "null"} {
+		dst := map[string]any{"keep": true}
+		require.NoError(t, decodeArgsCharged([]byte(raw), &dst, charge, charge), "raw %q", raw)
+		require.Equal(t, map[string]any{"keep": true}, dst, "raw %q leaves the destination alone", raw)
+	}
+	require.Zero(t, charged, "empty arguments charge nothing")
+
+	var dst map[string]any
+	err := decodeArgsCharged([]byte(`{"a":`), &dst, charge, charge)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, requestbudget.ErrExhausted, "a syntax error is not a budget refusal")
+	require.Nil(t, dst)
+}
+
+func TestMCPArgsChargedOnce(t *testing.T) {
+	if !measuredAlone(t) {
+		return
+	}
+	tools := []struct{ tool, args string }{
+		{"prest.list_schemas", `{"database":"nope"}`},
+		{"prest.list_tables", `{"database":"nope","schema":"public"}`},
+		{"prest.describe_table", `{"database":"nope","schema":"public","table":"users"}`},
+		{"prest.select_table", `{"database":"nope","schema":"public","table":"users","columns":["id"],"filters":{"a":[1,2,3]}}`},
+		{"prest.select.nope.public.users", `{"columns":["id"],"order_by":["id"],"filters":{"a":{"b":[1]}}}`},
+	}
+	firstCharge := func(t *testing.T, body string) int64 {
+		return chargeJSONTotal(t, body) + 3*int64(len(body))
+	}
+
+	t.Run("each tool's arguments are charged once more before their decode", func(t *testing.T) {
+		for _, tc := range tools {
+			ctrl := gomock.NewController(t)
+			body := mcpToolBody(tc.tool, tc.args)
+			c := &stepCharger{}
+			req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+
+			NewMCPHandler(mcpUnregisteredDeps(ctrl)).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", tc.tool, rec.Body.String())
+			second := c.total - firstCharge(t, body)
+			args := chargeJSONTotal(t, tc.args)
+			require.GreaterOrEqual(t, second, args, "%s: the arguments must be charged again", tc.tool)
+			// A generous linear ceiling: the arguments are not charged again and again.
+			require.LessOrEqual(t, second, 3*args+16*int64(len(tc.args))+128<<10, "%s: the arguments are charged once", tc.tool)
+			ctrl.Finish()
+		}
+	})
+
+	t.Run("a refused second charge answers 503 with no adapter call", func(t *testing.T) {
+		// Call 1 is the first-tree walk and call 2 the three body copies; the
+		// arguments' charge starts at call 3, and its walk is charged from call 4.
+		for _, failAt := range []int{3, 4} {
+			for _, tc := range tools {
+				ctrl := gomock.NewController(t)
+				deps := mcpUnregisteredDeps(ctrl)
+				// A registry with no EXPECT: validation after the decode would call it.
+				deps.DB = mockgen.NewMockDatabaseRegistry(ctrl)
+				deps.PGDatabase = "prest-test"
+				body := mcpToolBody(tc.tool, tc.args)
+				c := &stepCharger{failAt: failAt}
+				req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body))
+				rec := httptest.NewRecorder()
+
+				NewMCPHandler(deps).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s failAt %d: %s", tc.tool, failAt, rec.Body.String())
+				require.Contains(t, rec.Body.String(), "request budget exhausted", tc.tool)
+				require.Equal(t, failAt, c.calls, tc.tool)
+				ctrl.Finish()
+			}
+		}
+	})
+
+	t.Run("a normal select at the default limits is answered as before", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		executor, perms, db := setupSelectMocks(ctrl)
+		h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
+		n := negroni.New(middlewares.BodyLimit(config.DefaultHTTPMaxBodyBytes, config.DefaultHTTPMaxInflightBodyBytes, time.Second))
+		n.UseHandler(h)
+		body := mcpToolBody("prest.select_table", `{"database":"prest-test","schema":"public","table":"users","limit":5,"filters":{"id":1}}`)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body)))
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"count":1`)
+	})
+
+	t.Run("the second charge covers the walk and the decode of the arguments", func(t *testing.T) {
+		sweepGCOff(t)
+		ctrl := gomock.NewController(t)
+		h := NewMCPHandler(mcpUnregisteredDeps(ctrl))
+		// TotalAlloc counts every goroutine. The measurement is exclusive only
+		// while every other goroutine is parked in package testing, so the
+		// sweep asserts that before and after each point.
+		baseline := requireOnlyParkedTestingGoroutines(t)
+		for _, shape := range mcpArgsShapes() {
+			worst, worstCharge, minHeadroom, maxPerCJ := int64(0), int64(0), 0.0, 0.0
+			// The full grid stops at 2^19 + 1: a denser point would allocate more than 64 MiB.
+			for i, size := range append([]int{64}, chargeSweepSizes(6, 14, 19, 1<<19+1)...) {
+				args := shape.args(size)
+				body := mcpToolBody("prest.select_table", args)
+				c := &stepCharger{}
+				req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body))
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+				require.Equal(t, http.StatusBadRequest, rec.Code, "%s %d: %s", shape.name, size, rec.Body.String())
+				second := c.total - firstCharge(t, body)
+
+				// One measured run per point, on inputs and a destination
+				// built fresh for it: nothing is reused from an earlier run.
+				raw := []byte(args)
+				var decoded mcpSelectArgs
+				var walkErr, decodeErr error
+				require.Equal(t, baseline, requireOnlyParkedTestingGoroutines(t), "%s %d: goroutines before the measurement", shape.name, size)
+				delta := coldAllocs(func() {
+					walkErr = batchvalues.ChargeJSON(raw, func(int64) error { return nil })
+					decodeErr = decodeWithNumbers(raw, &decoded)
+				})
+				require.Equal(t, baseline, requireOnlyParkedTestingGoroutines(t), "%s %d: goroutines after the measurement", shape.name, size)
+				runtime.KeepAlive(&decoded)
+				require.NoError(t, walkErr)
+				require.NoError(t, decodeErr)
+				if i == 0 {
+					continue // warm-up: one-off lazy initialisation is not per request
+				}
+				t.Logf("PT|%s|%d|%d|%d|%d", shape.name, len(raw), chargeJSONTotal(t, args), delta, second)
+				require.GreaterOrEqual(t, second, delta, "%s arguments %d: second charge %d, allocated %d", shape.name, len(raw), second, delta)
+				if delta > worst {
+					worst, worstCharge = delta, second
+				}
+				if headroom := float64(second) / float64(delta); minHeadroom == 0 || headroom < minHeadroom {
+					minHeadroom = headroom
+				}
+				maxPerCJ = max(maxPerCJ, float64(delta)/float64(chargeJSONTotal(t, args)))
+			}
+			t.Logf("%-30s worst allocated %9d, its charge %9d, least charge/allocated %.2f, most allocated/ChargeJSON %.2f",
+				shape.name, worst, worstCharge, minHeadroom, maxPerCJ)
+		}
+	})
+}
+
+// requireOnlyParkedTestingGoroutines fails unless every goroutine other than
+// the caller is parked inside package testing (paused parallel tests, waiting
+// parents, the runner): none of them can allocate, so a TotalAlloc delta
+// taken now holds only the caller's allocations. A goroutine left running by
+// an earlier test, or a finalizer that is running, fails the check with its
+// stack. It returns the goroutine count.
+func requireOnlyParkedTestingGoroutines(t *testing.T) int {
+	t.Helper()
+	stray, count := strayGoroutine()
+	if stray != "" {
+		t.Fatalf("a goroutine outside package testing can allocate during the measurement:\n%s", stray)
+	}
+	return count
+}
+
+// strayGoroutine returns the stack of the first goroutine, other than the
+// caller, that is not parked inside package testing ("" when there is none),
+// and the goroutine count.
+func strayGoroutine() (string, int) {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	count := runtime.NumGoroutine()
+	// The caller's own stack comes first; the others follow it.
+	for _, g := range strings.Split(string(buf), "\n\n")[1:] {
+		lines := strings.SplitN(strings.TrimSpace(g), "\n", 3)
+		if len(lines) < 2 {
+			continue
+		}
+		header, top := lines[0], strings.TrimSpace(lines[1])
+		parked := !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable")
+		if !parked || !strings.HasPrefix(top, "testing.") {
+			return g, count
+		}
+	}
+	return "", count
+}
+
+// The sweep's exclusivity check sees a goroutine an earlier test left behind,
+// whether it is parked outside package testing or still running, and passes
+// once it has exited. It inspects every goroutine of the process, so it runs
+// alone in a child process (measuredAlone), like the sweep it guards.
+func TestStrayGoroutineDetected(t *testing.T) {
+	if !measuredAlone(t) {
+		return
+	}
+	stray, _ := strayGoroutine()
+	require.Empty(t, stray, "only the test runner's goroutines exist before the leak")
+
+	release, exited := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(exited)
+		leftBehindByEarlierTest(release)
+	}()
+	// Wait (a bounded number of yields) until the leaked goroutine is parked
+	// on release.
+	for range 10000 {
+		stray, _ = strayGoroutine()
+		if strings.Contains(stray, "leftBehindByEarlierTest") {
+			break
+		}
+		runtime.Gosched()
+	}
+	require.Contains(t, stray, "leftBehindByEarlierTest")
+
+	// A goroutine that never parks (it could allocate at any time) is seen
+	// as well, once the parked one has gone.
+	busy, stopped := make(chan struct{}), make(chan struct{})
+	var stop atomic.Bool
+	go func() {
+		defer close(stopped)
+		close(busy)
+		for !stop.Load() {
+		}
+	}()
+	<-busy
+	close(release)
+	<-exited
+	stray, _ = strayGoroutine()
+	require.NotEmpty(t, stray)
+	require.NotContains(t, stray, "leftBehindByEarlierTest")
+	require.Contains(t, stray, "TestStrayGoroutineDetected.func", "a running goroutine is not parked")
+	stop.Store(true)
+	<-stopped
+}
+
+//go:noinline
+func leftBehindByEarlierTest(release <-chan struct{}) { <-release }
 
 func expectShowColumns(t *testing.T, ctrl *gomock.Controller, executor *mockgen.MockQueryExecutor, body string) {
 	t.Helper()
@@ -36,6 +572,49 @@ func expectShowColumns(t *testing.T, ctrl *gomock.Controller, executor *mockgen.
 	executor.EXPECT().ShowColumnsCtx(gomock.Any()).Return(scanner)
 	scanner.EXPECT().Err().Return(nil)
 	scanner.EXPECT().Bytes().Return([]byte(body))
+}
+
+// Contract for S93: select_table writes body arguments into its SQL, and the
+// postgres adapter keeps such SQL out of its statement cache only because the
+// context it receives carries the request's charger (requestbudget.Lookup).
+// This guards against an MCP change that detaches the context.
+func TestMCPSelectNotCached(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	executor := mockgen.NewMockQueryExecutor(ctrl)
+	perms := mockgen.NewMockPermissionsChecker(ctrl)
+	db := mockDatabaseRegistry(ctrl)
+
+	perms.EXPECT().TablePermissions("prest-test", "public", "users", "read", "").Return(true)
+	perms.EXPECT().FieldsPermissions(gomock.Any(), "prest-test", "public", "users", "read", "").Return([]string{"id"}, nil)
+	showScanner := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().ShowTableCtx(gomock.Any(), "public", "users").Return(showScanner)
+	showScanner.EXPECT().Err().Return(nil)
+	showScanner.EXPECT().Bytes().Return([]byte(`[{"column_name":"id","data_type":"integer","position":1}]`))
+	var queryCtx context.Context
+	var querySQL string
+	rows := mockgen.NewMockScanner(ctrl)
+	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, sql string, _ ...interface{}) *mockgen.MockScanner {
+			queryCtx, querySQL = ctx, sql
+			return rows
+		})
+	rows.EXPECT().Err().Return(nil)
+	rows.EXPECT().Bytes().Return([]byte(`[{"id":1}]`))
+
+	h := NewMCPHandler(Deps{Executor: executor, Dialect: pgDialect{}, Perms: perms, DB: db, PGDatabase: "prest-test"})
+	n := negroni.New(middlewares.BodyLimit(2<<20, 4<<20, time.Second))
+	n.UseHandler(h)
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prest.select_table","arguments":{"database":"prest-test","schema":"public","table":"users","limit":7,"offset":3}}}`
+	rec := httptest.NewRecorder()
+	n.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(body)))
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, querySQL, "LIMIT 7 OFFSET 3", "the SQL text is shaped by the body")
+	require.NotNil(t, queryCtx)
+	_, hasBody := requestbudget.Lookup(queryCtx)
+	require.True(t, hasBody, "QueryCtx must receive the request's charger")
 }
 
 // A connection failure while running tools/call select_table answers 503 without the host:port.
@@ -3568,4 +4147,164 @@ func TestMCPSelectTableExposureParityWithCRUD(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mcpMeasureStack runs fn on a fresh goroutine with the collector off and
+// returns the stack that goroutine holds once fn has returned (a copy of the
+// batchvalues test helper: its start stack plus the StackInuse growth). With
+// the collector off nothing shrinks a stack and an outgrown stack is freed at
+// once, so the reading is the size the deepest point of fn needed. Callers
+// never run in parallel with other tests.
+func mcpMeasureStack(t *testing.T, fn func()) int64 {
+	t.Helper()
+	runtime.GC()
+	old := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(old)
+	done := make(chan int64)
+	go func() {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		fn()
+		runtime.ReadMemStats(&after)
+		done <- int64(after.StackInuse) - int64(before.StackInuse)
+	}()
+	return max(<-done, 0) + 8<<10
+}
+
+// mcpNest returns a JSON value nested depth levels: arrays, or objects with
+// one key each.
+func mcpNest(depth int, objects bool) string {
+	if objects {
+		return strings.Repeat(`{"a":`, depth-1) + "{}" + strings.Repeat("}", depth-1)
+	}
+	return strings.Repeat("[", depth) + strings.Repeat("]", depth)
+}
+
+// The MCP endpoint charges the stack its decoders grow for a deeply nested
+// body (S113, C4). The envelope walk charges StackBound of the body's depth to
+// the request's stack mark before the first stdlib decode, for tools/call
+// arguments and for initialize params alike; a refused stack mark answers 503
+// "request budget exhausted" without reaching any tool; and 1.5x the stack the
+// stdlib decodes grow (the envelope, arguments into any and into each tool's
+// typed arguments) is within StackBound of the depth at every sampled depth.
+// Not parallel: the stack sweep sets the process-wide GC percent. Time budget:
+// 2 s under -race.
+func TestMCPNestingStackCharged(t *testing.T) {
+	if !measuredAlone(t) {
+		return
+	}
+	depth := batchvalues.MaxDepth - 4
+	bodies := []struct{ name, body string }{
+		// tools/call nests the arguments' filters: envelope, params, arguments
+		// and filters are four levels above the nested value.
+		{"tools/call arguments", mcpToolBody("prest.select_table",
+			`{"database":"nope","schema":"public","table":"users","filters":{"a":`+mcpNest(depth-4, false)+`}}`)},
+		// initialize nests its params: envelope and params are two levels.
+		{"initialize params", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":` +
+			mcpNest(depth-2, true) + `}}`},
+	}
+
+	for _, b := range bodies {
+		t.Run(b.name+": the stack mark covers the depth before any decode", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			c := &stackRecorder{}
+			req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(b.body))
+			rec := httptest.NewRecorder()
+
+			NewMCPHandler(mcpUnregisteredDeps(ctrl)).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+			require.NotEqual(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			require.GreaterOrEqual(t, c.maxStack(), batchvalues.StackBound(depth))
+			calls, _, _ := c.snapshot()
+			require.Less(t, c.callsAtStack, len(calls), "cumulative charges follow the first stack mark")
+			require.NotContains(t, calls[:c.callsAtStack], 3*int64(len(b.body)),
+				"the stack mark precedes the three-copies charge made just before the envelope decode")
+		})
+
+		t.Run(b.name+": a refused stack mark answers 503 and calls no tool", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			// The registry has no EXPECT: any tool reaching it fails the test.
+			deps := mcpUnregisteredDeps(ctrl)
+			deps.DB = mockgen.NewMockDatabaseRegistry(ctrl)
+			c := &stackRecorder{refuse: requestbudget.ErrExhausted}
+			req := httptest.NewRequest(http.MethodPost, "/_mcp", strings.NewReader(b.body))
+			rec := httptest.NewRecorder()
+
+			NewMCPHandler(deps).ServeHTTP(rec, req.WithContext(requestbudget.With(req.Context(), c)))
+
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "request budget exhausted")
+			require.Len(t, c.stack, 1, "nothing deeper is read after the refusal")
+		})
+	}
+
+	t.Run("decodeArgsCharged charges the stack of its arguments", func(t *testing.T) {
+		raw := []byte(`{"filters":{"a":` + mcpNest(998, false) + `}}`)
+		var stack []int64
+		var args mcpSelectArgs
+		require.NoError(t, decodeArgsCharged(raw, &args, func(int64) error { return nil }, func(n int64) error {
+			stack = append(stack, n)
+			return nil
+		}))
+		require.GreaterOrEqual(t, slices.Max(stack), batchvalues.StackBound(1000))
+
+		err := decodeArgsCharged(raw, &args, func(int64) error { return nil }, func(int64) error { return requestbudget.ErrExhausted })
+		require.ErrorIs(t, err, requestbudget.ErrExhausted)
+	})
+
+	t.Run("1.5x the stdlib decode stack is within StackBound", func(t *testing.T) {
+		decodes := []struct {
+			name   string
+			raw    func(d int, objects bool) string
+			decode func(raw []byte) error
+		}{
+			{"envelope", func(d int, objects bool) string {
+				return `{"jsonrpc":"2.0","id":1,"method":"m","params":` + mcpNest(d-1, objects) + `}`
+			}, func(raw []byte) error {
+				var req mcpJSONRPCRequest
+				return batchvalues.NewChargedPlainDecoder(bytes.NewReader(raw), func(int64) error { return nil }).Decode(&req)
+			}},
+			{"any", mcpNest, func(raw []byte) error {
+				var v any
+				return decodeWithNumbers(raw, &v)
+			}},
+			{"select args", func(d int, objects bool) string {
+				return `{"filters":{"a":` + mcpNest(d-2, objects) + `}}`
+			}, func(raw []byte) error {
+				var v mcpSelectArgs
+				return decodeWithNumbers(raw, &v)
+			}},
+			{"describe args", func(d int, objects bool) string {
+				return `{"database":"x","x":` + mcpNest(d-1, objects) + `}`
+			}, func(raw []byte) error {
+				var v mcpDescribeArgs
+				return decodeWithNumbers(raw, &v)
+			}},
+			{"list schemas args", func(d int, objects bool) string {
+				return `{"database":"x","x":` + mcpNest(d-1, objects) + `}`
+			}, func(raw []byte) error {
+				var v mcpListSchemasArgs
+				return decodeWithNumbers(raw, &v)
+			}},
+			{"list tables args", func(d int, objects bool) string {
+				return `{"database":"x","x":` + mcpNest(d-1, objects) + `}`
+			}, func(raw []byte) error {
+				var v mcpListTablesArgs
+				return decodeWithNumbers(raw, &v)
+			}},
+		}
+		for _, dc := range decodes {
+			for _, objects := range []bool{false, true} {
+				for _, d := range []int{batchvalues.StackFreeLevels + 1, 64, 256, 1024, 4096, batchvalues.MaxDepth} {
+					raw := []byte(dc.raw(d, objects))
+					var err error
+					got := mcpMeasureStack(t, func() { err = dc.decode(raw) })
+					require.NoError(t, err, "%s depth %d", dc.name, d)
+					bound := batchvalues.StackBound(d)
+					t.Logf("%-17s objects=%-5v depth %5d: stack %8d, bound %9d, 1.5x/bound %.3f", dc.name, objects, d, got, bound, 1.5*float64(got)/float64(bound))
+					require.LessOrEqual(t, 3*got/2, bound, "%s objects=%v depth %d", dc.name, objects, d)
+				}
+			}
+		}
+	})
 }

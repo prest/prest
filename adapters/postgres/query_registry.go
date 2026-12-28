@@ -80,6 +80,9 @@ func (adapter *postgres) ListQueries(ctx context.Context, databaseAlias, locatio
 		return nil, err
 	}
 	if granted == 0 {
+		if err := chargeSend(ctx, args); err != nil {
+			return nil, err
+		}
 		var found bool
 		if err := db.QueryRowContext(ctx, "SELECT EXISTS ("+query+")", args...).Scan(&found); err != nil {
 			return nil, fmt.Errorf("list queries: %w", err)
@@ -104,6 +107,9 @@ func (adapter *postgres) ListQueries(ctx context.Context, databaseAlias, locatio
 }
 
 func (adapter *postgres) listQueries(ctx context.Context, db *sqlx.DB, query string, args []interface{}, counted bool) ([]querystore.StoredQuery, int, error) {
+	if err := chargeSend(ctx, args); err != nil {
+		return nil, 0, err
+	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list queries: %w", err)
@@ -161,6 +167,9 @@ func (adapter *postgres) GetQuery(ctx context.Context, databaseAlias, location, 
 	var readSQL, writeSQL, updateSQL, deleteSQL, description, createdBy sql.NullString
 	var lastErr error
 	for _, alias := range queryLookupAliases(databaseAlias) {
+		if err = chargeSend(ctx, []any{alias, location, name}); err != nil {
+			return querystore.StoredQuery{}, err
+		}
 		err = db.QueryRowContext(ctx, query, alias, location, name).Scan(
 			&q.ID, &q.DatabaseAlias, &q.Location, &q.Name,
 			&readSQL, &writeSQL, &updateSQL, &deleteSQL,
@@ -216,12 +225,16 @@ ON CONFLICT (database_alias, location, name) DO UPDATE SET
   description = EXCLUDED.description,
   updated_at = now()`, qTable)
 
-	_, err = db.ExecContext(ctx, sqlStmt,
+	args := []any{
 		query.DatabaseAlias, query.Location, query.Name,
 		nullString(query.ReadSQL), nullString(query.WriteSQL),
 		nullString(query.UpdateSQL), nullString(query.DeleteSQL),
 		nullString(query.Description), nullString(query.CreatedBy),
-	)
+	}
+	if err = chargeSend(ctx, args); err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, sqlStmt, args...)
 	if err != nil {
 		return fmt.Errorf("upsert query: %w", err)
 	}
@@ -239,6 +252,9 @@ func (adapter *postgres) DeleteQuery(ctx context.Context, databaseAlias, locatio
 	}
 	qTable, err := adapter.qualifiedQueriesTable()
 	if err != nil {
+		return err
+	}
+	if err = chargeSend(ctx, []any{databaseAlias, location, name}); err != nil {
 		return err
 	}
 	res, err := db.ExecContext(ctx,
@@ -338,6 +354,9 @@ func (adapter *postgres) patchQuery(ctx context.Context, query querystore.Stored
 	stmt := fmt.Sprintf(
 		`UPDATE %s SET %s WHERE database_alias = $%d AND location = $%d AND name = $%d`,
 		qTable, strings.Join(sets, ", "), argN, argN+1, argN+2)
+	if err = chargeSend(ctx, args); err != nil {
+		return err
+	}
 	_, err = db.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return fmt.Errorf("patch query: %w", err)

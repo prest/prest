@@ -8,19 +8,28 @@ import (
 	"errors"
 	"fmt"
 	"github.com/prest/prest/v2/dberr"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/requestbudget"
 	"golang.org/x/crypto/bcrypt"
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+)
+
+const (
+	maxLoginBody         = 64 << 10
+	loginDecodeCharge    = 640 << 10
+	errLoginBodyTooLarge = "login body exceeds 65536 bytes"
 )
 
 // Response representation
@@ -67,10 +76,43 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	login := Login{}
 	switch h.cfg.AuthType {
 	case "body":
-		dec := json.NewDecoder(r.Body)
+		if r.ContentLength > maxLoginBody {
+			jsonError(w, errLoginBodyTooLarge, http.StatusRequestEntityTooLarge)
+			return
+		}
+		charger := requestbudget.From(r.Context())
+		if err := charger.Charge(loginDecodeCharge); err != nil {
+			jsonError(w, requestbudget.ErrExhausted.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		var refused error
+		transient := func(n int64) error {
+			if err := requestbudget.ChargeTransient(charger, n); err != nil {
+				refused = err
+				return err
+			}
+			return nil
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
+		dec := batchvalues.NewChargedPlainDecoder(r.Body, transient)
 		dec.DisallowUnknownFields()
-		//nolint
-		dec.Decode(&login)
+		if err := dec.Decode(&login); err != nil && !errors.Is(err, io.EOF) {
+			if refused != nil {
+				jsonError(w, requestbudget.ErrExhausted.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				jsonError(w, errLoginBodyTooLarge, http.StatusRequestEntityTooLarge)
+				return
+			}
+			jsonError(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		if login.Username == "" && login.Password == "" {
+			jsonError(w, ErrUserNotFound.Error(), http.StatusUnauthorized)
+			return
+		}
 	case "basic":
 		var ok bool
 		login.Username, login.Password, ok = r.BasicAuth()

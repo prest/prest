@@ -79,6 +79,9 @@ func (adapter *postgres) writeSQL(ctx context.Context, db *sqlx.DB, tx *sql.Tx, 
 	}
 	if count != nil {
 		defer release()
+		if err = chargeSend(ctx, valuesAux); err != nil {
+			return &scanner.PrestScanner{Error: err}
+		}
 		var n int64
 		if err = count.QueryRowContext(ctx, valuesAux...).Scan(&n); err != nil {
 			slog.Error("could not execute sql", "err", logsafe.Error(err))

@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/prest/prest/v2/querystore"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/prest/prest/v2/adapters"
@@ -16,7 +19,10 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
+	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/negroni/v3"
 	"go.uber.org/mock/gomock"
 )
 
@@ -724,4 +730,192 @@ func TestWriteJSON(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Equal(t, `{"message":"ok <html>","status":"done"}`+"\n", rec.Body.String())
+}
+
+type registryShape struct {
+	name string
+	body func(size int) []byte
+}
+
+// registryShapes build registry bodies of an exact size: one large read_sql,
+// all four SQL fields, escapes that decode to fewer bytes, and many unknown
+// fields the decoder skips.
+func registryShapes() []registryShape {
+	exact := func(prefix, suffix string, fill func(n int) string) func(int) []byte {
+		return func(size int) []byte {
+			body := prefix + fill(size-len(prefix)-len(suffix)) + suffix
+			if len(body) != size {
+				panic(fmt.Sprintf("registry body of %d bytes, want %d", len(body), size))
+			}
+			return []byte(body)
+		}
+	}
+	const head = `{"location":"l","name":"n",`
+	return []registryShape{
+		{"one large read_sql", exact(head+`"read_sql":"`, `"}`, func(n int) string { return padJSONString(n, 'S', false) })},
+		{"all four SQL fields", func(size int) []byte {
+			const frame = head + `"read_sql":"","write_sql":"","update_sql":"","delete_sql":""}`
+			n := size - len(frame)
+			q := n / 4
+			parts := []string{strings.Repeat("r", q), strings.Repeat("w", q), strings.Repeat("u", q), strings.Repeat("d", n-3*q)}
+			return []byte(head + `"read_sql":"` + parts[0] + `","write_sql":"` + parts[1] + `","update_sql":"` + parts[2] + `","delete_sql":"` + parts[3] + `"}`)
+		}},
+		{"escaped read_sql", exact(head+`"read_sql":"`, `"}`, func(n int) string { return padJSONString(n, 'S', true) })},
+		{"many unknown fields", exact(head, `"x":0}`, func(n int) string {
+			const field = `"k":0,`
+			return strings.Repeat(field, n/len(field)) + strings.Repeat(" ", n%len(field))
+		})},
+	}
+}
+
+// The registry decode (S74) is charged before it reads: a refused charge
+// stops with no read and no store call, a normal write at the default limits
+// is answered as before, a budget below the charge gets the body layer's 413,
+// and the sweep checks that the charge covers everything decodeBody allocates
+// (ReadAll's growth and the decoded strings) up to and past the 1 MiB cap.
+// Not parallel: the sweep sets the process-wide GC percent.
+func TestRegistryBodyCharged(t *testing.T) {
+	normal := []byte(`{"location":"itest","name":"sample","read_sql":"SELECT 1"}`)
+
+	t.Run("the charge comes before the body is read", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h, registry, _ := testQueryRegistryHandler(t, ctrl)
+		registry.EXPECT().UpsertQuery(gomock.Any(), gomock.Any()).Return(nil)
+		spy := &readSpy{r: bytes.NewReader(normal)}
+		readsAtCharge := -1
+		c := &stepCharger{}
+		c.onCharge = func() {
+			if readsAtCharge < 0 {
+				readsAtCharge = spy.reads
+			}
+		}
+		req := httptest.NewRequest(http.MethodPost, "/_QUERIES/registry", spy)
+		req.ContentLength = int64(len(normal))
+		rec := httptest.NewRecorder()
+
+		h.Create(rec, req.WithContext(requestbudget.With(withTestTimeout(req.Context()), c)))
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		require.Zero(t, readsAtCharge, "the charge must come before the first read")
+		require.Equal(t, 1, c.calls)
+		require.Positive(t, c.total)
+	})
+
+	t.Run("a refused charge stops with no read and no store call", func(t *testing.T) {
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			ctrl := gomock.NewController(t)
+			// No UpsertQuery EXPECT: any store call fails the test.
+			h, _, _ := testQueryRegistryHandler(t, ctrl)
+			spy := &readSpy{r: bytes.NewReader(normal)}
+			req := httptest.NewRequest(method, "/_QUERIES/registry/itest/sample", spy)
+			req = mux.SetURLVars(req, map[string]string{"location": "itest", "name": "sample"})
+			req = req.WithContext(requestbudget.With(withTestTimeout(req.Context()), &stepCharger{failAt: 1}))
+			rec := httptest.NewRecorder()
+
+			if method == http.MethodPost {
+				h.Create(rec, req)
+			} else {
+				h.Update(rec, req)
+			}
+
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, method)
+			require.JSONEq(t, `{"error":"request budget exhausted"}`, rec.Body.String())
+			require.Zero(t, spy.reads, method)
+			ctrl.Finish()
+		}
+	})
+
+	t.Run("a body longer than its declared length is refused as invalid", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h, _, _ := testQueryRegistryHandler(t, ctrl)
+		req := httptest.NewRequest(http.MethodPost, "/_QUERIES/registry", bytes.NewReader(normal))
+		// net/http never delivers more than Content-Length; a body that does is not trusted.
+		req.ContentLength = 10
+		rec := httptest.NewRecorder()
+
+		h.Create(rec, req.WithContext(withTestTimeout(req.Context())))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.JSONEq(t, `{"error":"invalid request body"}`, rec.Body.String())
+	})
+
+	t.Run("a normal registry write at the default limits is answered as before", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h, registry, _ := testQueryRegistryHandler(t, ctrl)
+		registry.EXPECT().UpsertQuery(gomock.Any(), gomock.Any()).Return(nil)
+		n := negroni.New(middlewares.BodyLimit(config.DefaultHTTPMaxBodyBytes, config.DefaultHTTPMaxInflightBodyBytes, time.Second))
+		n.UseHandlerFunc(h.Create)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, queryRegistryRequest(http.MethodPost, "/_QUERIES/registry", normal, nil))
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+
+	t.Run("a body near the cap at the default limits is answered as before", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h, registry, _ := testQueryRegistryHandler(t, ctrl)
+		registry.EXPECT().UpsertQuery(gomock.Any(), gomock.Any()).Return(nil)
+		n := negroni.New(middlewares.BodyLimit(config.DefaultHTTPMaxBodyBytes, config.DefaultHTTPMaxInflightBodyBytes, time.Second))
+		n.UseHandlerFunc(h.Create)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, queryRegistryRequest(http.MethodPost, "/_QUERIES/registry", registryShapes()[0].body(maxQueryRegistryBody), nil))
+
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
+
+	t.Run("behind the body layer, a budget below the charge gets its 413 with no store call", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		h, _, _ := testQueryRegistryHandler(t, ctrl)
+		// The body layer raises the budget to max_body, so both are set below the charge.
+		n := negroni.New(middlewares.BodyLimit(512<<10, 512<<10, time.Second))
+		n.UseHandlerFunc(h.Create)
+		rec := httptest.NewRecorder()
+
+		n.ServeHTTP(rec, queryRegistryRequest(http.MethodPost, "/_QUERIES/registry", registryShapes()[0].body(256<<10), nil))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, `{"error":"request body is too large to process"}`, rec.Body.String())
+	})
+
+	t.Run("the charge covers ReadAll and the decode at every size", func(t *testing.T) {
+		sweepGCOff(t)
+		ctrl := gomock.NewController(t)
+		h, _, _ := testQueryRegistryHandler(t, ctrl)
+		for _, shape := range registryShapes() {
+			for _, contentLength := range []string{"declared", "chunked"} {
+				worst, worstCharge := int64(0), int64(0)
+				minHeadroom := 0.0
+				for i, size := range append([]int{256}, chargeSweepSizes(8, 16, 20, maxQueryRegistryBody+1)...) {
+					body := shape.body(size)
+					c := &stepCharger{amounts: make([]int64, 0, 4)}
+					req := httptest.NewRequest(http.MethodPost, "/_QUERIES/registry", bytes.NewReader(body))
+					if contentLength == "chunked" {
+						req.ContentLength = -1
+					}
+					req = req.WithContext(requestbudget.With(req.Context(), c))
+					rec := httptest.NewRecorder()
+					var err error
+
+					delta := coldAllocs(func() { _, err = h.decodeBody(rec, req) })
+					if i == 0 {
+						continue // warm-up: one-off lazy initialisation is not per request
+					}
+					if size <= maxQueryRegistryBody {
+						require.NoError(t, err, "%s %s %d", shape.name, contentLength, size)
+					}
+					require.GreaterOrEqual(t, c.total, delta, "%s %s body %d: charge %d, allocated %d", shape.name, contentLength, size, c.total, delta)
+					if delta > worst {
+						worst, worstCharge = delta, c.total
+					}
+					if headroom := float64(c.total) / float64(delta); minHeadroom == 0 || headroom < minHeadroom {
+						minHeadroom = headroom
+					}
+				}
+				t.Logf("%-20s %-8s worst allocated %8d, its charge %8d, least charge/allocated %.2f",
+					shape.name, contentLength, worst, worstCharge, minHeadroom)
+			}
+		}
+	})
 }

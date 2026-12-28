@@ -10,55 +10,59 @@ import (
 // FormatArray format slice to a postgres array format
 // today support a slice of string, int, float64, bool, json.Number and fmt.Stringer, with nil as NULL
 func FormatArray(value interface{}) string {
-	var aux string
-	var check = func(aux string, value interface{}) (ret string) {
-		if aux != "" {
-			aux += ","
-		}
-		// a nil element is an SQL NULL; at the top level nil still formats to ""
-		if value == nil {
-			return aux + "NULL"
-		}
-		ret = aux + FormatArray(value)
-		return
-	}
+	var b strings.Builder
+	writeArrayValue(&b, value)
+	return b.String()
+}
+
+func writeArrayValue(b *strings.Builder, value interface{}) {
 	switch value := value.(type) {
 	case []fmt.Stringer:
-		for _, v := range value {
-			aux = check(aux, v)
-		}
-		return "{" + aux + "}"
+		writeArrayElems(b, value)
 	case []interface{}:
-		for _, v := range value {
-			aux = check(aux, v)
-		}
-		return "{" + aux + "}"
+		writeArrayElems(b, value)
 	case []string:
-		for _, v := range value {
-			aux = check(aux, v)
-		}
-		return "{" + aux + "}"
+		writeArrayElems(b, value)
 	case []int:
-		for _, v := range value {
-			aux = check(aux, v)
-		}
-		return "{" + aux + "}"
+		writeArrayElems(b, value)
 	case string:
-		aux := value
-		aux = strings.Replace(aux, `\`, `\\`, -1)
-		aux = strings.Replace(aux, `"`, `\"`, -1)
-		return `"` + aux + `"`
+		b.WriteByte('"')
+		for i := 0; i < len(value); i++ {
+			switch c := value[i]; c {
+			case '\\', '"':
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			default:
+				b.WriteByte(c)
+			}
+		}
+		b.WriteByte('"')
 	case bool:
-		return strconv.FormatBool(value)
+		b.WriteString(strconv.FormatBool(value))
 	case int:
-		return strconv.Itoa(value)
+		b.WriteString(strconv.Itoa(value))
 	case float64:
-		return strconv.FormatFloat(value, 'f', -1, 64)
+		b.WriteString(strconv.FormatFloat(value, 'f', -1, 64))
 	case json.Number:
-		// unquoted so Postgres reads it as a numeric element, digits intact
-		return string(value)
+		b.WriteString(string(value))
 	case fmt.Stringer:
-		return FormatArray(value.String())
+		writeArrayValue(b, value.String())
 	}
-	return ""
+}
+
+func writeArrayElems[T any](b *strings.Builder, elems []T) {
+	b.WriteByte('{')
+	start := b.Len()
+	for _, elem := range elems {
+		if b.Len() > start {
+			b.WriteByte(',')
+		}
+		v := any(elem)
+		if v == nil {
+			b.WriteString("NULL")
+			continue
+		}
+		writeArrayValue(b, v)
+	}
+	b.WriteByte('}')
 }

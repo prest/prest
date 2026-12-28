@@ -327,6 +327,54 @@ func TestGuard_SQLInjectionInOversizedJSONBodyIsBlocked(t *testing.T) {
 	require.Contains(t, got.body, "Suspicious activity detected")
 }
 
+// Each guarded request with a body holds the guard's engine charge (19 MiB
+// for an 8 KiB prefix, about 26 requests per budget) of the default 512 MiB
+// in-flight budget while it runs. At the defaults that charge must still admit a guarded body: a
+// normal insert and attack r2's 8 KiB object of many short keys both pass the
+// budget (no 413 or 503) and get their usual verdict from the WAF and pREST.
+func TestGuard_BodyChargeAdmitsNormalRequest(t *testing.T) {
+	base := helpers.GuardServerURL(t)
+	budgetRefusals := []string{"request body is too large to process", "Service temporarily unavailable"}
+
+	// A normal JSON insert: expect pREST's 201, so the charge was admitted and
+	// the WAF passed it. The row is deleted through the same service afterwards.
+	name := "guard-charge-normal-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	t.Cleanup(func() {
+		req, err := http.NewRequest(http.MethodDelete, base+guardTable+"?name="+url.QueryEscape("$eq."+name), nil)
+		if err != nil {
+			t.Logf("cleanup of %q: %v", name, err)
+			return
+		}
+		req.Header.Set("X-Forwarded-For", "198.51.100.150")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Logf("cleanup of %q: %v", name, err)
+			return
+		}
+		_ = resp.Body.Close()
+	})
+	got := guardPost(t, base, guardTable, "198.51.100.150", "application/json", `{"name":"`+name+`"}`)
+	require.Equal(t, http.StatusCreated, got.status, got.body)
+
+	// About 8 KiB of short distinct keys ({"a0":1,"a1":1,...}), the shape that
+	// costs the WAF the most per byte. Expect no budget refusal and no WAF
+	// block; pREST itself rejects the unknown columns, which is its usual answer.
+	var keys strings.Builder
+	keys.WriteString(`{"a0":1`)
+	for i := 1; keys.Len() < guardMaxBodyBytes-16; i++ {
+		keys.WriteString(`,"a` + strconv.Itoa(i) + `":1`)
+	}
+	keys.WriteString("}")
+	require.LessOrEqual(t, keys.Len(), guardMaxBodyBytes)
+	got = guardPost(t, base, guardTable, "198.51.100.151", "application/json", keys.String())
+	require.NotEqual(t, http.StatusRequestEntityTooLarge, got.status, got.body)
+	require.NotEqual(t, http.StatusServiceUnavailable, got.status, got.body)
+	require.NotContains(t, got.body, "Suspicious activity detected")
+	for _, refusal := range budgetRefusals {
+		require.NotContains(t, got.body, refusal)
+	}
+}
+
 // Addresses whose ban would lock out the operator are never banned: loopback
 // (X-Forwarded-For 127.0.0.1) and a trusted proxy (an all-trusted chain
 // resolves to its leftmost hop, 10.9.9.9). Both stay at 400 past the threshold.
@@ -407,21 +455,30 @@ func guardMalformedChunkedPost(t *testing.T, base, clientIP string) guardRespons
 	return guardResponse{status: resp.StatusCode, body: string(body)}
 }
 
-// An inspection failure (unreadable body) is answered by the guard: the
-// enforcing service fails closed with 500, the passive one hands the request
-// to the application, which answers without the guard's message.
+// An unreadable body is refused by the body-limit layer, which sits in front of
+// the guard and buffers the body on the first read. It answers 400 before the
+// guard inspects anything or any SQL runs, in enforcing and passive mode alike
+// (fail closed), so neither the guard's message nor the insert handler's
+// appears.
 func TestGuard_InspectionFailure(t *testing.T) {
-	t.Run("enforcing service fails closed with 500", func(t *testing.T) {
-		// Malformed chunked body: expect the guard's 500 "Security check failed".
+	t.Run("enforcing service refuses the unreadable body with 400", func(t *testing.T) {
+		// Malformed chunked body: the body layer fails to read it and answers 400
+		// "could not read request body" before the guard runs, so the guard's
+		// 500 "Security check failed" is never produced.
 		got := guardMalformedChunkedPost(t, helpers.GuardServerURL(t), "198.51.100.130")
-		require.Equal(t, http.StatusInternalServerError, got.status, got.body)
-		require.Contains(t, got.body, "Security check failed")
+		require.Equal(t, http.StatusBadRequest, got.status, got.body)
+		require.Contains(t, got.body, "could not read request body")
+		require.NotContains(t, got.body, "Security check failed")
+		require.NotContains(t, got.body, "could not perform InsertInTables")
 	})
-	t.Run("passive service lets the request reach the application", func(t *testing.T) {
-		// Same request: the guard logs and continues, so the insert handler is
-		// the one that reports the unreadable body.
+	t.Run("passive service refuses it the same way", func(t *testing.T) {
+		// Same request: passive mode only changes what the guard does with its
+		// verdict. The body layer still fails first, so the request is refused
+		// with 400 before inspection and never reaches the insert handler.
 		got := guardMalformedChunkedPost(t, helpers.GuardPassiveServerURL(t), "198.51.100.131")
-		require.Contains(t, got.body, "could not perform InsertInTables", got.body)
+		require.Equal(t, http.StatusBadRequest, got.status, got.body)
+		require.Contains(t, got.body, "could not read request body", got.body)
+		require.NotContains(t, got.body, "could not perform InsertInTables")
 		require.NotContains(t, got.body, "Security check failed")
 		require.NotContains(t, got.body, "Suspicious activity detected")
 	})

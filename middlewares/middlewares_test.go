@@ -1,12 +1,18 @@
 package middlewares
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,11 +20,14 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
+	"github.com/prest/prest/v2/requestbudget"
 
+	"github.com/clbanning/mxj/j2x"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/gorilla/mux"
 	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/negroni/v3"
 	"github.com/vmihailenco/msgpack/v5"
@@ -1281,3 +1290,303 @@ func TestJwtMiddleware_CacheKeyPerUser(t *testing.T) {
 	require.NotEqual(t, keyFor("alice"), keyFor("bob"))
 	require.Equal(t, keyFor("alice"), keyFor("alice"))
 }
+
+// legacyRenderFormat is a copy of renderFormat as it was before plan v7, the
+// reference the new render path must match byte for byte.
+func legacyRenderFormat(w http.ResponseWriter, recorder *httptest.ResponseRecorder, format string) {
+	for key := range recorder.Header() {
+		w.Header().Set(key, recorder.Header().Get(key))
+	}
+	byt, _ := io.ReadAll(recorder.Body)
+	if recorder.Code >= 400 {
+		trimmed := strings.TrimSpace(string(byt))
+		if json.Valid([]byte(trimmed)) {
+			byt = []byte(trimmed)
+		} else {
+			m := map[string]string{"error": trimmed}
+			byt, _ = json.MarshalIndent(m, "", "\t")
+		}
+	} else if format == rowsRenderer || format == columnsRenderer {
+		byt = renderTable(byt, format == columnsRenderer)
+	}
+	switch format {
+	case "xml":
+		xmldata, err := j2x.JsonToXml(byt)
+		if err != nil {
+			http.Error(w, fmt.Sprintf(ErrXMLBadRequest, err.Error()), http.StatusBadRequest)
+			return
+		}
+		xmlStr := fmt.Sprintf("<objects>%s</objects>", string(xmldata))
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(recorder.Code)
+		w.Write([]byte(xmlStr))
+	case csvRenderer:
+		if recorder.Code < 400 {
+			if out, ok := renderCSV(byt); ok {
+				w.Header().Set("Content-Type", csvContentType)
+				w.WriteHeader(recorder.Code)
+				w.Write(out)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(recorder.Code)
+		w.Write(byt)
+	case msgpackRenderer:
+		if packed, ok := renderMsgpack(byt); ok {
+			w.Header().Set("Content-Type", msgpackContentType)
+			w.WriteHeader(recorder.Code)
+			w.Write(packed)
+			return
+		}
+		fallthrough
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(recorder.Code)
+		w.Write(byt)
+	}
+}
+
+// legacyHandlerSet is HandlerSet as it was before plan v7.
+func legacyHandlerSet(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	format := r.URL.Query().Get("_renderer")
+	recorder := httptest.NewRecorder()
+	next(negroni.NewResponseWriter(recorder), r)
+	legacyRenderFormat(w, recorder, format)
+}
+
+// fakeReserver stands for the body layer's charger: it records the reserve
+// HandlerSet takes and releases.
+type fakeReserver struct {
+	mu       sync.Mutex
+	reserved int64
+	peak     int64
+	releases []int64
+}
+
+func (f *fakeReserver) Charge(int64) error { return nil }
+
+func (f *fakeReserver) ReserveAfterBody(n int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reserved += n
+	f.peak = max(f.peak, f.reserved)
+}
+
+func (f *fakeReserver) ReleaseReserve(keep int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reserved = min(f.reserved, max(keep, 0))
+	f.releases = append(f.releases, keep)
+}
+
+// discardWriter is a server writer that keeps only the status and a count.
+type discardWriter struct {
+	header http.Header
+	code   int
+	n      int
+}
+
+func (d *discardWriter) Header() http.Header         { return d.header }
+func (d *discardWriter) WriteHeader(code int)        { d.code = code }
+func (d *discardWriter) Write(p []byte) (int, error) { d.n += len(p); return len(p), nil }
+
+var allRenderers = []string{"", "xml", msgpackRenderer, csvRenderer, rowsRenderer, columnsRenderer}
+
+type renderShape struct {
+	body   []byte
+	status int
+}
+
+// renderShapes returns the worst-case response shapes of size bytes or less.
+func renderShapes(size int) map[string]renderShape {
+	nested := strings.Repeat("[", 1000) + strings.Repeat("]", 1000)
+	nests := []string{}
+	for (len(nests)+1)*(len(nested)+1)+1 <= size {
+		nests = append(nests, nested)
+	}
+	if len(nests) == 0 {
+		depth := max((size-2)/2, 1)
+		nests = append(nests, strings.Repeat("[", depth)+strings.Repeat("]", depth))
+	}
+	repeat := func(item string) []byte {
+		n := max((size-1)/(len(item)+1), 1)
+		return []byte("[" + strings.TrimSuffix(strings.Repeat(item+",", n), ",") + "]")
+	}
+	return map[string]renderShape{
+		"array of 0":                       {jsonArray(size), http.StatusOK},
+		"array of {}":                      {repeat(`{}`), http.StatusOK},
+		"objects with 1-char keys":         {repeat(`{"a":0}`), http.StatusOK},
+		"nested arrays of depth 1000":      {[]byte("[" + strings.Join(nests, ",") + "]"), http.StatusOK},
+		"one long string":                  {[]byte(`{"s":"` + strings.Repeat("x", size-8) + `"}`), http.StatusOK},
+		"a non-JSON error body with a 500": {bytes.Repeat([]byte("e"), size), http.StatusInternalServerError},
+	}
+}
+
+// renderAlloc returns the least TotalAlloc, over three runs, of HandlerSet's
+// work after a body-carrying handler wrote shape.
+func renderAlloc(t *testing.T, shape renderShape, format string) uint64 {
+	t.Helper()
+	var best uint64 = 1 << 62
+	for range 3 {
+		var before, after runtime.MemStats
+		req := httptest.NewRequest(http.MethodPost, "/?_renderer="+format, nil)
+		req = req.WithContext(requestbudget.With(req.Context(), &fakeReserver{}))
+		out := &discardWriter{header: http.Header{}}
+		HandlerSet().ServeHTTP(out, req, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(shape.status)
+			_, _ = w.Write(shape.body)
+			runtime.ReadMemStats(&before)
+		})
+		runtime.ReadMemStats(&after)
+		best = min(best, after.TotalAlloc-before.TotalAlloc)
+		require.NotZero(t, out.code, "rendered a response")
+	}
+	return best
+}
+
+// The post-handler work of HandlerSet for a body-carrying request allocates
+// at most renderReserve for a non-JSON renderer and jsonRenderBound for JSON
+// (C21). Runs alone: TotalAlloc is process-wide.
+func TestHandlerSetRenderBound(t *testing.T) {
+	for name, shape := range renderShapes(renderCap) {
+		require.LessOrEqual(t, len(shape.body), renderCap, name)
+		for _, format := range allRenderers {
+			bound := uint64(renderReserve)
+			if format == "" {
+				bound = jsonRenderBound
+			}
+			got := renderAlloc(t, shape, format)
+			t.Logf("%-34s %-9q post-handler alloc %9d bytes (bound %d)", name, format, got, bound)
+			assert.LessOrEqual(t, got, bound, "%s with renderer %q", name, format)
+		}
+	}
+}
+
+// For responses up to renderCap the body-carrying path renders exactly what
+// HandlerSet rendered before plan v7, for every renderer and status; a
+// bodiless request takes the old path whatever its size (C21).
+func TestHandlerSetSmallResponsesUnchanged(t *testing.T) {
+	t.Parallel()
+
+	bodies := map[string][]byte{
+		"rows":            []byte(`[{"id":1,"name":"a"},{"id":2,"name":"b"}]`),
+		"an object":       []byte(`{"id":1,"tags":["x","y"]}`),
+		"a JSON error":    []byte("{\"error\":\"boom\"}\n"),
+		"text":            []byte("plain failure text\n"),
+		"empty":           nil,
+		"near the cap":    jsonArray(renderCap),
+		"not an xml root": []byte(`"just a string"`),
+	}
+	statuses := []int{http.StatusOK, http.StatusBadRequest, http.StatusInternalServerError}
+	handler := func(body []byte, status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Handler", "1")
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(status)
+			_, _ = w.Write(body)
+		}
+	}
+	serve := func(h func(http.ResponseWriter, *http.Request, http.HandlerFunc), req *http.Request, next http.HandlerFunc) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h(negroni.NewResponseWriter(rec), req, next)
+		return rec
+	}
+	for name, body := range bodies {
+		require.LessOrEqual(t, len(body), renderCap)
+		for _, status := range statuses {
+			for _, format := range allRenderers {
+				label := fmt.Sprintf("%s/%d/%q", name, status, format)
+				want := serve(legacyHandlerSet, httptest.NewRequest(http.MethodPost, "/?_renderer="+format, nil), handler(body, status))
+
+				charged := httptest.NewRequest(http.MethodPost, "/?_renderer="+format, nil)
+				res := &fakeReserver{}
+				charged = charged.WithContext(requestbudget.With(charged.Context(), res))
+				got := serve(HandlerSet().ServeHTTP, charged, handler(body, status))
+
+				assert.Equal(t, want.Code, got.Code, label)
+				assert.Equal(t, want.Header(), got.Header(), label)
+				assert.Equal(t, want.Body.String(), got.Body.String(), label)
+				assert.Empty(t, got.Header().Get("Prest-Renderer-Fallback"), label)
+				if format != "" && format != "json" {
+					assert.Equal(t, int64(renderReserve), res.peak, "%s: a non-JSON renderer reserves", label)
+				} else {
+					assert.Zero(t, res.peak, "%s: JSON takes no reserve", label)
+				}
+				assert.LessOrEqual(t, res.reserved, int64(got.Body.Len()), "%s: only the output is kept", label)
+			}
+		}
+	}
+
+	t.Run("a bodiless request renders as before, above renderCap too", func(t *testing.T) {
+		t.Parallel()
+		big := []byte(`[{"a":` + string(jsonArray(4*renderCap)) + `}]`)
+		for _, format := range allRenderers {
+			for _, body := range [][]byte{big, bodies["rows"], bodies["text"]} {
+				want := serve(legacyHandlerSet, httptest.NewRequest(http.MethodGet, "/?_renderer="+format, nil), handler(body, http.StatusOK))
+				got := serve(HandlerSet().ServeHTTP, httptest.NewRequest(http.MethodGet, "/?_renderer="+format, nil), handler(body, http.StatusOK))
+				assert.Equal(t, want.Code, got.Code, format)
+				assert.Equal(t, want.Header(), got.Header(), format)
+				assert.Equal(t, want.Body.String(), got.Body.String(), format)
+			}
+		}
+	})
+
+	t.Run("a body-carrying response above renderCap passes through unchanged and is flushed", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range allRenderers {
+			big := jsonArray(renderCap + 1)
+			res := &fakeReserver{}
+			req := httptest.NewRequest(http.MethodPost, "/?_renderer="+format, nil)
+			req = req.WithContext(requestbudget.With(req.Context(), res))
+			rec := serve(HandlerSet().ServeHTTP, req, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Handler", "1")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write(big[:100])
+				w.(http.Flusher).Flush()
+				_, _ = w.Write(big[100:])
+				w.(http.Flusher).Flush()
+				w.WriteHeader(http.StatusTeapot)
+				w.Header().Set("X-Late", "ignored")
+			})
+			assert.Equal(t, http.StatusInternalServerError, rec.Code, format)
+			assert.True(t, rec.Flushed, format)
+			assert.Equal(t, "1", rec.Header().Get("X-Handler"), format)
+			assert.Empty(t, rec.Header().Get("X-Late"), format)
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"), format)
+			assert.True(t, bytes.Equal(big, rec.Body.Bytes()), format)
+			if format == "" {
+				assert.Empty(t, rec.Header().Get("Prest-Renderer-Fallback"))
+			} else {
+				assert.Equal(t, "json", rec.Header().Get("Prest-Renderer-Fallback"), format)
+			}
+			assert.Zero(t, res.reserved, "%s: the reserve is released at the switch", format)
+		}
+	})
+
+	t.Run("a handler that writes nothing gets an empty 200 JSON response", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req = req.WithContext(requestbudget.With(req.Context(), &fakeReserver{}))
+		rec := serve(HandlerSet().ServeHTTP, req, func(http.ResponseWriter, *http.Request) {})
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+		assert.Zero(t, rec.Body.Len())
+	})
+
+	t.Run("a charger that cannot reserve still renders", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/?_renderer=xml", nil)
+		req = req.WithContext(requestbudget.With(req.Context(), plainCharger{}))
+		rec := serve(HandlerSet().ServeHTTP, req, handler(bodies["rows"], http.StatusOK))
+		assert.Equal(t, "application/xml", rec.Header().Get("Content-Type"))
+		big := jsonArray(renderCap + 1)
+		rec = serve(HandlerSet().ServeHTTP, req, handler(big, http.StatusOK))
+		assert.Equal(t, "json", rec.Header().Get("Prest-Renderer-Fallback"))
+		assert.True(t, bytes.Equal(big, rec.Body.Bytes()))
+	})
+}
+
+type plainCharger struct{}
+
+func (plainCharger) Charge(int64) error { return nil }

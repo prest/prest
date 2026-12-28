@@ -1160,3 +1160,102 @@ func TestEffectiveMaxRows(t *testing.T) {
 	require.Equal(t, 10000, nilCfg.MaxRows())
 	require.Equal(t, 42, (&Prest{HTTPMaxRows: 42}).MaxRows())
 }
+func loadWithTOML(t *testing.T, toml string) (*Prest, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "prest.toml")
+	require.NoError(t, os.WriteFile(path, []byte(toml), 0o600))
+	t.Setenv("PREST_CONF", path)
+	return Load()
+}
+
+func TestBodyLimitConfig(t *testing.T) {
+	keys := []struct {
+		toml string
+		env  string
+	}{
+		{"max_body_bytes", "PREST_HTTP_MAX_BODY_BYTES"},
+		{"max_inflight_body_bytes", "PREST_HTTP_MAX_INFLIGHT_BODY_BYTES"},
+		{"read_timeout", "PREST_HTTP_READ_TIMEOUT"},
+		{"max_batch_records", "PREST_HTTP_MAX_BATCH_RECORDS"},
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(10485760), cfg.HTTPMaxBodyBytes)
+		require.Equal(t, int64(536870912), cfg.HTTPMaxInflightBodyBytes)
+		require.Equal(t, 60, cfg.HTTPReadTimeout)
+		require.Equal(t, 10000, cfg.HTTPMaxBatchRecords)
+	})
+
+	t.Run("toml", func(t *testing.T) {
+		cfg, err := loadWithTOML(t, "[http]\nmax_body_bytes = 1000\nmax_inflight_body_bytes = 5000\nread_timeout = 7\nmax_batch_records = 42\n")
+		require.NoError(t, err)
+		require.Equal(t, int64(1000), cfg.HTTPMaxBodyBytes)
+		require.Equal(t, int64(5000), cfg.HTTPMaxInflightBodyBytes)
+		require.Equal(t, 7, cfg.HTTPReadTimeout)
+		require.Equal(t, 42, cfg.HTTPMaxBatchRecords)
+	})
+
+	t.Run("env", func(t *testing.T) {
+		t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+		t.Setenv("PREST_HTTP_MAX_BODY_BYTES", "2000")
+		t.Setenv("PREST_HTTP_MAX_INFLIGHT_BODY_BYTES", "9000")
+		t.Setenv("PREST_HTTP_READ_TIMEOUT", "9")
+		t.Setenv("PREST_HTTP_MAX_BATCH_RECORDS", "11")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, int64(2000), cfg.HTTPMaxBodyBytes)
+		require.Equal(t, int64(9000), cfg.HTTPMaxInflightBodyBytes)
+		require.Equal(t, 9, cfg.HTTPReadTimeout)
+		require.Equal(t, 11, cfg.HTTPMaxBatchRecords)
+	})
+
+	for _, k := range keys {
+		for _, bad := range []string{"0", "-1", "abc", "1.5", "", "99999999999999999999"} {
+			t.Run("invalid "+k.env+"="+bad, func(t *testing.T) {
+				t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+				t.Setenv(k.env, bad)
+				cfg, err := Load()
+				require.ErrorIs(t, err, ErrInvalidHTTPLimit)
+				require.ErrorContains(t, err, "http."+k.toml)
+				require.Nil(t, cfg)
+			})
+		}
+	}
+
+	t.Run("out of range", func(t *testing.T) {
+		t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+		t.Setenv("PREST_HTTP_READ_TIMEOUT", "9223372036854775807")
+		_, err := Load()
+		require.ErrorIs(t, err, ErrInvalidHTTPLimit)
+
+		t.Setenv("PREST_HTTP_READ_TIMEOUT", "60")
+		t.Setenv("PREST_HTTP_MAX_BATCH_RECORDS", "2147483648")
+		_, err = Load()
+		require.ErrorIs(t, err, ErrInvalidHTTPLimit)
+	})
+
+	t.Run("toml invalid", func(t *testing.T) {
+		_, err := loadWithTOML(t, "[http]\nmax_body_bytes = \"abc\"\n")
+		require.ErrorIs(t, err, ErrInvalidHTTPLimit)
+	})
+
+	t.Run("inflight below body cap", func(t *testing.T) {
+		t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+		t.Setenv("PREST_HTTP_MAX_BODY_BYTES", "2000")
+		t.Setenv("PREST_HTTP_MAX_INFLIGHT_BODY_BYTES", "1999")
+		cfg, err := Load()
+		require.ErrorIs(t, err, ErrInvalidHTTPLimit)
+		require.ErrorContains(t, err, "http.max_inflight_body_bytes")
+		require.Nil(t, cfg)
+	})
+
+	t.Run("default inflight below raised body cap", func(t *testing.T) {
+		t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+		t.Setenv("PREST_HTTP_MAX_BODY_BYTES", "1073741824")
+		_, err := Load()
+		require.ErrorIs(t, err, ErrInvalidHTTPLimit)
+	})
+}

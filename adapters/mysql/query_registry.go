@@ -65,7 +65,7 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 	b, ok := rowbudget.FromContext(ctx)
 	if !ok {
 		query += fmt.Sprintf(" LIMIT %d", a.cfg.MaxRows())
-		return listQueries(ctx, db, query, args)
+		return a.listQueries(ctx, db, query, args)
 	}
 	granted, err := b.Reserve(a.cfg.MaxRows())
 	if err != nil {
@@ -73,7 +73,11 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 	}
 	if granted == 0 {
 		var found bool
-		if err := execQueryRow(ctx, db, "SELECT EXISTS ("+query+")", args...).Scan(&found); err != nil {
+		row, err := a.execQueryRow(ctx, db, "SELECT EXISTS ("+query+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		if err := row.Scan(&found); err != nil {
 			return nil, fmt.Errorf("list queries: %w", err)
 		}
 		if found {
@@ -83,14 +87,8 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 	}
 	query = "SELECT q.*, COUNT(*) OVER () AS prest_total FROM (" + query + " LIMIT ?) AS q LIMIT ?"
 	args = append(args, granted+1, granted)
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		_ = b.Settle(granted, 0)
-		return nil, fmt.Errorf("list queries: %w", err)
-	}
-	defer rows.Close()
 	var total int
-	out, err := scanStoredQueries(rows, &total)
+	out, err := a.listQueries(ctx, db, query, args, &total)
 	if err != nil {
 		_ = b.Settle(granted, 0)
 		return nil, err
@@ -101,13 +99,16 @@ func (a *Adapter) ListQueries(ctx context.Context, databaseAlias, location strin
 	return out, nil
 }
 
-func listQueries(ctx context.Context, db queryer, query string, args []any) ([]querystore.StoredQuery, error) {
+func (a *Adapter) listQueries(ctx context.Context, db queryer, query string, args []any, extra ...any) ([]querystore.StoredQuery, error) {
+	if err := a.chargeSend(ctx, query, args); err != nil {
+		return nil, err
+	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list queries: %w", err)
 	}
 	defer rows.Close()
-	return scanStoredQueries(rows)
+	return scanStoredQueries(rows, extra...)
 }
 
 func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name string) (querystore.StoredQuery, error) {
@@ -124,6 +125,9 @@ func (a *Adapter) GetQuery(ctx context.Context, databaseAlias, location, name st
 		FROM %s WHERE database_alias = ? AND location = ? AND name = ?`, qTable)
 	var lastErr error
 	for _, alias := range queryLookupAliases(databaseAlias) {
+		if err := a.chargeSend(ctx, query, []any{alias, location, name}); err != nil {
+			return querystore.StoredQuery{}, err
+		}
 		rows, err := db.QueryContext(ctx, query, alias, location, name)
 		if err != nil {
 			return querystore.StoredQuery{}, fmt.Errorf("get query: %w", err)
@@ -198,12 +202,16 @@ ON DUPLICATE KEY UPDATE
   delete_sql = new.delete_sql,
   description = new.description,
   updated_at = CURRENT_TIMESTAMP(6)`, qTable)
-	_, err = db.ExecContext(ctx, stmt,
+	args := []any{
 		query.DatabaseAlias, query.Location, query.Name,
 		nullString(query.ReadSQL), nullString(query.WriteSQL),
 		nullString(query.UpdateSQL), nullString(query.DeleteSQL),
 		nullString(query.Description), nullString(query.CreatedBy),
-	)
+	}
+	if err = a.chargeSend(ctx, stmt, args); err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return fmt.Errorf("upsert query: %w", err)
 	}
@@ -222,9 +230,12 @@ func (a *Adapter) DeleteQuery(ctx context.Context, databaseAlias, location, name
 	if err != nil {
 		return err
 	}
-	res, err := db.ExecContext(ctx,
-		fmt.Sprintf(`DELETE FROM %s WHERE database_alias = ? AND location = ? AND name = ?`, qTable),
-		databaseAlias, location, name)
+	stmt := fmt.Sprintf(`DELETE FROM %s WHERE database_alias = ? AND location = ? AND name = ?`, qTable)
+	args := []any{databaseAlias, location, name}
+	if err = a.chargeSend(ctx, stmt, args); err != nil {
+		return err
+	}
+	res, err := db.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return fmt.Errorf("delete query: %w", err)
 	}

@@ -3,7 +3,6 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -48,7 +47,7 @@ func (a *Adapter) insert(ctx context.Context, tx *sql.Tx, query string, params .
 			}
 		}()
 	}
-	res, err := execStmt(ctx, tx, query, params...)
+	res, err := a.execStmt(ctx, tx, query, params...)
 	if err != nil {
 		return scanErr(err)
 	}
@@ -66,9 +65,10 @@ func (a *Adapter) insert(ctx context.Context, tx *sql.Tx, query string, params .
 }
 
 func (a *Adapter) insertedObject(ctx context.Context, tx *sql.Tx, query string, params []any, res sql.Result) ([]byte, error) {
+	charge := readBackCharge(ctx)
 	schema, table, cols, err := parseInsert(query)
 	if err != nil {
-		return insertedFallback(cols, params, res)
+		return insertedFallback(cols, params, res, charge)
 	}
 	pks, err := a.primaryKeys(ctx, tx, schema, table)
 	if err != nil {
@@ -76,18 +76,25 @@ func (a *Adapter) insertedObject(ctx context.Context, tx *sql.Tx, query string, 
 	}
 	where, args, ok := pkWhere(pks, cols, params, res)
 	if !ok {
-		return insertedFallback(cols, params, res)
+		return insertedFallback(cols, params, res, charge)
 	}
 	q := fmt.Sprintf("SELECT * FROM %s.%s WHERE %s LIMIT 1", mustQuote(schema), mustQuote(table), where)
-	rows, err := execQuery(ctx, tx, q, args...)
+	rows, err := a.execQuery(ctx, tx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanJSONObject(rows)
+	return scanJSONObjectCharged(rows, charge)
 }
 
-func insertedFallback(cols []string, params []any, res sql.Result) ([]byte, error) {
+func fallbackRowsCost(rows, cols int) int64 {
+	return int64(rows)*(readRowCost+readColumnCost*int64(cols+1)) + readAllocBound(8*int64(rows))
+}
+
+func insertedFallback(cols []string, params []any, res sql.Result, charge func(int64) error) ([]byte, error) {
+	if err := charge(fallbackRowsCost(1, len(cols))); err != nil {
+		return nil, err
+	}
 	obj := map[string]any{}
 	for i, col := range cols {
 		if i < len(params) {
@@ -99,7 +106,7 @@ func insertedFallback(cols []string, params []any, res sql.Result) ([]byte, erro
 			obj["last_insert_id"] = id
 		}
 	}
-	return json.Marshal(obj)
+	return chargeMarshal(obj, charge)
 }
 
 func parseInsert(query string) (schema, table string, cols []string, err error) {
@@ -145,7 +152,7 @@ func (a *Adapter) primaryKeys(ctx context.Context, tx *sql.Tx, schema, table str
 	}
 	a.pkMu.Unlock()
 
-	rows, err := tx.QueryContext(ctx, statements.PKColumns, schema, table)
+	rows, err := a.execQuery(ctx, tx, statements.PKColumns, schema, table)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +166,11 @@ func (a *Adapter) primaryKeys(ctx context.Context, tx *sql.Tx, schema, table str
 	}
 	if len(cols) == 0 && schema != "" {
 		var one int64
-		err = tx.QueryRowContext(ctx, statements.TableExists, schema, table).Scan(&one)
+		row, rerr := a.execQueryRow(ctx, tx, statements.TableExists, schema, table)
+		if rerr != nil {
+			return nil, rerr
+		}
+		err = row.Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: %s.%s", dberr.ErrRelationNotFound, schema, table)
 		}
@@ -278,10 +289,10 @@ func (a *Adapter) update(ctx context.Context, tx *sql.Tx, query string, params .
 		whereArgs = params[setN:]
 	}
 	maxRows := a.cfg.MaxRows()
-	if err = checkMatchCount(ctx, tx, table, whereSQL, maxRows, whereArgs); err != nil {
+	if err = a.checkMatchCount(ctx, tx, table, whereSQL, maxRows, whereArgs); err != nil {
 		return scanErr(err)
 	}
-	keyRows, err := execQuery(ctx, tx, pkForUpdateSQL(pks, table, whereSQL, maxRows), whereArgs...)
+	keyRows, err := a.execQuery(ctx, tx, pkForUpdateSQL(pks, table, whereSQL, maxRows), whereArgs...)
 	if err != nil {
 		return scanErr(err)
 	}
@@ -295,7 +306,7 @@ func (a *Adapter) update(ctx context.Context, tx *sql.Tx, query string, params .
 		err = closeErr
 		return scanErr(err)
 	}
-	if _, err = execStmt(ctx, tx, stmt, params...); err != nil {
+	if _, err = a.execStmt(ctx, tx, stmt, params...); err != nil {
 		return scanErr(err)
 	}
 	if len(tuples) == 0 {
@@ -308,11 +319,11 @@ func (a *Adapter) update(ctx context.Context, tx *sql.Tx, query string, params .
 	}
 	pred, predArgs := pkPredicate(pks, tuples)
 	sel := fmt.Sprintf("SELECT %s FROM %s WHERE %s", returning, table, pred)
-	rows, err := execQuery(ctx, tx, sel, predArgs...)
+	rows, err := a.execQuery(ctx, tx, sel, predArgs...)
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, _, err := scanJSONArray(rows, maxRows)
+	buf, _, err := scanJSONArrayCharged(rows, maxRows, readBackCharge(ctx))
 	closeErr = rows.Close()
 	if err != nil {
 		return scanErr(err)
@@ -364,14 +375,18 @@ func lockedSelectSQL(cols, table, whereSQL string, maxRows int) string {
 	return sel + fmt.Sprintf(" LIMIT %d FOR UPDATE", maxRows)
 }
 
-func checkMatchCount(ctx context.Context, tx *sql.Tx, table, whereSQL string, maxRows int, args []any) error {
+func (a *Adapter) checkMatchCount(ctx context.Context, tx *sql.Tx, table, whereSQL string, maxRows int, args []any) error {
 	q := "SELECT COUNT(*) FROM " + table
 	if whereSQL != "" {
 		q += " WHERE " + whereSQL
 	}
 	q += " FOR UPDATE"
 	var n int64
-	if err := execQueryRow(ctx, tx, q, args...).Scan(&n); err != nil {
+	row, err := a.execQueryRow(ctx, tx, q, args...)
+	if err != nil {
+		return err
+	}
+	if err := row.Scan(&n); err != nil {
 		return err
 	}
 	if n > int64(maxRows) {
@@ -459,19 +474,19 @@ func (a *Adapter) delete(ctx context.Context, tx *sql.Tx, query string, params .
 	_, whereSQL := splitWhere(stmt)
 	table := deleteTable(stmt)
 	maxRows := a.cfg.MaxRows()
-	if err = checkMatchCount(ctx, tx, table, whereSQL, maxRows, params); err != nil {
+	if err = a.checkMatchCount(ctx, tx, table, whereSQL, maxRows, params); err != nil {
 		return scanErr(err)
 	}
-	rows, err := execQuery(ctx, tx, lockedSelectSQL(returning, table, whereSQL, maxRows), params...)
+	rows, err := a.execQuery(ctx, tx, lockedSelectSQL(returning, table, whereSQL, maxRows), params...)
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, _, err := scanJSONArray(rows, maxRows)
+	buf, _, err := scanJSONArrayCharged(rows, maxRows, noCharge)
 	rows.Close()
 	if err != nil {
 		return scanErr(err)
 	}
-	if _, err = execStmt(ctx, tx, stmt, params...); err != nil {
+	if _, err = a.execStmt(ctx, tx, stmt, params...); err != nil {
 		return scanErr(err)
 	}
 	if ownTx {
@@ -511,7 +526,7 @@ func (a *Adapter) batchInsert(ctx context.Context, query string, params ...any) 
 	if err != nil {
 		return scanErr(err)
 	}
-	res, err := execStmt(ctx, tx, query, params...)
+	res, err := a.execStmt(ctx, tx, query, params...)
 	if err != nil {
 		_ = tx.Rollback()
 		return scanErr(err)
@@ -524,13 +539,18 @@ func (a *Adapter) batchInsert(ctx context.Context, query string, params ...any) 
 			return scanErr(err)
 		}
 	}
+	charge := readBackCharge(ctx)
 	schema, table, cols, perr := parseInsert(query)
 	var buf []byte
 	if perr == nil {
-		buf, err = a.batchImages(ctx, tx, schema, table, cols, params, res, inc)
+		buf, err = a.batchImages(ctx, tx, schema, table, cols, params, res, inc, charge)
+	}
+	if errors.Is(err, errReadBackCharge) || errors.Is(err, errSendCharge) {
+		_ = tx.Rollback()
+		return scanErr(err)
 	}
 	if err != nil || buf == nil {
-		buf, err = batchFallback(cols, params, res, inc)
+		buf, err = batchFallback(cols, params, res, inc, charge)
 	}
 	if err != nil {
 		_ = tx.Rollback()
@@ -542,7 +562,7 @@ func (a *Adapter) batchInsert(ctx context.Context, query string, params ...any) 
 	return scanBuf(buf, nil, true)
 }
 
-func (a *Adapter) batchImages(ctx context.Context, tx *sql.Tx, schema, table string, cols []string, params []any, res sql.Result, inc int64) ([]byte, error) {
+func (a *Adapter) batchImages(ctx context.Context, tx *sql.Tx, schema, table string, cols []string, params []any, res sql.Result, inc int64, charge func(int64) error) ([]byte, error) {
 	if len(cols) == 0 {
 		return nil, fmt.Errorf("no columns")
 	}
@@ -591,28 +611,31 @@ func (a *Adapter) batchImages(ctx context.Context, tx *sql.Tx, schema, table str
 		ph[i] = "?"
 	}
 	q := fmt.Sprintf("SELECT * FROM %s.%s WHERE %s IN (%s) LIMIT %d", mustQuote(schema), mustQuote(table), mustQuote(pk.name), strings.Join(ph, ","), len(args))
-	rows, err := execQuery(ctx, tx, q, args...)
+	rows, err := a.execQuery(ctx, tx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	buf, _, err := scanJSONArray(rows, len(args))
+	buf, _, err := scanJSONArrayCharged(rows, len(args), charge)
 	return buf, err
 }
 
-func batchFallback(cols []string, params []any, res sql.Result, inc int64) ([]byte, error) {
+func batchFallback(cols []string, params []any, res sql.Result, inc int64, charge func(int64) error) ([]byte, error) {
 	if len(cols) == 0 {
 		n := int64(0)
 		if res != nil {
 			n, _ = res.RowsAffected()
 		}
-		return json.Marshal([]map[string]int64{{"rows_affected": n}})
+		return chargeMarshal([]map[string]int64{{"rows_affected": n}}, charge)
 	}
 	var last int64
 	if res != nil {
 		last, _ = res.LastInsertId()
 	}
 	n := len(params) / len(cols)
+	if err := charge(fallbackRowsCost(n, len(cols))); err != nil {
+		return nil, err
+	}
 	out := make([]map[string]any, 0, n)
 	for row := 0; row < n; row++ {
 		obj := map[string]any{}
@@ -631,7 +654,7 @@ func batchFallback(cols []string, params []any, res sql.Result, inc int64) ([]by
 	if out == nil {
 		out = []map[string]any{}
 	}
-	return json.Marshal(out)
+	return chargeMarshal(out, charge)
 }
 
 func autoIncrementStep(ctx context.Context, tx *sql.Tx) (int64, error) {

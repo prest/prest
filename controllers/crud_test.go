@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,16 +14,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/mux"
 	"github.com/prest/prest/v2/access"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/cache"
+	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/buntdb"
@@ -1798,6 +1803,55 @@ func TestCRUDHandler_BatchInsert_InvalidPath(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "invalid identifier")
 }
 
+// A builder that refuses the batch with *batchvalues.LimitError gets 413 with
+// the fixed JSON message, and no insert is executed on either batch method.
+func TestBatchInsertRecordCap(t *testing.T) {
+	t.Parallel()
+
+	for _, method := range []string{"", "copy"} {
+		t.Run("method="+method, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+
+			limit := &batchvalues.LimitError{Kind: batchvalues.KindRecords, Max: 3}
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			builder.EXPECT().ParseBatchInsertRequest(gomock.Any()).Return("", "", nil, limit)
+
+			// No EXPECT on the executor or SQL builder: any insert call fails the test.
+			h := NewCRUDHandler(Deps{
+				Perms: permsAllowAll(ctrl), Builder: builder, DB: mockDatabaseRegistry(ctrl),
+				SQL: mockgen.NewMockSQLBuilder(ctrl), Executor: mockgen.NewMockQueryExecutor(ctrl),
+			})
+			req := crudRequest(http.MethodPost, "/prest-test/public/test", testTableVars)
+			if method != "" {
+				req.Header.Set("Prest-Batch-Method", method)
+			}
+			rec := httptest.NewRecorder()
+			h.BatchInsert(rec, req)
+
+			require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+			require.JSONEq(t, `{"error":"batch exceeds the limit of 3 records"}`, rec.Body.String())
+		})
+	}
+}
+
+// A wrapped limit error is still recognised, and a cell refusal maps the same way.
+func TestBatchInsertCellCapWrapped(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+
+	limit := fmt.Errorf("parse: %w", &batchvalues.LimitError{Kind: batchvalues.KindCells, Max: 300})
+	builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+	builder.EXPECT().ParseBatchInsertRequest(gomock.Any()).Return("", "", nil, limit)
+
+	h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, DB: mockDatabaseRegistry(ctrl)})
+	rec := httptest.NewRecorder()
+	h.BatchInsert(rec, crudRequest(http.MethodPost, "/prest-test/public/test", testTableVars))
+
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+	require.JSONEq(t, `{"error":"batch exceeds the limit of 300 cells (records x columns)"}`, rec.Body.String())
+}
+
 func TestCRUDHandler_BatchInsert_ParseError(t *testing.T) {
 	t.Parallel()
 
@@ -2160,6 +2214,42 @@ func TestCRUDHandler_Update_UnscopedAllowedByConfig(t *testing.T) {
 	h.Update(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// A record over the column cap is a size refusal on Insert and Update too:
+// 413 with the fixed message, and nothing is executed.
+func TestInsertUpdateColumnCap(t *testing.T) {
+	t.Parallel()
+	limit := &batchvalues.LimitError{Kind: batchvalues.KindColumns, Max: batchvalues.MaxColumns}
+	want := fmt.Sprintf(`{"error":"record exceeds the limit of %d columns"}`, batchvalues.MaxColumns)
+
+	t.Run("insert", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+		builder.EXPECT().ParseInsertRequest(gomock.Any()).Return("", "", nil, limit)
+		h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, DB: mockDatabaseRegistry(ctrl),
+			Executor: mockgen.NewMockQueryExecutor(ctrl)})
+		rec := httptest.NewRecorder()
+		h.Insert(rec, crudRequest(http.MethodPost, "/prest-test/public/test", testTableVars))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, want, rec.Body.String())
+	})
+
+	t.Run("update", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+		builder.EXPECT().SetByRequest(gomock.Any(), 1).Return("", nil, limit)
+		h := NewCRUDHandler(Deps{Perms: permsAllowAll(ctrl), Builder: builder, DB: mockDatabaseRegistry(ctrl),
+			Executor: mockgen.NewMockQueryExecutor(ctrl)})
+		rec := httptest.NewRecorder()
+		h.Update(rec, crudRequest(http.MethodPatch, "/prest-test/public/test", testTableVars))
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+		require.JSONEq(t, want, rec.Body.String())
+	})
 }
 
 func TestCRUDHandler_Update_SetByRequestError(t *testing.T) {
@@ -2882,4 +2972,418 @@ func TestCRUDHandler_Delete_ReturningFiltered(t *testing.T) {
 			require.Equal(t, tc.want, rec.Body.String())
 		})
 	}
+}
+
+// recordingCharger records every charge a request makes, and which of them came
+// after the executor returned. A positive limit refuses a charge that would take
+// the total past it, like the in-flight body budget.
+type recordingCharger struct {
+	mu       sync.Mutex
+	limit    int64
+	total    int64
+	calls    []int64
+	late     []int64
+	returned bool
+}
+
+func (c *recordingCharger) Charge(n int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, n)
+	if c.returned {
+		c.late = append(c.late, n)
+	}
+	if c.limit > 0 && c.total+n > c.limit {
+		return requestbudget.ErrExhausted
+	}
+	c.total += n
+	return nil
+}
+
+func (c *recordingCharger) executorReturned() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.returned = true
+}
+
+func (c *recordingCharger) snapshot() (calls, late []int64, total int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]int64(nil), c.calls...), append([]int64(nil), c.late...), c.total
+}
+
+// answerScanner is a write answer as an executor returns it.
+type answerScanner struct {
+	body []byte
+	err  error
+}
+
+func (s answerScanner) Scan(interface{}) (int, error) { return 0, s.err }
+func (s answerScanner) Bytes() []byte                 { return s.body }
+func (s answerScanner) Err() error                    { return s.err }
+
+type writeExec func(ctx context.Context, sql string, params ...interface{}) adapters.Scanner
+
+// S101: when field rules filter a write answer, the filter's copy is reserved
+// through the request charger while the executor runs, so a refusal reaches
+// the adapter inside its transaction (rolled back) and nothing is charged or
+// refused once the write has returned.
+func TestFilteredWriteReservesInTx(t *testing.T) {
+	const (
+		answer   = `[{"id":1,"name":"x","role":"admin"}]`
+		filtered = `[{"name":"x"}]`
+	)
+	n := int64(len(answer))
+
+	ops := []struct {
+		name   string
+		status int
+		setup  func(*mockgen.MockRequestQueryBuilder, *mockgen.MockSQLBuilder, *mockgen.MockQueryExecutor, writeExec)
+		call   func(*CRUDHandler, http.ResponseWriter, *http.Request)
+		req    func() *http.Request
+	}{
+		{"insert", http.StatusCreated, func(b *mockgen.MockRequestQueryBuilder, s *mockgen.MockSQLBuilder, e *mockgen.MockQueryExecutor, write writeExec) {
+			b.EXPECT().ParseInsertRequest(gomock.Any()).Return(`"name"`, "$1", []interface{}{"x"}, nil)
+			s.EXPECT().InsertSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`INSERT`)
+			e.EXPECT().InsertCtx(gomock.Any(), `INSERT`, "x").DoAndReturn(write)
+		}, (*CRUDHandler).Insert, func() *http.Request {
+			return crudRequestBody(http.MethodPost, "/prest-test/public/test", `{"name":"x"}`, testTableVars)
+		}},
+		{"batch insert", http.StatusCreated, func(b *mockgen.MockRequestQueryBuilder, s *mockgen.MockSQLBuilder, e *mockgen.MockQueryExecutor, write writeExec) {
+			b.EXPECT().ParseBatchInsertRequest(gomock.Any()).Return(`"name"`, "($1)", []interface{}{"x"}, nil)
+			s.EXPECT().InsertSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`INSERT`)
+			e.EXPECT().BatchInsertValuesCtx(gomock.Any(), `INSERT`, "x").DoAndReturn(write)
+		}, (*CRUDHandler).BatchInsert, func() *http.Request {
+			return crudRequestBody(http.MethodPost, "/prest-test/public/test", `[{"name":"x"}]`, testTableVars)
+		}},
+		{"update", http.StatusOK, func(b *mockgen.MockRequestQueryBuilder, s *mockgen.MockSQLBuilder, e *mockgen.MockQueryExecutor, write writeExec) {
+			b.EXPECT().SetByRequest(gomock.Any(), 1).Return(`name=$1`, []interface{}{"x"}, nil)
+			b.EXPECT().WhereByRequest(gomock.Any(), 2).Return("name=$2", []interface{}{"x"}, nil)
+			b.EXPECT().ReturningByRequest(gomock.Any()).Return(`*`, nil)
+			s.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`UPDATE`)
+			e.EXPECT().UpdateCtx(gomock.Any(), `UPDATE WHERE name=$2 RETURNING *`, "x", "x").DoAndReturn(write)
+		}, (*CRUDHandler).Update, func() *http.Request {
+			return crudRequestBody(http.MethodPatch, "/prest-test/public/test?name=x&_returning=*", `{"name":"x"}`, testTableVars)
+		}},
+	}
+
+	cases := []struct {
+		description string
+		read        []string
+		charger     bool
+		limit       int64
+		// wantCalls is what the request's charger sees from the executor.
+		wantCalls func() []int64
+		admitted  bool
+		wantBody  string
+		// sameCharger: the executor's context carries the request's own
+		// charger (or none), unwrapped.
+		sameCharger bool
+	}{
+		{"(a) field rules reserve the filter copy with the answer charge", []string{"name"}, true, 0,
+			func() []int64 { return []int64{n + filterChargeBound(n)} }, true, filtered, false},
+		{"(b) a refused reservation fails the write inside the executor", []string{"name"}, true, n,
+			func() []int64 { return []int64{n + filterChargeBound(n)} }, false, "", false},
+		{"(c) no field rules leave the charger unwrapped", []string{"*"}, true, 0,
+			func() []int64 { return []int64{n} }, true, answer, true},
+		{"(c) no charger in the context installs none", []string{"name"}, false, 0,
+			func() []int64 { return nil }, true, filtered, true},
+	}
+
+	for _, op := range ops {
+		for _, tc := range cases {
+			t.Run(op.name+"/"+tc.description, func(t *testing.T) {
+				t.Parallel()
+				ctrl := gomock.NewController(t)
+
+				rc := &recordingCharger{limit: tc.limit}
+				var (
+					execErr     error
+					seen        requestbudget.Charger
+					seenCharger bool
+				)
+				write := func(ctx context.Context, _ string, _ ...interface{}) adapters.Scanner {
+					defer rc.executorReturned()
+					seen, seenCharger = requestbudget.Lookup(ctx)
+					// The adapters charge their answer once, in full, inside the write.
+					execErr = requestbudget.From(ctx).Charge(n)
+					if execErr != nil {
+						return answerScanner{err: execErr}
+					}
+					return answerScanner{body: []byte(answer)}
+				}
+
+				builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+				sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+				executor := mockgen.NewMockQueryExecutor(ctrl)
+				op.setup(builder, sqlBuilder, executor, write)
+				h := NewCRUDHandler(Deps{
+					Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: requestcolumns.RequestColumns{Columns: []string{"name"}}},
+					SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+					Perms: permsFor(ctrl, []string{"*"}, tc.read, true),
+				})
+				req := op.req()
+				if tc.charger {
+					req = req.WithContext(requestbudget.With(req.Context(), rc))
+				}
+				rec := httptest.NewRecorder()
+				op.call(h, rec, req)
+
+				calls, late, total := rc.snapshot()
+				require.Equal(t, tc.wantCalls(), calls, "charges seen during the write")
+				require.Empty(t, late, "(d) nothing is charged after the executor returns")
+				if tc.admitted {
+					require.NoError(t, execErr)
+					require.Equal(t, op.status, rec.Code)
+					require.Equal(t, tc.wantBody, rec.Body.String())
+				} else {
+					require.ErrorIs(t, execErr, requestbudget.ErrExhausted, "the executor sees the refusal and rolls back")
+					require.Zero(t, total, "the refused reservation holds nothing")
+					require.False(t, rec.Code >= 200 && rec.Code < 300, "no 2xx after a refused write, got %d", rec.Code)
+				}
+				if tc.sameCharger {
+					require.Equal(t, tc.charger, seenCharger)
+					if tc.charger {
+						require.Same(t, rc, seen)
+					}
+				} else {
+					require.True(t, seenCharger)
+				}
+			})
+		}
+	}
+
+	// A DELETE answer is stored rows: its executor charges nothing, so the
+	// filter copy is unreserved and is filtered as today, never refused (S102).
+	t.Run("delete with RETURNING charges nothing and is filtered as today", func(t *testing.T) {
+		t.Parallel()
+		ctrl := gomock.NewController(t)
+		rc := &recordingCharger{limit: 1}
+
+		builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+		builder.EXPECT().WhereByRequest(gomock.Any(), 1).Return("name=$1", []interface{}{"x"}, nil)
+		builder.EXPECT().ReturningByRequest(gomock.Any()).Return(`*`, nil)
+		sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+		sqlBuilder.EXPECT().DeleteSQL(gomock.Any(), gomock.Any(), gomock.Any()).Return(`DELETE FROM test`)
+		executor := mockgen.NewMockQueryExecutor(ctrl)
+		executor.EXPECT().DeleteCtx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(context.Context, string, ...interface{}) adapters.Scanner {
+				defer rc.executorReturned()
+				return answerScanner{body: []byte(answer)}
+			})
+		h := NewCRUDHandler(Deps{
+			Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: requestcolumns.RequestColumns{Columns: []string{"name"}}},
+			SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+			Perms: permsFor(ctrl, []string{"*"}, []string{"name"}, true),
+		})
+		req := crudRequestBody(http.MethodDelete, "/prest-test/public/test?name=x&_returning=*", ``, testTableVars)
+		req = req.WithContext(requestbudget.With(req.Context(), rc))
+		rec := httptest.NewRecorder()
+		h.Delete(rec, req)
+
+		calls, _, _ := rc.snapshot()
+		require.Empty(t, calls)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, filtered, rec.Body.String())
+	})
+}
+
+// pgAllocBound mirrors the postgres adapters' rowAllocBound: n + n/4 + 16 up to
+// 32 KiB, n + 8 KiB above.
+func pgAllocBound(n int) int64 {
+	if n <= 32<<10 {
+		return int64(n + n/4 + 16)
+	}
+	return int64(n + 8<<10)
+}
+
+// pgRowCharge is collectAnswer's charge per row: the scanned row and its kept
+// copy.
+func pgRowCharge(n int) int64 { return 2 * pgAllocBound(n) }
+
+// markingRecorder is a recordingCharger with the body layer's transient mark:
+// a transient charge raises the mark and charges only the rise, so its total
+// is the request's peak as bodyState counts it.
+type markingRecorder struct {
+	*recordingCharger
+	markMu sync.Mutex
+	mark   int64
+}
+
+func (m *markingRecorder) ChargeTransient(n int64) error {
+	m.markMu.Lock()
+	defer m.markMu.Unlock()
+	if n <= m.mark {
+		return nil
+	}
+	if err := m.Charge(n - m.mark); err != nil {
+		return err
+	}
+	m.mark = n
+	return nil
+}
+
+// nearCapRun is one run of a near-cap filtered write: the answer, the request's
+// peak charge, the charge before the executor ran, and the executor's own
+// charges (their sum and the largest).
+type nearCapRun struct {
+	rec         *httptest.ResponseRecorder
+	ran         bool
+	total       int64
+	beforeExec  int64
+	execSum     int64
+	execLargest int64
+}
+
+func (r *nearCapRun) execCharge(charge func(int64) error, n int64) error {
+	if err := charge(n); err != nil {
+		return err
+	}
+	r.execSum += n
+	r.execLargest = max(r.execLargest, n)
+	return nil
+}
+
+// requireNearCapAdmitted runs the write at the default in-flight budget and
+// requires it admitted, with the filter reserved once: above the executor's own
+// charges the request pays exactly one filter reserve, for the largest of them.
+// It then runs the write again with a budget one byte below the measured need
+// and requires a refusal, so the need is what the budget really holds.
+func requireNearCapAdmitted(t *testing.T, run func(t *testing.T, limit int64) nearCapRun, admitted int) {
+	t.Helper()
+	got := run(t, config.DefaultHTTPMaxInflightBodyBytes)
+	t.Logf("measured need %d bytes (%.1f MiB); executor charged %d, filter reserve %d",
+		got.total, float64(got.total)/(1<<20), got.execSum, got.total-got.beforeExec-got.execSum)
+	require.Equal(t, admitted, got.rec.Code, "%.200s", got.rec.Body.String())
+	require.NotContains(t, got.rec.Body.String(), "role")
+	require.True(t, got.ran, "the executor ran")
+	require.Equal(t, filterChargeBound(got.execLargest), got.total-got.beforeExec-got.execSum,
+		"the filter is reserved once, for the largest executor charge")
+
+	below := run(t, got.total-1)
+	require.NotEqual(t, admitted, below.rec.Code, "a budget below the measured need refuses")
+	require.Contains(t, below.rec.Body.String(), "request budget exhausted")
+}
+
+// Normal writes stay admitted: a field-restricted write whose body is near the
+// 10 MiB body cap fits the default in-flight budget, because the filter is
+// reserved once, for the answer (about 1.25x), not for every adapter charge.
+// The executors charge as the postgres adapters do (rows, encoding, final
+// buffer); the builders charge the decode of the body; the request has already
+// been charged for the body as read, and its body reports its length, as the
+// body-limit middleware's does; the recorder keeps the decoder windows as a
+// transient mark, as bodyState does.
+func TestFilteredWriteNearBodyCapAdmitted(t *testing.T) {
+	// Parallel: every run has its own recorder and mocks; nothing reads
+	// process-wide memory.
+	t.Parallel()
+	big := strings.Repeat("v", 64<<10)
+
+	t.Run("batch insert of 9.5 MiB", func(t *testing.T) {
+		t.Parallel()
+		const rows = 152
+		records := make([]string, rows)
+		answerRows := make([]string, rows)
+		for i := range records {
+			records[i] = `{"name":"` + big + `"}`
+			answerRows[i] = fmt.Sprintf(`{"id":%d,"name":"%s","role":"user"}`, i+1, big)
+		}
+		body := "[" + strings.Join(records, ",") + "]"
+		answer := "[" + strings.Join(answerRows, ",") + "]"
+		require.Greater(t, len(body), 9<<20)
+
+		run := func(t *testing.T, limit int64) nearCapRun {
+			ctrl := gomock.NewController(t)
+			rc := &markingRecorder{recordingCharger: &recordingCharger{limit: limit}}
+			require.NoError(t, rc.Charge(int64(len(body))))
+			var out nearCapRun
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			// AnyTimes: the run one byte below the need may stop before any of them.
+			builder.EXPECT().ParseBatchInsertRequest(gomock.Any()).DoAndReturn(
+				func(r *http.Request) (string, string, []interface{}, error) {
+					return `"name"`, "($1)", []interface{}{"x"}, requestbudget.From(r.Context()).Charge(pgAllocBound(len(body)))
+				}).AnyTimes()
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			sqlBuilder.EXPECT().InsertSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`INSERT`).AnyTimes()
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().BatchInsertValuesCtx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, _ string, _ ...interface{}) adapters.Scanner {
+					out.ran = true
+					_, _, out.beforeExec = rc.snapshot()
+					charge := requestbudget.From(ctx).Charge
+					for _, row := range answerRows {
+						if err := out.execCharge(charge, pgRowCharge(len(row))); err != nil {
+							return answerScanner{err: err}
+						}
+					}
+					if err := out.execCharge(charge, int64(len(answer)+len(answer)/8)); err != nil {
+						return answerScanner{err: err}
+					}
+					return answerScanner{body: []byte(answer)}
+				}).AnyTimes()
+			h := NewCRUDHandler(Deps{
+				Builder: builder, SQL: sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+				Perms: permsFor(ctrl, []string{"name"}, []string{"id", "name"}, true),
+			})
+			req := crudRequestBody(http.MethodPost, "/prest-test/public/test", body, testTableVars)
+			req.Body = lenBody{bytes.NewReader([]byte(body))}
+			req = req.WithContext(requestbudget.With(req.Context(), rc))
+			out.rec = httptest.NewRecorder()
+			h.BatchInsert(out.rec, req)
+			_, _, out.total = rc.snapshot()
+			return out
+		}
+		requireNearCapAdmitted(t, run, http.StatusCreated)
+	})
+
+	t.Run("update RETURNING with a 9.5 MiB value", func(t *testing.T) {
+		t.Parallel()
+		value := strings.Repeat(big, 152)
+		body := `{"name":"` + value + `"}`
+		answer := `[{"id":1,"name":"` + value + `","role":"user"}]`
+
+		run := func(t *testing.T, limit int64) nearCapRun {
+			ctrl := gomock.NewController(t)
+			rc := &markingRecorder{recordingCharger: &recordingCharger{limit: limit}}
+			require.NoError(t, rc.Charge(int64(len(body))))
+			var out nearCapRun
+			builder := mockgen.NewMockRequestQueryBuilder(ctrl)
+			// AnyTimes: the run one byte below the need may stop before any of them.
+			builder.EXPECT().SetByRequest(gomock.Any(), 1).DoAndReturn(
+				func(r *http.Request, _ int) (string, []interface{}, error) {
+					return `name=$1`, []interface{}{"x"}, requestbudget.From(r.Context()).Charge(pgAllocBound(len(body)))
+				}).AnyTimes()
+			builder.EXPECT().WhereByRequest(gomock.Any(), 2).Return("name=$2", []interface{}{"x"}, nil).AnyTimes()
+			builder.EXPECT().ReturningByRequest(gomock.Any()).Return(`*`, nil).AnyTimes()
+			sqlBuilder := mockgen.NewMockSQLBuilder(ctrl)
+			sqlBuilder.EXPECT().UpdateSQL(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(`UPDATE`).AnyTimes()
+			executor := mockgen.NewMockQueryExecutor(ctrl)
+			executor.EXPECT().UpdateCtx(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, _ string, _ ...interface{}) adapters.Scanner {
+					out.ran = true
+					_, _, out.beforeExec = rc.snapshot()
+					charge := requestbudget.From(ctx).Charge
+					// chargedReturning: the row by type, the encoding, then its copy.
+					for _, n := range []int64{128 + 3*112 + pgAllocBound(len(value)) + 16, int64(len(answer) + len(answer)/8), pgAllocBound(len(answer))} {
+						if err := out.execCharge(charge, n); err != nil {
+							return answerScanner{err: err}
+						}
+					}
+					return answerScanner{body: []byte(answer)}
+				}).AnyTimes()
+			h := NewCRUDHandler(Deps{
+				Builder: listerBuilder{MockRequestQueryBuilder: builder, refs: requestcolumns.RequestColumns{Columns: []string{"name"}}},
+				SQL:     sqlBuilder, Executor: executor, DB: mockDatabaseRegistry(ctrl),
+				Perms: permsFor(ctrl, []string{"name"}, []string{"id", "name"}, true),
+			})
+			req := crudRequestBody(http.MethodPatch, "/prest-test/public/test?name=x&_returning=*", body, testTableVars)
+			req.Body = lenBody{bytes.NewReader([]byte(body))}
+			req = req.WithContext(requestbudget.With(req.Context(), rc))
+			out.rec = httptest.NewRecorder()
+			h.Update(out.rec, req)
+			_, _, out.total = rc.snapshot()
+			return out
+		}
+		requireNearCapAdmitted(t, run, http.StatusOK)
+	})
 }

@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,11 +17,19 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
+	"github.com/prest/prest/v2/requestbudget"
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/urfave/negroni/v3"
+)
+
+const (
+	renderCap            = 1 << 10
+	renderReserve        = 8 << 20
+	jsonRenderBound      = 256 << 10
+	rendererFallbackName = "Prest-Renderer-Fallback"
 )
 
 var (
@@ -48,11 +57,117 @@ func HandlerSet() negroni.Handler {
 			return
 		}
 		format := r.URL.Query().Get("_renderer")
-		recorder := httptest.NewRecorder()
-		negroniResp := negroni.NewResponseWriter(recorder)
-		next(negroniResp, r)
-		renderFormat(w, recorder, format)
+		charger, charged := requestbudget.Lookup(r.Context())
+		if !charged {
+			recorder := httptest.NewRecorder()
+			negroniResp := negroni.NewResponseWriter(recorder)
+			next(negroniResp, r)
+			renderFormat(w, recorder.Header(), recorder.Code, recorder.Body.Bytes(), format)
+			return
+		}
+		reserver, _ := charger.(requestbudget.Reserver)
+		if reserver != nil && rendersNonJSON(format) {
+			reserver.ReserveAfterBody(renderReserve)
+		}
+		buf := &renderBuffer{w: w, format: format, reserver: reserver, header: http.Header{}, code: http.StatusOK}
+		next(negroni.NewResponseWriter(buf), r)
+		if buf.passing {
+			return
+		}
+		renderFormat(&releasingWriter{ResponseWriter: w, reserver: reserver}, buf.header, buf.code, buf.body.Bytes(), format)
 	})
+}
+
+func rendersNonJSON(format string) bool {
+	switch format {
+	case "xml", msgpackRenderer, csvRenderer, rowsRenderer, columnsRenderer:
+		return true
+	}
+	return false
+}
+
+type renderBuffer struct {
+	w           http.ResponseWriter
+	format      string
+	reserver    requestbudget.Reserver
+	header      http.Header
+	code        int
+	wroteHeader bool
+	body        bytes.Buffer
+	passing     bool
+}
+
+func (b *renderBuffer) Header() http.Header {
+	return b.header
+}
+
+func (b *renderBuffer) WriteHeader(code int) {
+	if b.wroteHeader {
+		return
+	}
+	b.wroteHeader = true
+	b.code = code
+}
+
+func (b *renderBuffer) Write(p []byte) (int, error) {
+	if b.passing {
+		return b.w.Write(p)
+	}
+	if b.body.Len()+len(p) <= renderCap {
+		return b.body.Write(p)
+	}
+	if err := b.passThrough(); err != nil {
+		return 0, err
+	}
+	return b.w.Write(p)
+}
+
+func (b *renderBuffer) passThrough() error {
+	b.passing = true
+	if b.reserver != nil {
+		b.reserver.ReleaseReserve(0)
+	}
+	h := b.w.Header()
+	for key := range b.header {
+		h.Set(key, b.header.Get(key))
+	}
+	h.Set("Content-Type", "application/json")
+	if rendersNonJSON(b.format) {
+		h.Set(rendererFallbackName, "json")
+	}
+	b.w.WriteHeader(b.code)
+	prefix := b.body.Bytes()
+	b.body = bytes.Buffer{}
+	if len(prefix) == 0 {
+		return nil
+	}
+	_, err := b.w.Write(prefix)
+	return err
+}
+
+func (b *renderBuffer) Flush() {
+	if !b.passing {
+		return
+	}
+	if f, ok := b.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+type releasingWriter struct {
+	http.ResponseWriter
+	reserver requestbudget.Reserver
+	released bool
+}
+
+func (r *releasingWriter) Write(p []byte) (int, error) {
+	if !r.released {
+		r.released = true
+		if r.reserver != nil {
+			r.reserver.ReleaseReserve(int64(len(p)))
+		}
+	}
+	return r.ResponseWriter.Write(p)
 }
 
 // AuthSettings holds auth middleware configuration.

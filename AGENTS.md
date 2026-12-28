@@ -77,7 +77,8 @@ Integration targets need Docker.
 | `adapters/mock/`, `adapters/mockgen/` | Hand-written adapter mock and generated port mocks |
 | `registry/` | Adapter registry implementation |
 | `querystore/`, `scriptsource/`, `requestcolumns/` | Value types the ports name |
-| `dberr/`, `batchvalues/`, `requestquery/` | Shared adapter helpers: database errors, batch default values, `_join` and `_groupby` request parsing |
+| `dberr/`, `batchvalues/`, `requestquery/` | Shared adapter helpers: database errors, batch default values and limits, `_join` and `_groupby` request parsing |
+| `requestbudget/` | Request-scoped charger for the in-flight request-body memory budget, installed by the body-limit middleware and used by decoders |
 | `scanner/`, `access/` | Result scanning and table access rules used by the engines |
 | `cache/`, `plugins/` | Response cache and runtime plugins |
 | `integration/` | Docker and network end-to-end tests |

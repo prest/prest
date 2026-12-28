@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/logsafe"
@@ -28,6 +29,7 @@ type CRUDHandler struct {
 	cache    ResponseCacher
 
 	allowUnscopedWrites bool
+	maxBatchRecords     int
 }
 
 func (h *CRUDHandler) ports(r *http.Request) (builder adapters.RequestQueryBuilder, sql adapters.SQLBuilder, executor adapters.QueryExecutor, perms adapters.PermissionsChecker, db adapters.DatabaseRegistry) {
@@ -46,6 +48,10 @@ func (h *CRUDHandler) bound(r *http.Request) *CRUDHandler {
 
 // NewCRUDHandler creates a CRUDHandler.
 func NewCRUDHandler(deps Deps) *CRUDHandler {
+	maxBatchRecords := deps.MaxBatchRecords
+	if maxBatchRecords <= 0 {
+		maxBatchRecords = config.DefaultHTTPMaxBatchRecords
+	}
 	return &CRUDHandler{
 		builder:  deps.Builder,
 		sql:      deps.SQL,
@@ -55,6 +61,7 @@ func NewCRUDHandler(deps Deps) *CRUDHandler {
 		cache:    deps.Cache,
 
 		allowUnscopedWrites: deps.AllowUnscopedWrites,
+		maxBatchRecords:     maxBatchRecords,
 	}
 }
 
@@ -260,6 +267,9 @@ func (h *CRUDHandler) Insert(w http.ResponseWriter, r *http.Request) {
 	}
 
 	names, placeholders, values, err := h.builder.ParseInsertRequest(r)
+	if writeBatchLimit(w, err) {
+		return
+	}
 	if err != nil {
 		err = fmt.Errorf("could not perform InsertInTables: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
@@ -270,13 +280,14 @@ func (h *CRUDHandler) Insert(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
+	ctx, res := reserveFilter(ctx, r, all)
 
 	sc := h.executor.InsertCtx(ctx, sql, values...)
 	if err = sc.Err(); err != nil {
 		writeStatementError(w, err, schema, table, "relation does not exist: ", "could not perform InsertInTables: ")
 		return
 	}
-	writeFiltered(w, http.StatusCreated, sc.Bytes(), readable, all)
+	writeFiltered(w, http.StatusCreated, sc.Bytes(), readable, all, res)
 }
 
 func batchRecordCount(names, placeholders string, values []interface{}) int {
@@ -334,6 +345,9 @@ func (h *CRUDHandler) BatchInsert(w http.ResponseWriter, r *http.Request) {
 	}
 
 	names, placeholders, values, err := h.builder.ParseBatchInsertRequest(r)
+	if writeBatchLimit(w, err) {
+		return
+	}
 	if err != nil {
 		err = fmt.Errorf("could not perform BatchInsertInTables: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
@@ -346,6 +360,7 @@ func (h *CRUDHandler) BatchInsert(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
+	ctx, res := reserveFilter(ctx, r, all)
 
 	var sc adapters.Scanner
 	method := r.Header.Get("Prest-Batch-Method")
@@ -359,7 +374,7 @@ func (h *CRUDHandler) BatchInsert(w http.ResponseWriter, r *http.Request) {
 		writeStatementError(w, err, schema, table, "relation does not exist: ", "could not perform BatchInsertInTables: ")
 		return
 	}
-	writeFiltered(w, http.StatusCreated, sc.Bytes(), readable, all)
+	writeFiltered(w, http.StatusCreated, sc.Bytes(), readable, all, res)
 }
 
 // Delete performs a DELETE on a table.
@@ -426,13 +441,14 @@ func (h *CRUDHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
+	ctx, res := reserveFilter(ctx, r, all)
 
 	sc := h.executor.DeleteCtx(ctx, sql, values...)
 	if err = sc.Err(); err != nil {
 		writeStatementError(w, err, schema, table, "relation does not exist: ", "could not perform DeleteFromTable: ")
 		return
 	}
-	writeFiltered(w, http.StatusOK, sc.Bytes(), readable, all)
+	writeFiltered(w, http.StatusOK, sc.Bytes(), readable, all, res)
 }
 
 // Update performs an UPDATE on a table.
@@ -466,6 +482,9 @@ func (h *CRUDHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setSyntax, values, err := h.builder.SetByRequest(r, 1)
+	if writeBatchLimit(w, err) {
+		return
+	}
 	if err != nil {
 		err = fmt.Errorf("could not perform UPDATE: %v", err)
 		jsonError(w, err.Error(), http.StatusBadRequest)
@@ -512,13 +531,14 @@ func (h *CRUDHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
+	ctx, res := reserveFilter(ctx, r, all)
 
 	sc := h.executor.UpdateCtx(ctx, sql, values...)
 	if err = sc.Err(); err != nil {
 		writeStatementError(w, err, schema, table, "", "")
 		return
 	}
-	writeFiltered(w, http.StatusOK, sc.Bytes(), readable, all)
+	writeFiltered(w, http.StatusOK, sc.Bytes(), readable, all, res)
 }
 
 // rejectUnscopedWrite writes 400 and returns true when a DELETE/PUT/PATCH has

@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -182,6 +183,11 @@ func (h *guardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, next ht
 	if h.waf != nil {
 		verdict, err := h.inspect(r)
 		switch {
+		case errors.As(err, new(*guardBodyError)):
+			slog.Error("guard request inspection failed, body unreadable, refusing", "passive", h.passive, "err", err)
+			status, message := guardBodyRefusal(err)
+			writeGuardResponse(w, status, message)
+			return
 		case err != nil && h.passive:
 			slog.Error("guard request inspection failed", "passive", true, "err", err)
 		case err != nil:

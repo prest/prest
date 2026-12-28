@@ -86,7 +86,7 @@ func (a *Adapter) scriptWrite(ctx context.Context, query string, params []any) a
 		if guardBare(ctx, db, text) != nil {
 			continue
 		}
-		err := countScript(ctx, db, text, params)
+		err := a.countScript(ctx, db, text, params)
 		if err == nil {
 			buf, merr := json.Marshal(map[string]int64{"rows_affected": 0})
 			return scanBuf(buf, merr, false)
@@ -116,17 +116,25 @@ func unpreparable(err error) bool {
 	return unboundableErrors[n] || n == 1295
 }
 
-func countScript(ctx context.Context, db queryer, query string, params []any) error {
-	var n int64
-	err := execQueryRow(ctx, db, scriptCountSQL(query, ""), params...).Scan(&n)
+func (a *Adapter) countScript(ctx context.Context, db queryer, query string, params []any) error {
+	err := a.scanCount(ctx, db, scriptCountSQL(query, ""), params)
 	if mysqlErrorNumber(err) == 1060 {
-		names, nerr := metadataColumns(ctx, db, query, params)
+		names, nerr := a.metadataColumns(ctx, db, query, params)
 		if nerr != nil {
 			return nerr
 		}
-		err = execQueryRow(ctx, db, scriptCountSQL(query, columnList(len(names))), params...).Scan(&n)
+		err = a.scanCount(ctx, db, scriptCountSQL(query, columnList(len(names))), params)
 	}
 	return err
+}
+
+func (a *Adapter) scanCount(ctx context.Context, db queryer, query string, params []any) error {
+	row, err := a.execQueryRow(ctx, db, query, params...)
+	if err != nil {
+		return err
+	}
+	var n int64
+	return row.Scan(&n)
 }
 
 func trimTerminator(script string) (plain, cut string) {

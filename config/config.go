@@ -118,50 +118,54 @@ type PluginMiddleware struct {
 
 // Prest basic config
 type Prest struct {
-	AuthEnabled          bool
-	AuthMigrateOnStartup bool
-	AuthSchema           string
-	AuthTable            string
-	AuthUsername         string
-	AuthPassword         string
-	AuthEncrypt          string
-	AuthMetadata         []string
-	AuthType             string
-	AuthTokenTTL         time.Duration
-	HTTPHost             string // HTTPHost Declare which http address the PREST used
-	HTTPPort             int    // HTTPPort Declare which http port the PREST used
-	HTTPTimeout          int
-	HTTPMaxRows          int
-	HTTPAllowedHosts     []string // http.allowed_hosts: Host header values served; nil serves every host, empty non-nil serves none
-	HTTPRequestIDHeader  string   // http.request_id_header: canonical header carrying the request ID; empty disables request IDs
-	PGHost               string
-	PGPort               int
-	PGUser               string
-	PGPass               string
-	PGDatabase           string
-	AllowedDatabases     []string // pg.allowed_databases: extra databases on the [pg] host served without a registry
-	PGURL                string
-	PGSSLMode            string
-	PGSSLCert            string
-	PGSSLKey             string
-	PGSSLRootCert        string
-	PGTimezone           string // validated PostgreSQL session TimeZone; empty means the server default
-	PGApplicationName    string // pg.application_name: fallback application_name of pooled connections; empty disables
-	PGRequestSettings    bool   // pg.request_settings: run table and _QUERIES statements with the request's method, path, headers and JWT claims as transaction-local settings
-	ContextPath          string
-	PGMaxIdleConn        int
-	PGMaxOpenConn        int
-	PGConnTimeout        int
-	PGCache              bool
-	JWTKey               string
-	JWTAlgo              string
-	JWTWellKnownURL      string
-	JWTJWKS              string
-	JWTWhiteList         []string
-	JSONAggType          string
-	MigrationsPath       string
-	QueriesPath          string
-	QueriesConf          QueriesConf
+	AuthEnabled              bool
+	AuthMigrateOnStartup     bool
+	AuthSchema               string
+	AuthTable                string
+	AuthUsername             string
+	AuthPassword             string
+	AuthEncrypt              string
+	AuthMetadata             []string
+	AuthType                 string
+	AuthTokenTTL             time.Duration
+	HTTPHost                 string // HTTPHost Declare which http address the PREST used
+	HTTPPort                 int    // HTTPPort Declare which http port the PREST used
+	HTTPTimeout              int
+	HTTPMaxRows              int
+	HTTPMaxBodyBytes         int64
+	HTTPMaxInflightBodyBytes int64
+	HTTPReadTimeout          int
+	HTTPMaxBatchRecords      int
+	HTTPAllowedHosts         []string // http.allowed_hosts: Host header values served; nil serves every host, empty non-nil serves none
+	HTTPRequestIDHeader      string   // http.request_id_header: canonical header carrying the request ID; empty disables request IDs
+	PGHost                   string
+	PGPort                   int
+	PGUser                   string
+	PGPass                   string
+	PGDatabase               string
+	AllowedDatabases         []string // pg.allowed_databases: extra databases on the [pg] host served without a registry
+	PGURL                    string
+	PGSSLMode                string
+	PGSSLCert                string
+	PGSSLKey                 string
+	PGSSLRootCert            string
+	PGTimezone               string // validated PostgreSQL session TimeZone; empty means the server default
+	PGApplicationName        string // pg.application_name: fallback application_name of pooled connections; empty disables
+	PGRequestSettings        bool   // pg.request_settings: run table and _QUERIES statements with the request's method, path, headers and JWT claims as transaction-local settings
+	ContextPath              string
+	PGMaxIdleConn            int
+	PGMaxOpenConn            int
+	PGConnTimeout            int
+	PGCache                  bool
+	JWTKey                   string
+	JWTAlgo                  string
+	JWTWellKnownURL          string
+	JWTJWKS                  string
+	JWTWhiteList             []string
+	JSONAggType              string
+	MigrationsPath           string
+	QueriesPath              string
+	QueriesConf              QueriesConf
 	// authSchemaSet and queriesSchemaSet mean the operator set those keys.
 	// The viper default "public" is not explicit, so an explicit public stays.
 	authSchemaSet        bool
@@ -309,6 +313,7 @@ func setServerDefaults(v *viper.Viper) {
 	v.SetDefault("http.port", 3000)
 	v.SetDefault("http.timeout", 60)
 	v.SetDefault("http.max_rows", DefaultHTTPMaxRows)
+	setHTTPLimitDefaults(v)
 
 	v.SetDefault("json.agg.type", "jsonb_agg")
 
@@ -351,6 +356,9 @@ func Parse(v *viper.Viper, cfg *Prest, configPath string) error {
 		return err
 	}
 	parseHTTPConfig(v, cfg)
+	if err := parseHTTPLimits(v, cfg); err != nil {
+		return err
+	}
 	portFromEnv(cfg)
 	if err := parseDBConfig(v, cfg); err != nil {
 		return err

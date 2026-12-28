@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"github.com/prest/prest/v2/requestbudget"
 )
 
 const (
@@ -373,6 +375,11 @@ func (s *Stmt) cacheable(tx *sql.Tx, SQL string) bool {
 	return tx == nil && s.pgCache && s.cache != nil && len(SQL) <= maxCachedSQLLen
 }
 
+func (s *Stmt) cacheableFor(ctx context.Context, tx *sql.Tx, SQL string) bool {
+	_, hasBody := requestbudget.Lookup(ctx)
+	return !hasBody && s.cacheable(tx, SQL)
+}
+
 func prepareHeld(ctx context.Context, db *sqlx.DB, SQL string) (*sql.Stmt, func(), error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -409,7 +416,7 @@ func (p *postgres) acquireUncachedStmt(ctx context.Context, db *sqlx.DB, tx *sql
 
 func (p *postgres) acquireCachedStmt(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string) (*sql.Stmt, func(), error) {
 	s := p.getStmts()
-	if !s.cacheable(tx, SQL) {
+	if !s.cacheableFor(ctx, tx, SQL) {
 		return p.acquireUncachedStmt(ctx, db, tx, SQL)
 	}
 	stmt, release, err := s.cache.acquire(ctx, s, p.conn.CacheKeyForDB(db), db.DB, SQL, func(ctx context.Context) (*sql.Stmt, error) {
@@ -423,7 +430,7 @@ func (p *postgres) acquireCachedStmt(ctx context.Context, db *sqlx.DB, tx *sql.T
 
 func (p *postgres) acquireGuardedStmt(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bare, SQL string) (*sql.Stmt, func(), error) {
 	s := p.getStmts()
-	if s.cacheable(tx, SQL) {
+	if s.cacheableFor(ctx, tx, SQL) {
 		stmt, release, err := s.cache.acquire(ctx, s, p.conn.CacheKeyForDB(db), db.DB, SQL, func(ctx context.Context) (*sql.Stmt, error) {
 			if err := p.guardBare(ctx, db, nil, bare); err != nil {
 				return nil, err

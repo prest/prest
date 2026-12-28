@@ -2,14 +2,20 @@ package timescaledb
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"testing"
 
-	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/postgres"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/requestquery"
 	"github.com/stretchr/testify/require"
 )
@@ -250,4 +256,286 @@ func TestTimescaleStmtBounded(t *testing.T) {
 	}
 	require.Equal(t, 2, postgres.StmtCacheLenExported())
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TimescaleDB inherits ParseBatchInsertRequest from postgres, so the record cap
+// set on its config applies without a database.
+func TestBatchRecordCapInherited(t *testing.T) {
+	t.Parallel()
+	a := New(&config.Prest{HTTPMaxBatchRecords: 2})
+	req, err := http.NewRequest(http.MethodPost, "/", strings.NewReader(`[{"a":1},{"a":2},{"a":3}]`))
+	require.NoError(t, err)
+	_, _, values, err := a.ParseBatchInsertRequest(req)
+	var limitErr *batchvalues.LimitError
+	require.True(t, errors.As(err, &limitErr), "want *batchvalues.LimitError, got %v", err)
+	require.Equal(t, batchvalues.KindRecords, limitErr.Kind)
+	require.Equal(t, 2, limitErr.Max)
+	require.Nil(t, values)
+}
+
+const inheritedMaxRows = 10000
+
+// cappedInsert is the pattern of the capped statement an INSERT on table t is
+// wrapped in, and insertedRow the counted row it answers.
+func cappedInsert(insert string) string {
+	return regexp.QuoteMeta("WITH prest_insert AS (" + insert + ` RETURNING row_to_json("t") AS j)`)
+}
+
+func insertedRow(v string) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"n", "j"}).AddRow(int64(1), []byte(v))
+}
+
+// expectCappedRead expects the bare text of a read to be checked and closed,
+// then its capped aggregate to be prepared.
+func expectCappedRead(mock sqlmock.Sqlmock, q string) *sqlmock.ExpectedPrepare {
+	mock.ExpectPrepare("^" + regexp.QuoteMeta(q) + "$").WillBeClosed()
+	return mock.ExpectPrepare(regexp.QuoteMeta(fmt.Sprintf(
+		"SELECT json_agg(s.*) FROM (SELECT * FROM (%s) s LIMIT %d) s", q, inheritedMaxRows)))
+}
+
+// TimescaleDB inherits the postgres write path, so with pg.cache on its
+// insert, batch and update statements are closed after use and never cached,
+// while a repeated read is prepared once. The connect hook hands back a
+// sqlmock pool, so no database is opened. No t.Parallel: the hook is global.
+func TestBodyDerivedSQLNotCachedInherited(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	restore := postgres.SetDBConnectForTest(func(_, _ string) (*sqlx.DB, error) {
+		return sqlx.NewDb(db, "sqlmock"), nil
+	})
+	t.Cleanup(restore)
+
+	// One idle connection keeps sqlmock's single driver connection open.
+	a := New(&config.Prest{PGDatabase: "tsdb", PGCache: true, JSONAggType: "json_agg", PGMaxIdleConn: 1, PGMaxOpenConn: 1})
+	t.Cleanup(func() { postgres.ClearStmtExported(a.(*Adapter).Adapter) })
+	ctx := context.Background()
+
+	insertAB := `INSERT INTO "public"."t"("a","b") VALUES($1,$2)`
+	insertBA := `INSERT INTO "public"."t"("b","a") VALUES($1,$2)`
+	batch := `INSERT INTO "public"."t"("a") VALUES($1),($2)`
+	update := `UPDATE "public"."t" SET "a"=$1`
+
+	// Each write is prepared for its own call and closed once read; a write
+	// with an answer runs in its own adapter-owned transaction.
+	for _, sql := range []string{insertAB, insertBA, batch} {
+		mock.ExpectBegin()
+		mock.ExpectPrepare(cappedInsert(sql)).WillBeClosed().ExpectQuery().WillReturnRows(insertedRow(`{"a":1}`))
+		mock.ExpectCommit()
+	}
+	mock.ExpectBegin()
+	mock.ExpectPrepare(cappedInsert(batch)).WillBeClosed().ExpectQuery().WillReturnRows(insertedRow(`{"a":2}`))
+	mock.ExpectCommit()
+	mock.ExpectPrepare(regexp.QuoteMeta(update)).WillBeClosed().ExpectExec().WillReturnResult(sqlmock.NewResult(0, 1))
+	// The same read twice is prepared once.
+	selectPrep := expectCappedRead(mock, "SELECT 1")
+	selectPrep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+	selectPrep.ExpectQuery().WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+
+	require.NoError(t, a.InsertCtx(ctx, insertAB, 1, 2).Err())
+	require.NoError(t, a.InsertCtx(ctx, insertBA, 2, 1).Err())
+	require.NoError(t, a.BatchInsertValuesCtx(ctx, batch, 1, 2).Err())
+	require.NoError(t, a.BatchInsertValuesCtx(ctx, batch, 3, 4).Err())
+	require.NoError(t, a.UpdateCtx(ctx, update, 1).Err())
+	require.NoError(t, a.(adapters.QueryExecutor).Query("SELECT 1").Err())
+	require.NoError(t, a.(adapters.QueryExecutor).Query("SELECT 1").Err())
+
+	stmts := postgres.GetStmtExported(a.(*Adapter).Adapter)
+	require.NotNil(t, stmts)
+	cached := 0
+	for _, dbMap := range stmts.PrepareMap {
+		for sql := range dbMap {
+			cached++
+			require.NotContains(t, strings.ToUpper(sql), "INSERT")
+			require.NotContains(t, strings.ToUpper(sql), "UPDATE")
+		}
+	}
+	require.Equal(t, 1, cached, "only the read is cached")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type freeCharger struct{}
+
+func (freeCharger) Charge(int64) error { return nil }
+
+// TimescaleDB inherits the postgres read path, so during a request with a
+// body (one that carries a charger) a read is prepared per call, closed and
+// never cached, while the same read without a body is cached and reused.
+// No t.Parallel: the connect hook is global.
+func TestBodyRequestReadsNotCachedInherited(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	restore := postgres.SetDBConnectForTest(func(_, _ string) (*sqlx.DB, error) {
+		return sqlx.NewDb(db, "sqlmock"), nil
+	})
+	t.Cleanup(restore)
+
+	a := New(&config.Prest{PGDatabase: "tsdb", PGCache: true, JSONAggType: "json_agg", PGMaxIdleConn: 1, PGMaxOpenConn: 1})
+	t.Cleanup(func() { postgres.ClearStmtExported(a.(*Adapter).Adapter) })
+	bodyCtx := requestbudget.With(context.Background(), freeCharger{})
+	const q5 = "SELECT * FROM t LIMIT 5"
+	rows := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)) }
+
+	// Two body-request reads: each prepares its own statement and closes it.
+	expectCappedRead(mock, q5).WillBeClosed().ExpectQuery().WillReturnRows(rows())
+	expectCappedRead(mock, q5).WillBeClosed().ExpectQuery().WillReturnRows(rows())
+	// Two bodiless reads: one prepare, cached and reused.
+	cached := expectCappedRead(mock, q5)
+	cached.ExpectQuery().WillReturnRows(rows())
+	cached.ExpectQuery().WillReturnRows(rows())
+
+	q := a.(adapters.QueryExecutor)
+	require.NoError(t, q.QueryCtx(bodyCtx, q5).Err())
+	require.NoError(t, q.QueryCtx(bodyCtx, q5).Err())
+	countEntries := func() int {
+		n := 0
+		for _, dbMap := range postgres.GetStmtExported(a.(*Adapter).Adapter).PrepareMap {
+			n += len(dbMap)
+		}
+		return n
+	}
+	require.Zero(t, countEntries(), "a body request must leave no cache entry")
+
+	require.NoError(t, q.QueryCtx(context.Background(), q5).Err())
+	require.NoError(t, q.QueryCtx(context.Background(), q5).Err())
+	require.Equal(t, 1, countEntries())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+var errInheritedRefused = errors.New("answer refused")
+
+// totalCharger sums every charge and refuses any once refuse is set.
+type totalCharger struct {
+	total  int64
+	refuse bool
+}
+
+func (c *totalCharger) Charge(n int64) error {
+	c.total += n
+	if c.refuse {
+		return errInheritedRefused
+	}
+	return nil
+}
+
+// ChargeTransient admits the driver send charge, so this charger keeps
+// measuring the answer; TestSendChargeInherited covers the send charge.
+func (c *totalCharger) ChargeTransient(int64) error { return nil }
+
+// sendRecorder records the transient charges a request makes and refuses
+// them when refuse is set.
+type sendRecorder struct {
+	transient []int64
+	refuse    bool
+}
+
+func (c *sendRecorder) Charge(int64) error { return nil }
+
+func (c *sendRecorder) ChargeTransient(n int64) error {
+	c.transient = append(c.transient, n)
+	if c.refuse {
+		return requestbudget.ErrExhausted
+	}
+	return nil
+}
+
+// TimescaleDB inherits the postgres send charge (S108): an insert charges the
+// send bound of its params as a transient before the driver call, and a
+// refused charge rolls the write back with no driver call. No t.Parallel: the
+// connect hook is global.
+func TestSendChargeInherited(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	restore := postgres.SetDBConnectForTest(func(_, _ string) (*sqlx.DB, error) {
+		return sqlx.NewDb(db, "sqlmock"), nil
+	})
+	t.Cleanup(restore)
+
+	a := New(&config.Prest{PGDatabase: "tsdb", JSONAggType: "json_agg", PGMaxIdleConn: 1, PGMaxOpenConn: 1})
+	insert := `INSERT INTO "public"."t"("a") VALUES($1)`
+	pattern := cappedInsert(insert)
+	value := strings.Repeat("v", 1<<20)
+
+	// Admitted: one transient charge of the bound, then the insert commits.
+	mock.ExpectBegin()
+	mock.ExpectPrepare(pattern).WillBeClosed().ExpectQuery().WithArgs(value).
+		WillReturnRows(insertedRow(`{"a":1}`))
+	mock.ExpectCommit()
+	admit := &sendRecorder{}
+	sc := a.InsertCtx(requestbudget.With(context.Background(), admit), insert, value)
+	require.NoError(t, sc.Err())
+	require.Equal(t, []int64{postgres.SendBound([]any{value})}, admit.transient)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Refused: ErrExhausted, no query reaches the driver, and a rollback.
+	mock.ExpectBegin()
+	mock.ExpectPrepare(pattern).WillBeClosed()
+	mock.ExpectRollback()
+	sc = a.InsertCtx(requestbudget.With(context.Background(), &sendRecorder{refuse: true}), insert, value)
+	require.ErrorIs(t, sc.Err(), requestbudget.ErrExhausted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TimescaleDB inherits the postgres write answers (S95, S97, S51): the rows
+// an insert, a batch or an update with RETURNING give back are charged to the
+// request's budget inside a transaction the adapter owns, which commits when
+// the budget admits them and rolls back when it refuses. No t.Parallel: the
+// connect hook is global.
+func TestReturningChargedInherited(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	restore := postgres.SetDBConnectForTest(func(_, _ string) (*sqlx.DB, error) {
+		return sqlx.NewDb(db, "sqlmock"), nil
+	})
+	t.Cleanup(restore)
+
+	a := New(&config.Prest{PGDatabase: "tsdb", JSONAggType: "json_agg", PGMaxIdleConn: 1, PGMaxOpenConn: 1})
+	insert := `INSERT INTO "public"."t"("a") VALUES($1)`
+	update := `UPDATE "public"."t" SET "a"=$1 RETURNING *`
+	digits := strings.Repeat("9", 64<<10)
+	jsonRow := func() *sqlmock.Rows {
+		return insertedRow(`{"a":` + digits + `}`)
+	}
+	typedRow := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"n", "id", "a"}).AddRow(int64(1), int64(1), []byte(digits))
+	}
+	writes := []struct {
+		name    string
+		pattern string
+		rows    func() *sqlmock.Rows
+		run     func(ctx context.Context) adapters.Scanner
+		want    string
+	}{
+		{"insert", cappedInsert(insert), jsonRow,
+			func(ctx context.Context) adapters.Scanner { return a.InsertCtx(ctx, insert, 1) }, `{"a":` + digits + `}`},
+		{"batch", cappedInsert(insert), jsonRow,
+			func(ctx context.Context) adapters.Scanner { return a.BatchInsertValuesCtx(ctx, insert, 1) }, `[{"a":` + digits + `}]`},
+		{"update", regexp.QuoteMeta(update), typedRow,
+			func(ctx context.Context) adapters.Scanner { return a.UpdateCtx(ctx, update, 1) }, `[{"a":"` + digits + `","id":1}]`},
+	}
+	for _, w := range writes {
+		// A budget that admits the answer: the row is charged at least its
+		// size and the write commits with the answer unchanged.
+		mock.ExpectBegin()
+		mock.ExpectPrepare(w.pattern).WillBeClosed().ExpectQuery().WillReturnRows(w.rows())
+		mock.ExpectCommit()
+		admit := &totalCharger{}
+		sc := w.run(requestbudget.With(context.Background(), admit))
+		require.NoError(t, sc.Err(), w.name)
+		require.Equal(t, w.want, string(sc.Bytes()), w.name)
+		require.GreaterOrEqual(t, admit.total, int64(len(digits)), w.name)
+		require.NoError(t, mock.ExpectationsWereMet(), w.name)
+
+		// A budget that refuses: the refusal comes back and the write rolls
+		// back.
+		mock.ExpectBegin()
+		mock.ExpectPrepare(w.pattern).WillBeClosed().ExpectQuery().WillReturnRows(w.rows())
+		mock.ExpectRollback()
+		sc = w.run(requestbudget.With(context.Background(), &totalCharger{refuse: true}))
+		require.ErrorIs(t, sc.Err(), errInheritedRefused, w.name)
+		require.NoError(t, mock.ExpectationsWereMet(), w.name)
+	}
 }

@@ -738,6 +738,44 @@ func TestReturningByRequest_Branches(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidIdentifier)
 }
 
+func TestReturningByRequestDedup(t *testing.T) {
+	t.Parallel()
+
+	many := strings.Repeat("_returning=j&", 1664)
+	cases := []struct {
+		name  string
+		query string
+		want  string
+		bad   bool
+	}{
+		{"same column three times", "_returning=j&_returning=j&_returning=j", `"j"`, false},
+		{"dotted repeat", "_returning=j&_returning=t.j", `"j"`, false},
+		{"star first", "_returning=*&_returning=j", "*", false},
+		{"star last", "_returning=j&_returning=*", "*", false},
+		{"first occurrence order", "_returning=a&_returning=b&_returning=a", `"a", "b"`, false},
+		{"case sensitive", "_returning=J&_returning=j", `"J", "j"`, false},
+		{"many repeats", many, `"j"`, false},
+		{"invalid after star", "_returning=*&_returning=0bad", "", true},
+		{"invalid dotted duplicate", "_returning=j&_returning=0bad.j", "", true},
+		{"invalid spaced duplicate", "_returning=j&_returning=a+b.j", "", true},
+		{"empty value", "_returning=", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req, err := http.NewRequest(http.MethodPatch, "/?"+tc.query, nil)
+			require.NoError(t, err)
+			ret, err := testAdapter().ReturningByRequest(req)
+			if tc.bad {
+				require.ErrorIs(t, err, ErrInvalidIdentifier)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, ret)
+		})
+	}
+}
+
 func TestDistinctClause(t *testing.T) {
 
 	t.Parallel()
@@ -2523,7 +2561,7 @@ func Test_sliceToJSONList(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := sliceToJSONList(tt.ifaceSlice)
+			got, err := sliceToJSONList(tt.ifaceSlice, nil)
 
 			if tt.wantErr != nil {
 				require.Error(t, err)

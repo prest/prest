@@ -34,6 +34,66 @@ func TestAuthEnable(t *testing.T) {
 		t.Log(tc.description)
 		testutils.DoRequest(t, base+tc.url, nil, tc.method, tc.status, tc.description)
 	}
+
+	var badBodies = []struct {
+		description string
+		body        string
+		status      int
+		message     string
+	}{
+		{
+			// Truncated JSON: the login must stop at the decode error instead of
+			// looking up a user with whatever was decoded before it.
+			description: "POST /auth with a truncated JSON body returns Bad Request",
+			body:        `{`,
+			status:      http.StatusBadRequest,
+			message:     "invalid request body",
+		},
+		{
+			// A field the login body does not define: refused, not ignored.
+			description: "POST /auth with an unknown field returns Bad Request",
+			body:        `{"username":"test@postgres.rest","password":"123456","admin":true}`,
+			status:      http.StatusBadRequest,
+			message:     "invalid request body",
+		},
+		{
+			// Empty credentials are answered without a user lookup.
+			description: "POST /auth with empty credentials returns Unauthorized",
+			body:        `{}`,
+			status:      http.StatusUnauthorized,
+		},
+	}
+
+	for _, tc := range badBodies {
+		t.Log(tc.description)
+		var expected []string
+		if tc.message != "" {
+			expected = append(expected, tc.message)
+		}
+		testutils.DoRequestRaw(t, base+"/auth", []byte(tc.body), http.MethodPost, tc.status,
+			tc.description, nil, expected...)
+	}
+}
+
+// TestLoginBodyCap: on the auth-enabled service at the default limits, POST
+// /auth refuses a body over 64 KiB with 413 before it decodes it or looks up a
+// user, and a normal login is answered as before.
+func TestLoginBodyCap(t *testing.T) {
+	t.Parallel()
+	base := helpers.AuthServerURL(t)
+
+	// A username padded so the body is 64 KiB + 1 bytes: 413 with the JSON
+	// error, decided on the declared length before any decode or user lookup.
+	const frame = `{"username":"","password":"x"}`
+	body := `{"username":"` + strings.Repeat("a", 64<<10+1-len(frame)) + `","password":"x"}`
+	require.Len(t, body, 64<<10+1)
+	testutils.DoRequestRaw(t, base+"/auth", []byte(body), http.MethodPost, http.StatusRequestEntityTooLarge,
+		"POST /auth with a 64 KiB + 1 body returns 413", nil, "login body exceeds 65536 bytes")
+
+	// The seeded user still logs in: the fixed decode charge fits the default
+	// in-flight budget, so a normal login is never refused.
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+	require.NotEmpty(t, token)
 }
 
 // TestAuthTokenTTL: the auth service runs with PREST_AUTH_TOKEN_TTL=45m, so a

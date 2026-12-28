@@ -139,6 +139,9 @@ func execFallback(ctx context.Context, s describeSession, tx *sql.Tx, SQL string
 	if err := describeFallback(ctx, s, tx, SQL); err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
+	if err := chargeSend(ctx, values); err != nil {
+		return &scanner.PrestScanner{Error: err}
+	}
 	result, err := stmt.ExecContext(ctx, values...)
 	if err != nil {
 		slog.Error("could not execute sql", "err", logsafe.Error(err))

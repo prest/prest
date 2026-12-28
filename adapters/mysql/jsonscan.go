@@ -1,45 +1,13 @@
 package mysql
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
 )
-
-func scanJSONArray(rows *sql.Rows, maxRows int) ([]byte, bool, error) {
-	buf, _, more, err := scanJSONRows(rows, maxRows)
-	return buf, more, err
-}
-
-func scanJSONRows(rows *sql.Rows, maxRows int) ([]byte, int, bool, error) {
-	cols, err := rows.Columns()
-	if err != nil {
-		return nil, 0, false, err
-	}
-	types, err := columnTypeNames(rows, len(cols))
-	if err != nil {
-		return nil, 0, false, err
-	}
-	out := make([]map[string]any, 0)
-	for rows.Next() {
-		if len(out) >= maxRows {
-			buf, err := json.Marshal(out)
-			return buf, len(out), true, err
-		}
-		vals := make([]any, len(cols))
-		if err := rows.Scan(pointersTo(vals)...); err != nil {
-			return nil, 0, false, err
-		}
-		out = append(out, rowMap(cols, types, vals))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, false, err
-	}
-	buf, err := json.Marshal(out)
-	return buf, len(out), false, err
-}
 
 func scanCountedRows(rows *sql.Rows, names []string, maxRows int) ([]byte, int, error) {
 	cols, err := rows.Columns()
@@ -92,7 +60,7 @@ func columnTypeNames(rows *sql.Rows, n int) ([]string, error) {
 	names := make([]string, n)
 	for i := range names {
 		if i < len(types) && types[i] != nil {
-			names[i] = types[i].DatabaseTypeName()
+			names[i] = strings.ToUpper(types[i].DatabaseTypeName())
 		}
 	}
 	return names, nil
@@ -112,21 +80,6 @@ func rowMap(names, types []string, vals []any) map[string]any {
 		row[name] = normalizeScanned(vals[i], types[i])
 	}
 	return row
-}
-
-func scanJSONObject(rows *sql.Rows) ([]byte, error) {
-	raw, _, err := scanJSONArray(rows, 1)
-	if err != nil {
-		return nil, err
-	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(raw, &arr); err != nil {
-		return nil, err
-	}
-	if len(arr) == 0 {
-		return []byte("null"), nil
-	}
-	return arr[0], nil
 }
 
 func normalizeScanned(v any, typeName string) any {
@@ -171,7 +124,10 @@ func normalizeBytes(b []byte, kind string) any {
 	}
 	if isBinary(kind) {
 		// Postgres bytea JSON form; raw bytes are not valid UTF-8 text.
-		return `\x` + hex.EncodeToString(b)
+		out := make([]byte, 2+hex.EncodedLen(len(b)))
+		out[0], out[1] = '\\', 'x'
+		hex.Encode(out[2:], b)
+		return string(out)
 	}
 	if isInteger(kind) && isIntegerText(b) {
 		// Binary protocol (prepare mode) returns BIGINT UNSIGNED as text.
@@ -179,8 +135,8 @@ func normalizeBytes(b []byte, kind string) any {
 	}
 	// Column type is unavailable (sqlmock). Objects and arrays are embedded;
 	// numbers and other text, including DECIMAL, stay strings.
-	trim := strings.TrimSpace(string(b))
-	if trim != "" && (trim[0] == '{' || trim[0] == '[') && json.Valid(b) {
+	trim := bytes.TrimSpace(b)
+	if len(trim) != 0 && (trim[0] == '{' || trim[0] == '[') && json.Valid(b) {
 		return json.RawMessage(append([]byte(nil), b...))
 	}
 	return string(b)

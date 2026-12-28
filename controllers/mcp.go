@@ -12,11 +12,13 @@ import (
 	"strings"
 
 	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/helpers"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
 
 	"go.opentelemetry.io/otel"
@@ -33,6 +35,9 @@ const (
 	mcpLatestProtocolVersion = "2025-06-18"
 	mcpServerName            = "prest"
 	mcpSelectPrefix          = "prest.select."
+	mcpArgsBufferPerByte     = 12
+	mcpArgsBufferBase        = 64 << 10
+	mcpArgsTreeFactor        = 20
 	mcpMaxRows               = 100
 	mcpTracerName            = "github.com/prest/prest/v2/controllers/mcp"
 )
@@ -219,10 +224,58 @@ type mcpSelectResult struct {
 }
 
 func (h *MCPHandler) handleRPC(w http.ResponseWriter, r *http.Request) {
-	dec := json.NewDecoder(r.Body)
+	charger := requestbudget.From(r.Context())
+	var chargeErr error
+	charge := func(n int64) error {
+		if err := charger.Charge(n); err != nil {
+			chargeErr = err
+			return err
+		}
+		return nil
+	}
+	transient := func(n int64) error {
+		if err := requestbudget.ChargeTransient(charger, n); err != nil {
+			chargeErr = err
+			return err
+		}
+		return nil
+	}
+	stack := func(n int64) error {
+		if err := requestbudget.ChargeStack(charger, n); err != nil {
+			chargeErr = err
+			return err
+		}
+		return nil
+	}
+	raw, err := batchvalues.ReadAllCharged(r.Body, charge, transient)
+	if err != nil {
+		if chargeErr != nil {
+			h.writeRPCError(w, nil, http.StatusServiceUnavailable, "request budget exhausted", nil)
+			return
+		}
+		h.writeRPCError(w, nil, http.StatusBadRequest, "invalid request", err.Error())
+		return
+	}
+	if err := batchvalues.ChargeJSONMetered(raw, charge, transient, stack); err != nil {
+		if chargeErr != nil {
+			h.writeRPCError(w, nil, http.StatusServiceUnavailable, "request budget exhausted", nil)
+			return
+		}
+		h.writeRPCError(w, nil, http.StatusBadRequest, "invalid request", err.Error())
+		return
+	}
+	if err := charge(3 * int64(len(raw))); err != nil {
+		h.writeRPCError(w, nil, http.StatusServiceUnavailable, "request budget exhausted", nil)
+		return
+	}
+	dec := batchvalues.NewChargedPlainDecoder(bytes.NewReader(raw), transient)
 
 	var req mcpJSONRPCRequest
 	if err := dec.Decode(&req); err != nil {
+		if chargeErr != nil {
+			h.writeRPCError(w, nil, http.StatusServiceUnavailable, "request budget exhausted", nil)
+			return
+		}
 		h.writeRPCError(w, nil, http.StatusBadRequest, "invalid request", err.Error())
 		return
 	}
@@ -238,6 +291,10 @@ func (h *MCPHandler) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.dispatchRPC(r, req.Method, req.Params)
 	if err != nil {
+		if errors.Is(err, requestbudget.ErrExhausted) {
+			h.writeRPCError(w, req.ID, http.StatusServiceUnavailable, "request budget exhausted", nil)
+			return
+		}
 		msg, unavailable := publicError(err)
 		status := http.StatusBadRequest
 		if unavailable {
@@ -360,31 +417,33 @@ func (h *MCPHandler) callTool(r *http.Request, params json.RawMessage) (result a
 		trace.WithAttributes(attribute.String("mcp.tool.name", payload.Name)))
 	defer func() { endSpan(span, err) }()
 	r = r.WithContext(ctx)
+	charger := requestbudget.From(ctx)
+	charge, stack := charger.Charge, requestbudget.StackFunc(charger)
 
 	switch payload.Name {
 	case "prest.list_databases":
 		return h.listDatabases(r)
 	case "prest.list_schemas":
 		var args mcpListSchemasArgs
-		if err := decodeWithNumbers(payload.Arguments, &args); err != nil {
+		if err := decodeArgsCharged(payload.Arguments, &args, charge, stack); err != nil {
 			return nil, fmt.Errorf("invalid list schemas arguments: %w", err)
 		}
 		return h.listSchemas(r, args)
 	case "prest.list_tables":
 		var args mcpListTablesArgs
-		if err := decodeWithNumbers(payload.Arguments, &args); err != nil {
+		if err := decodeArgsCharged(payload.Arguments, &args, charge, stack); err != nil {
 			return nil, fmt.Errorf("invalid list tables arguments: %w", err)
 		}
 		return h.listTables(r, args)
 	case "prest.describe_table":
 		var args mcpDescribeArgs
-		if err := decodeWithNumbers(payload.Arguments, &args); err != nil {
+		if err := decodeArgsCharged(payload.Arguments, &args, charge, stack); err != nil {
 			return nil, fmt.Errorf("invalid describe arguments: %w", err)
 		}
 		return h.describeTable(r, args)
 	case "prest.select_table":
 		var args mcpSelectArgs
-		if err := decodeWithNumbers(payload.Arguments, &args); err != nil {
+		if err := decodeArgsCharged(payload.Arguments, &args, charge, stack); err != nil {
 			return nil, fmt.Errorf("invalid select arguments: %w", err)
 		}
 		return h.selectTable(r, args)
@@ -398,7 +457,7 @@ func (h *MCPHandler) callTool(r *http.Request, params json.RawMessage) (result a
 		}
 		if len(payload.Arguments) > 0 && string(payload.Arguments) != "null" {
 			var override mcpSelectArgs
-			if err := decodeWithNumbers(payload.Arguments, &override); err != nil {
+			if err := decodeArgsCharged(payload.Arguments, &override, charge, stack); err != nil {
 				return nil, fmt.Errorf("invalid select arguments: %w", err)
 			}
 			override.Database = args.Database
@@ -1016,6 +1075,40 @@ func decodeJSONRows(raw []byte) ([]map[string]any, error) {
 		return nil, fmt.Errorf("decode query result: %w", err)
 	}
 	return rows, nil
+}
+
+func mcpArgsBufferBound(n int) int64 {
+	return mcpArgsBufferPerByte*int64(n) + mcpArgsBufferBase
+}
+
+func decodeArgsCharged(raw []byte, dst any, charge, stack func(int64) error) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var refused error
+	tracked := func(n int64) error {
+		if err := charge(n); err != nil {
+			refused = err
+			return err
+		}
+		return nil
+	}
+	if err := tracked(mcpArgsBufferBound(len(raw))); err != nil {
+		return requestbudget.ErrExhausted
+	}
+	if err := batchvalues.ChargeJSONMetered(raw, func(n int64) error { return tracked(mcpArgsTreeFactor * n) }, nil, func(n int64) error {
+		if err := stack(n); err != nil {
+			refused = err
+			return err
+		}
+		return nil
+	}); err != nil {
+		if refused != nil {
+			return requestbudget.ErrExhausted
+		}
+		return err
+	}
+	return decodeWithNumbers(raw, dst)
 }
 
 func decodeWithNumbers(raw []byte, dst any) error {

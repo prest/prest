@@ -551,8 +551,8 @@ func TestLogGuardBlockEventWritesMetadataOnly(t *testing.T) {
 }
 
 // TestGuardPassiveModeNeverBlocksOnFailures verifies passive preview mode
-// logs store and inspection failures but still forwards the request, while
-// active mode keeps rejecting them.
+// logs store failures but still forwards the request, while active mode keeps
+// rejecting them. An unreadable body is the exception: both modes refuse it.
 func TestGuardPassiveModeNeverBlocksOnFailures(t *testing.T) {
 	t.Run("rate limit store failure", func(t *testing.T) {
 		logs := captureSlog(t)
@@ -584,15 +584,14 @@ func TestGuardPassiveModeNeverBlocksOnFailures(t *testing.T) {
 			req.Body = failingBody{}
 			req.ContentLength = 10
 			rec := serveGuardHandler(h, req)
+			// An unreadable body fails closed in both modes (ADVISORY F3):
+			// passive mode logs it and refuses too, so no handler runs on a
+			// body the guard could not read.
+			require.Equal(t, http.StatusInternalServerError, rec.Code, "passive %t", passive)
+			require.Equal(t, "Security check failed", rec.Body.String())
+			require.Contains(t, logs.String(), "guard request inspection failed")
 			if passive {
-				// Passive: the unreadable body is logged, the request is served.
-				require.Equal(t, http.StatusOK, rec.Code)
-				require.Contains(t, logs.String(), "guard request inspection failed")
 				require.Contains(t, logs.String(), "passive=true")
-			} else {
-				// Active: fail closed with 500 as before.
-				require.Equal(t, http.StatusInternalServerError, rec.Code)
-				require.Equal(t, "Security check failed", rec.Body.String())
 			}
 		}
 	})

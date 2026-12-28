@@ -2,14 +2,22 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math"
 	"net/http"
 	"sort"
+	"sync"
+	"unicode/utf16"
+	"unicode/utf8"
 
+	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/requestbudget"
 
 	"github.com/structy/log"
 )
@@ -17,6 +25,85 @@ import (
 // errUnexpectedResponseShape is returned when a write response is neither a row
 // object nor an array of row objects, so its columns cannot be filtered.
 var errUnexpectedResponseShape = errors.New("unexpected write response shape")
+
+var errInvalidResponseJSON = errors.New("write response is not valid JSON")
+
+const (
+	filterChargeQuarters int64 = 5
+	filterChargeSlack    int64 = 16 << 10
+)
+
+type filterReserve struct {
+	mu       sync.Mutex
+	inner    requestbudget.Charger
+	largest  int64
+	reserved int64
+}
+
+func filterChargeBound(n int64) int64 {
+	if n <= 0 {
+		return filterChargeSlack
+	}
+	if n > (math.MaxInt64-filterChargeSlack)/filterChargeQuarters*4 {
+		return math.MaxInt64
+	}
+	return n/4*filterChargeQuarters + (n%4*filterChargeQuarters+3)/4 + filterChargeSlack
+}
+
+func saturatingAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func (f *filterReserve) Charge(n int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n <= f.largest {
+		return f.inner.Charge(n)
+	}
+	bound := filterChargeBound(n)
+	if err := f.inner.Charge(saturatingAdd(n, bound-f.reserved)); err != nil {
+		return err
+	}
+	f.largest = n
+	f.reserved = bound
+	return nil
+}
+
+func (f *filterReserve) ChargeTransient(n int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return requestbudget.ChargeTransient(f.inner, n)
+}
+
+func (f *filterReserve) ChargeStack(n int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return requestbudget.ChargeStack(f.inner, n)
+}
+
+func (f *filterReserve) covers(n int) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reserved >= filterChargeBound(int64(n))
+}
+
+func reserveFilter(ctx context.Context, r *http.Request, all bool) (context.Context, *filterReserve) {
+	if all {
+		return ctx, nil
+	}
+	inner, ok := requestbudget.Lookup(r.Context())
+	if !ok {
+		return ctx, nil
+	}
+	res := &filterReserve{inner: inner}
+	return requestbudget.With(ctx, res), res
+}
 
 // rejectUnwritableFields writes 400 and returns true when the request body sets
 // a column outside the caller's write allowlist (GHSA-h25q-9rmj-646h). An empty
@@ -32,7 +119,10 @@ func (h *CRUDHandler) rejectUnwritableFields(w http.ResponseWriter, r *http.Requ
 	if len(allowed) == 0 || containsString(allowed, "*") {
 		return false
 	}
-	keys, err := bodyKeys(r, batch)
+	keys, err := bodyKeys(r, batch, h.maxBatchRecords)
+	if writeBatchLimit(w, err) {
+		return true
+	}
 	if err != nil {
 		jsonError(w, fmt.Sprintf("could not parse request body: %v", err), http.StatusBadRequest)
 		return true
@@ -50,21 +140,23 @@ func (h *CRUDHandler) rejectUnwritableFields(w http.ResponseWriter, r *http.Requ
 // for a batch) and restores r.Body so the query builder decodes the same bytes.
 // It decodes only the first JSON value, exactly like the builders, so no key the
 // builder sees can be skipped here.
-func bodyKeys(r *http.Request, batch bool) ([]string, error) {
-	buf, err := io.ReadAll(r.Body)
+func bodyKeys(r *http.Request, batch bool, maxRecords int) ([]string, error) {
+	charger := requestbudget.From(r.Context())
+	buf, err := batchvalues.ReadAllCharged(r.Body, charger.Charge, requestbudget.TransientFunc(charger))
 	_ = r.Body.Close()
 	if err != nil {
 		return nil, err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(buf))
 
-	var records []map[string]json.RawMessage
-	dec := json.NewDecoder(bytes.NewReader(buf))
+	opts := batchvalues.DecodeOptions{MaxKeys: batchvalues.MaxColumns, Charge: charger.Charge, Stack: requestbudget.StackFunc(charger)}
+	var records []map[string]interface{}
+	dec := batchvalues.NewChargedDecoder(bytes.NewReader(buf), requestbudget.TransientFunc(charger))
 	if batch {
-		err = dec.Decode(&records)
+		records, err = batchvalues.DecodeArray(dec, maxRecords, opts)
 	} else {
-		var record map[string]json.RawMessage
-		err = dec.Decode(&record)
+		var record map[string]interface{}
+		record, err = batchvalues.DecodeObject(dec, opts)
 		records = append(records, record)
 	}
 	if err != nil {
@@ -82,6 +174,15 @@ func bodyKeys(r *http.Request, batch bool) ([]string, error) {
 	}
 	sort.Strings(keys) // deterministic error message
 	return keys, nil
+}
+
+func writeBatchLimit(w http.ResponseWriter, err error) bool {
+	var limitErr *batchvalues.LimitError
+	if !errors.As(err, &limitErr) {
+		return false
+	}
+	jsonError(w, limitErr.Error(), http.StatusRequestEntityTooLarge)
+	return true
 }
 
 // readableColumns returns the columns a write response may echo. all is true
@@ -116,8 +217,11 @@ func (h *CRUDHandler) returningColumns(r *http.Request, database, schema, table,
 // columns from the row object(s) it carries unless all is set. A body that
 // cannot be filtered is never sent: the write already ran, so this answers 500
 // rather than risk echoing an unreadable column.
-func writeFiltered(w http.ResponseWriter, status int, body []byte, columns []string, all bool) {
+func writeFiltered(w http.ResponseWriter, status int, body []byte, columns []string, all bool, res *filterReserve) {
 	if !all {
+		if !res.covers(len(body)) {
+			slog.Debug("write answer filtered without a reserve", "bytes", len(body))
+		}
 		filtered, err := filterColumns(body, columns)
 		if err != nil {
 			log.Errorln(logsafe.Error(err))
@@ -137,86 +241,193 @@ func filterColumns(body []byte, columns []string) ([]byte, error) {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return body, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
+	if !json.Valid(body) {
+		return nil, errInvalidResponseJSON
 	}
-	var out bytes.Buffer
-	switch tok {
-	case nil:
-		out.WriteString("null")
-	case json.Delim('{'):
-		if err = filterObject(dec, &out, columns); err != nil {
-			return nil, err
-		}
-	case json.Delim('['):
-		out.WriteByte('[')
-		for i := 0; dec.More(); i++ {
-			if tok, err = dec.Token(); err != nil {
-				return nil, err
-			}
-			if tok != json.Delim('{') {
-				return nil, errUnexpectedResponseShape
-			}
-			if i > 0 {
-				out.WriteByte(',')
-			}
-			if err = filterObject(dec, &out, columns); err != nil {
-				return nil, err
-			}
-		}
-		if _, err = dec.Token(); err != nil { // closing ]
-			return nil, err
-		}
-		out.WriteByte(']')
+	i := skipSpace(body, 0)
+	switch body[i] {
+	case 'n', '{', '[':
 	default:
 		return nil, errUnexpectedResponseShape
 	}
-	// Executors emit exactly one value; anything after it is not filtered, so
-	// refuse it rather than pass it on.
-	if _, err = dec.Token(); err != io.EOF {
-		return nil, errUnexpectedResponseShape
+	out := make([]byte, 0, len(body))
+	var scratch []byte
+	switch body[i] {
+	case 'n':
+		out = append(out, "null"...)
+	case '{':
+		filterObject(body, i+1, &out, columns, &scratch)
+	case '[':
+		out = append(out, '[')
+		i = skipSpace(body, i+1)
+		for n := 0; body[i] != ']'; n++ {
+			if body[i] != '{' {
+				return nil, errUnexpectedResponseShape
+			}
+			if n > 0 {
+				out = append(out, ',')
+			}
+			i = skipSpace(body, filterObject(body, i+1, &out, columns, &scratch))
+			if body[i] == ',' {
+				i = skipSpace(body, i+1)
+			}
+		}
+		out = append(out, ']')
 	}
-	return out.Bytes(), nil
+	return out, nil
 }
 
 // filterObject copies the members of the object whose opening brace dec has
 // just read, keeping only the listed keys, and consumes its closing brace.
-func filterObject(dec *json.Decoder, out *bytes.Buffer, columns []string) error {
-	out.WriteByte('{')
+func filterObject(body []byte, i int, out *[]byte, columns []string, scratch *[]byte) int {
+	*out = append(*out, '{')
 	first := true
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
+	for i = skipSpace(body, i); body[i] != '}'; i = skipSpace(body, i) {
+		keyStart := i
+		i = skipString(body, i)
+		key := body[keyStart:i]
+		valueStart := skipSpace(body, skipSpace(body, i)+1)
+		i = skipValue(body, valueStart)
+		value := body[valueStart:i]
+		if i = skipSpace(body, i); body[i] == ',' {
+			i++
 		}
-		key, ok := tok.(string)
-		if !ok {
-			return errUnexpectedResponseShape
-		}
-		var value json.RawMessage
-		if err = dec.Decode(&value); err != nil {
-			return err
-		}
-		if !containsString(columns, key) {
+		if !keyListed(key, columns, scratch) {
 			continue
 		}
-		encodedKey, err := json.Marshal(key)
-		if err != nil {
-			return err
-		}
 		if !first {
-			out.WriteByte(',')
+			*out = append(*out, ',')
 		}
 		first = false
-		out.Write(encodedKey)
-		out.WriteByte(':')
-		out.Write(value)
+		*out = append(*out, key...)
+		*out = append(*out, ':')
+		*out = append(*out, value...)
 	}
-	if _, err := dec.Token(); err != nil { // closing }
-		return err
+	*out = append(*out, '}')
+	return i + 1
+}
+
+func skipSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
 	}
-	out.WriteByte('}')
-	return nil
+	return i
+}
+
+func skipString(b []byte, i int) int {
+	for i++; b[i] != '"'; i++ {
+		if b[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
+func skipValue(b []byte, i int) int {
+	switch b[i] {
+	case '"':
+		return skipString(b, i)
+	case '{', '[':
+		depth := 0
+		for {
+			switch b[i] {
+			case '"':
+				i = skipString(b, i)
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+			i++
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && skipSpace(b, i) == i {
+		i++
+	}
+	return i
+}
+
+func keyListed(raw []byte, columns []string, scratch *[]byte) bool {
+	key := raw[1 : len(raw)-1]
+	if bytes.IndexByte(key, '\\') >= 0 || !utf8.Valid(key) {
+		*scratch = appendUnquoted((*scratch)[:0], key)
+		key = *scratch
+	}
+	for _, c := range columns {
+		if string(key) == c {
+			return true
+		}
+	}
+	return false
+}
+
+func appendUnquoted(dst, s []byte) []byte {
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '\\':
+			e := s[i+1]
+			i += 2
+			switch e {
+			case 'b':
+				dst = append(dst, '\b')
+			case 'f':
+				dst = append(dst, '\f')
+			case 'n':
+				dst = append(dst, '\n')
+			case 'r':
+				dst = append(dst, '\r')
+			case 't':
+				dst = append(dst, '\t')
+			case 'u':
+				r := hex4(s[i:])
+				i += 4
+				if utf16.IsSurrogate(r) {
+					if i+6 <= len(s) && s[i] == '\\' && s[i+1] == 'u' {
+						if d := utf16.DecodeRune(r, hex4(s[i+2:])); d != utf8.RuneError {
+							dst = utf8.AppendRune(dst, d)
+							i += 6
+							continue
+						}
+					}
+					r = utf8.RuneError
+				}
+				dst = utf8.AppendRune(dst, r)
+			default:
+				dst = append(dst, e)
+			}
+		case c < utf8.RuneSelf:
+			dst = append(dst, c)
+			i++
+		default:
+			r, size := utf8.DecodeRune(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				dst = utf8.AppendRune(dst, utf8.RuneError)
+			} else {
+				dst = append(dst, s[i:i+size]...)
+			}
+			i += size
+		}
+	}
+	return dst
+}
+
+func hex4(s []byte) rune {
+	var r rune
+	for _, c := range s[:4] {
+		switch {
+		case c >= '0' && c <= '9':
+			c -= '0'
+		case c >= 'a' && c <= 'f':
+			c = c - 'a' + 10
+		default:
+			c = c - 'A' + 10
+		}
+		r = r<<4 | rune(c)
+	}
+	return r
 }

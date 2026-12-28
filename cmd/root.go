@@ -88,21 +88,36 @@ func startServer(ctx context.Context, cfg *config.Prest, a *app.App) {
 	handler := contextPathHandler(cfg.ContextPath, a.Handler)
 
 	address := cfg.HTTPHost + ":" + strconv.Itoa(cfg.HTTPPort)
-	srv := &http.Server{
-		Addr:    address,
+	srv := newHTTPServer(address, handler, cfg.ReadTimeout())
+	slog.Info("listening and serving", slog.String("addr", address), slog.String("context", cfg.ContextPath))
+
+	if err := serveWithShutdown(ctx, cfg, srv); err != nil {
+		slog.Error("HTTP server failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+const (
+	http2ReceiveWindow = 65535
+	http2FrameSize     = 16384
+)
+
+func newHTTPServer(addr string, handler http.Handler, readTimeout time.Duration) *http.Server {
+	return &http.Server{
+		Addr:    addr,
 		Handler: handler,
 		// Bound how long slow/idle clients may hold a connection. ReadHeaderTimeout
 		// mitigates Slowloris; IdleTimeout reaps idle keep-alives. WriteTimeout is
 		// intentionally left unset so large/streamed query responses are not
 		// truncated; per-request deadlines come from the timeout middleware.
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       readTimeout,
 		IdleTimeout:       120 * time.Second,
-	}
-	slog.Info("listening and serving", slog.String("addr", address), slog.String("context", cfg.ContextPath))
-
-	if err := serveWithShutdown(ctx, cfg, srv); err != nil {
-		slog.Error("HTTP server failed", "err", err)
-		os.Exit(1)
+		HTTP2: &http.HTTP2Config{
+			MaxReceiveBufferPerConnection: http2ReceiveWindow,
+			MaxReceiveBufferPerStream:     http2ReceiveWindow,
+			MaxReadFrameSize:              http2FrameSize,
+		},
 	}
 }
 

@@ -1,7 +1,6 @@
 package mysql
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/prest/prest/v2/batchvalues"
 	"github.com/prest/prest/v2/internal/ident"
+	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/template"
 )
 
@@ -204,23 +204,34 @@ func (a *Adapter) ReturningByRequest(r *http.Request) (string, error) {
 		return "", nil
 	}
 	cols := make([]string, 0, len(queries))
+	seen := make(map[string]struct{}, len(queries))
+	star := false
 	for _, q := range queries {
 		if q == "*" {
-			cols = append(cols, "*")
+			star = true
 			continue
 		}
 		quoted, err := quoteIdent(q)
 		if err != nil {
 			return "", errors.Wrap(errInvalidIdentifier, "Returning")
 		}
+		key := strings.ToLower(q[strings.LastIndex(q, ".")+1:])
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
 		cols = append(cols, quoted)
+	}
+	if star {
+		return "*", nil
 	}
 	return strings.Join(cols, ", "), nil
 }
 
 func (a *Adapter) SetByRequest(r *http.Request, _ int) (string, []interface{}, error) {
-	body := make(map[string]interface{})
-	if err := newBodyDecoder(r.Body).Decode(&body); err != nil {
+	opts := bodyDecodeOptions(r)
+	body, err := batchvalues.DecodeObject(batchvalues.NewChargedDecoder(r.Body, requestbudget.TransientFunc(requestbudget.From(r.Context()))), opts)
+	if err != nil {
 		return "", nil, err
 	}
 	defer r.Body.Close()
@@ -238,7 +249,7 @@ func (a *Adapter) SetByRequest(r *http.Request, _ int) (string, []interface{}, e
 		if err != nil {
 			return "", nil, err
 		}
-		bound, err := bindValue(body[key])
+		bound, err := bindValueCharged(body[key], opts.Charge)
 		if err != nil {
 			return "", nil, err
 		}
@@ -249,8 +260,9 @@ func (a *Adapter) SetByRequest(r *http.Request, _ int) (string, []interface{}, e
 }
 
 func (a *Adapter) ParseInsertRequest(r *http.Request) (string, string, []interface{}, error) {
-	body := make(map[string]interface{})
-	if err := newBodyDecoder(r.Body).Decode(&body); err != nil {
+	opts := bodyDecodeOptions(r)
+	body, err := batchvalues.DecodeObject(batchvalues.NewChargedDecoder(r.Body, requestbudget.TransientFunc(requestbudget.From(r.Context()))), opts)
+	if err != nil {
 		return "", "", nil, err
 	}
 	defer closer(r.Body)
@@ -268,7 +280,7 @@ func (a *Adapter) ParseInsertRequest(r *http.Request) (string, string, []interfa
 		if err != nil {
 			return "", "", nil, err
 		}
-		bound, err := bindValue(body[key])
+		bound, err := bindValueCharged(body[key], opts.Charge)
 		if err != nil {
 			return "", "", nil, err
 		}
@@ -283,8 +295,10 @@ func (a *Adapter) ParseInsertRequest(r *http.Request) (string, string, []interfa
 }
 
 func (a *Adapter) ParseBatchInsertRequest(r *http.Request) (string, string, []interface{}, error) {
-	recordSet := make([]map[string]interface{}, 0)
-	if err := newBodyDecoder(r.Body).Decode(&recordSet); err != nil {
+	maxRecords := a.cfg.MaxBatchRecords()
+	opts := bodyDecodeOptions(r)
+	recordSet, err := batchvalues.DecodeArray(batchvalues.NewChargedDecoder(r.Body, requestbudget.TransientFunc(requestbudget.From(r.Context()))), maxRecords, opts)
+	if err != nil {
 		return "", "", nil, err
 	}
 	defer closer(r.Body)
@@ -292,6 +306,12 @@ func (a *Adapter) ParseBatchInsertRequest(r *http.Request) (string, string, []in
 		return "", "", nil, errBodyEmpty
 	}
 	keys := unionKeys(recordSet)
+	if err := batchvalues.CheckCells(len(recordSet), len(keys), maxRecords); err != nil {
+		return "", "", nil, err
+	}
+	if err := batchvalues.ChargeCells(opts.Charge, len(recordSet), len(keys)); err != nil {
+		return "", "", nil, err
+	}
 	quoted := make([]string, len(keys))
 	for i, key := range keys {
 		if !ident.IsValid(key) {
@@ -316,7 +336,7 @@ func (a *Adapter) ParseBatchInsertRequest(r *http.Request) (string, string, []in
 				slots[i] = "DEFAULT"
 				continue
 			}
-			bound, err := bindValue(v)
+			bound, err := bindValueCharged(v, opts.Charge)
 			if err != nil {
 				return "", "", nil, err
 			}
@@ -339,15 +359,21 @@ func unionKeys(recordSet []map[string]interface{}) []string {
 	return sortedKeys(seen)
 }
 
-// newBodyDecoder keeps numbers as json.Number so integers above 2^53 are not
-// rounded through float64.
-func newBodyDecoder(body io.Reader) *json.Decoder {
-	dec := json.NewDecoder(body)
-	dec.UseNumber()
-	return dec
+func bodyDecodeOptions(r *http.Request) batchvalues.DecodeOptions {
+	return batchvalues.DecodeOptions{
+		MaxKeys: batchvalues.MaxColumns,
+		Charge:  requestbudget.From(r.Context()).Charge,
+		Stack:   requestbudget.StackFunc(requestbudget.From(r.Context())),
+	}
 }
 
 func bindValue(value interface{}) (interface{}, error) {
+	return bindValueCharged(value, nil)
+}
+
+func noCharge(int64) error { return nil }
+
+func bindValueCharged(value interface{}, charge func(int64) error) (interface{}, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -357,9 +383,9 @@ func bindValue(value interface{}) (interface{}, error) {
 		if rv.Type().Elem().Kind() == reflect.Uint8 {
 			return value, nil
 		}
-		return marshalJSONString(value)
+		return marshalJSONString(value, charge)
 	case reflect.Array, reflect.Map:
-		return marshalJSONString(value)
+		return marshalJSONString(value, charge)
 	default:
 		return value, nil
 	}
@@ -367,12 +393,12 @@ func bindValue(value interface{}) (interface{}, error) {
 
 // marshalJSONString encodes value as a JSON string. A []byte would be sent as
 // _binary under interpolateParams, which MySQL refuses for JSON columns.
-func marshalJSONString(value interface{}) (interface{}, error) {
-	b, err := json.Marshal(value)
+func marshalJSONString(value interface{}, charge func(int64) error) (interface{}, error) {
+	s, err := batchvalues.EncodeJSON(value, charge)
 	if err != nil {
 		return nil, err
 	}
-	return string(b), nil
+	return s, nil
 }
 
 func sortedKeys(m map[string]interface{}) []string {
