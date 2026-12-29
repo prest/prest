@@ -209,7 +209,8 @@ const defaultCfgFile = "./prest.toml"
 //
 // A missing, unreadable, or malformed config file logs a warning and falls
 // back to viper defaults; so do invalid structured keys. A PREST_CONFIG_JSON
-// document that cannot be decoded returns an error.
+// document that cannot be decoded, or a variable that is set but empty,
+// returns an error.
 // Load never returns an error for queries or cache storage path issues: it
 // retries default paths and disables the feature when both configured and
 // fallback paths are unavailable. With auth.enabled, a jwt.key that is empty,
