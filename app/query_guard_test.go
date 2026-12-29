@@ -117,6 +117,29 @@ func TestApplyQueryGuardEnabled(t *testing.T) {
 	require.Same(t, served.MockAdapter, guarded.(*queryguard.Executor).QueryExecutor.(plannerAdapter).MockAdapter)
 }
 
+// Policies are looked up by alias without regard to case, so two served
+// databases whose aliases differ only by case would share one override. Turning
+// the rules off for one would silently unprotect the other; startup refuses it.
+func TestApplyQueryGuardRejectsAliasesDifferingOnlyByCase(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	deps := controllers.Deps{Executor: plannerAdapter{mockgen.NewMockAdapter(ctrl)}}
+	reg := registryOf(t, map[string]adapters.Adapter{
+		"analytics": plannerAdapter{mockgen.NewMockAdapter(ctrl)},
+		"Analytics": plannerAdapter{mockgen.NewMockAdapter(ctrl)},
+	})
+
+	err := applyQueryGuard(guardEnabledConf(), &deps, reg)
+
+	require.ErrorContains(t, err, `"Analytics"`)
+	require.ErrorContains(t, err, `"analytics"`)
+	require.ErrorContains(t, err, "differ only by case")
+	require.Nil(t, deps.QueryGuard)
+}
+
 // Deps built without a registry are served by the general executor, so that is
 // the one that has to be able to plan.
 func TestApplyQueryGuardChecksExecutorWithoutRegistry(t *testing.T) {

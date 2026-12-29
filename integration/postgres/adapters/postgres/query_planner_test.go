@@ -27,6 +27,8 @@ func explainCtx() context.Context {
 // An unqualified read of a table without a usable index is planned as a
 // sequential scan, with the estimates the policy rules compare against.
 func TestExplainCtx_SeqScanAgainstRealDatabase(t *testing.T) {
+	t.Parallel()
+
 	plan, err := planner(t).ExplainCtx(explainCtx(), `SELECT * FROM "public"."test"`)
 
 	require.NoError(t, err)
@@ -43,6 +45,8 @@ func TestExplainCtx_SeqScanAgainstRealDatabase(t *testing.T) {
 // Parameter placeholders are planned, not executed: the statement is prepared
 // with the caller's values so the planner sees the real query shape.
 func TestExplainCtx_WithParameters(t *testing.T) {
+	t.Parallel()
+
 	plan, err := planner(t).ExplainCtx(explainCtx(), `SELECT * FROM "public"."test" WHERE "name" = $1`, "prest")
 
 	require.NoError(t, err)
@@ -52,6 +56,8 @@ func TestExplainCtx_WithParameters(t *testing.T) {
 
 // A join plan keeps its children, so rules that walk the tree see every relation.
 func TestExplainCtx_JoinKeepsChildren(t *testing.T) {
+	t.Parallel()
+
 	plan, err := planner(t).ExplainCtx(explainCtx(),
 		`SELECT t.id FROM "public"."test" t JOIN "public"."test2" t2 ON t.name = t2.name`)
 
@@ -70,6 +76,8 @@ func TestExplainCtx_JoinKeepsChildren(t *testing.T) {
 // A statement postgres cannot plan reports the database error instead of an
 // empty plan, so the guard can block it without guessing.
 func TestExplainCtx_UnknownRelation(t *testing.T) {
+	t.Parallel()
+
 	plan, err := planner(t).ExplainCtx(explainCtx(), `SELECT * FROM "public"."does_not_exist_9fa1"`)
 
 	require.Error(t, err)

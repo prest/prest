@@ -1,17 +1,15 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/viper"
 )
 
-// QueryGuardPolicy holds the execution-plan rules applied to read queries.
-//
-// It is the configuration form of queryguard.Policy; the composition root
-// converts between the two so neither package depends on the other. Numeric
-// limits are disabled when zero.
 type QueryGuardPolicy struct {
 	RejectSeqScan         bool     `mapstructure:"reject_seq_scan"`
 	RejectParallelSeqScan bool     `mapstructure:"reject_parallel_seq_scan"`
@@ -22,18 +20,12 @@ type QueryGuardPolicy struct {
 	AllowTables           []string `mapstructure:"allow_tables"`
 }
 
-// QueryGuardConf holds the [query_guard] section.
-//
-// Default applies to every database; Databases holds per-alias overrides that
-// start from Default and replace only the keys they set.
 type QueryGuardConf struct {
 	Enabled   bool
 	Default   QueryGuardPolicy
 	Databases map[string]QueryGuardPolicy
 }
 
-// parseQueryGuardConfig reads the [query_guard] section. Env overrides use the
-// PREST_QUERY_GUARD_* prefix (for example PREST_QUERY_GUARD_MAX_COST).
 func parseQueryGuardConfig(v *viper.Viper, cfg *Prest) {
 	g := &cfg.QueryGuard
 	g.Enabled = v.GetBool("query_guard.enabled")
@@ -45,8 +37,6 @@ func parseQueryGuardConfig(v *viper.Viper, cfg *Prest) {
 	}
 }
 
-// readQueryGuardPolicy layers the keys present under prefix on top of base, so a
-// per-database section only has to state what it changes.
 func readQueryGuardPolicy(v *viper.Viper, prefix string, base QueryGuardPolicy) QueryGuardPolicy {
 	policy := base
 	if v.IsSet(prefix + ".reject_seq_scan") {
@@ -59,18 +49,27 @@ func readQueryGuardPolicy(v *viper.Viper, prefix string, base QueryGuardPolicy) 
 		policy.RequireIndexUsage = v.GetBool(prefix + ".require_index_usage")
 	}
 	if v.IsSet(prefix + ".max_cost") {
-		policy.MaxCost = nonNegativeFloat(v.GetFloat64(prefix+".max_cost"), prefix+".max_cost")
+		policy.MaxCost = queryGuardLimit(v, prefix+".max_cost", base.MaxCost)
 	}
 	if v.IsSet(prefix + ".max_rows") {
-		policy.MaxRows = nonNegativeFloat(v.GetFloat64(prefix+".max_rows"), prefix+".max_rows")
+		policy.MaxRows = queryGuardLimit(v, prefix+".max_rows", base.MaxRows)
 	}
 	if v.IsSet(prefix + ".max_joins") {
-		policy.MaxJoins = int(nonNegativeFloat(float64(v.GetInt(prefix+".max_joins")), prefix+".max_joins"))
+		policy.MaxJoins = int(queryGuardLimit(v, prefix+".max_joins", float64(base.MaxJoins)))
 	}
 	if v.IsSet(prefix + ".allow_tables") {
 		policy.AllowTables = queryGuardTables(v, prefix+".allow_tables")
 	}
 	return policy
+}
+
+func queryGuardLimit(v *viper.Viper, key string, inherited float64) float64 {
+	value, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v.Get(key))), 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		slog.Warn("config key is not a finite number, inherited limit kept", "key", key, "inherited", inherited)
+		return inherited
+	}
+	return nonNegativeFloat(value, key)
 }
 
 func queryGuardTables(v *viper.Viper, key string) []string {
@@ -87,7 +86,6 @@ func queryGuardTables(v *viper.Viper, key string) []string {
 	return tables
 }
 
-// parseQueryGuardDatabases reads [query_guard.databases.<alias>] overrides.
 func parseQueryGuardDatabases(v *viper.Viper, base QueryGuardPolicy) map[string]QueryGuardPolicy {
 	raw := v.GetStringMap("query_guard.databases")
 	if len(raw) == 0 {
@@ -108,8 +106,6 @@ func parseQueryGuardDatabases(v *viper.Viper, base QueryGuardPolicy) map[string]
 	return policies
 }
 
-// nonNegativeFloat disables a limit that was configured with a negative value,
-// which would otherwise reject every query.
 func nonNegativeFloat(value float64, key string) float64 {
 	if value < 0 {
 		slog.Warn("config key negative, limit disabled", "key", key, "value", value)
@@ -118,7 +114,6 @@ func nonNegativeFloat(value float64, key string) float64 {
 	return value
 }
 
-// isEmptyQueryGuardPolicy reports whether a policy would reject nothing.
 func isEmptyQueryGuardPolicy(p QueryGuardPolicy) bool {
 	return !p.RejectSeqScan &&
 		!p.RejectParallelSeqScan &&

@@ -471,6 +471,10 @@ enabled = false                     # PREST_QUERY_GUARD_ENABLED; master switch
 # require_index_usage = true        # PREST_QUERY_GUARD_REQUIRE_INDEX_USAGE
 # max_joins = 3                     # PREST_QUERY_GUARD_MAX_JOINS; join nodes ceiling (0 = no limit)
 #
+# A negative max_cost, max_rows or max_joins logs a warning and means no limit.
+# A value that is not a finite number logs a warning and is ignored: the limit
+# keeps the value it inherits.
+#
 # allow_tables exempts tables from the scan rules (reject_seq_scan,
 # reject_parallel_seq_scan, require_index_usage). "countries" exempts that
 # table in every schema, "public.countries" only in that schema. Names are
@@ -482,6 +486,8 @@ enabled = false                     # PREST_QUERY_GUARD_ENABLED; master switch
 #
 # Per-database overrides start from the settings above and replace only the keys
 # they set, so an analytical database can be looser than the default policy.
+# Aliases are matched without regard to case, so pREST refuses to start with
+# the guard on when two served aliases differ only by case.
 #
 # [query_guard.databases.analytics]
 # reject_seq_scan = false

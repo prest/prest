@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -152,5 +153,66 @@ func TestParseQueryGuardEnabledWithoutRules(t *testing.T) {
 	parseQueryGuardConfig(v, cfg)
 
 	require.True(t, cfg.QueryGuard.Enabled)
+	require.True(t, isEmptyQueryGuardPolicy(cfg.QueryGuard.Default))
+}
+
+// A limit that is not a number must not silently remove the cap a database
+// inherits: the bad value is ignored and the inherited limit stays in force.
+func TestParseQueryGuardInvalidLimitKeepsInherited(t *testing.T) {
+	t.Parallel()
+
+	v := viper.New()
+	v.Set("query_guard.enabled", true)
+	v.Set("query_guard.max_cost", 100)
+	v.Set("query_guard.max_rows", 50)
+	v.Set("query_guard.max_joins", 2)
+	v.Set("query_guard.databases.analytics.max_cost", "typo")
+	v.Set("query_guard.databases.analytics.max_rows", "many")
+	v.Set("query_guard.databases.analytics.max_joins", "few")
+	v.Set("query_guard.databases.archive.max_cost", math.NaN())
+
+	cfg := &Prest{}
+	parseQueryGuardConfig(v, cfg)
+
+	analytics := cfg.QueryGuard.Databases["analytics"]
+	require.Equal(t, float64(100), analytics.MaxCost)
+	require.Equal(t, float64(50), analytics.MaxRows)
+	require.Equal(t, 2, analytics.MaxJoins)
+	require.Equal(t, float64(100), cfg.QueryGuard.Databases["archive"].MaxCost)
+}
+
+// An explicit zero is still the supported way to lift an inherited limit.
+func TestParseQueryGuardZeroOverrideLiftsLimit(t *testing.T) {
+	t.Parallel()
+
+	v := viper.New()
+	v.Set("query_guard.enabled", true)
+	v.Set("query_guard.max_cost", 100)
+	v.Set("query_guard.max_joins", 2)
+	v.Set("query_guard.databases.analytics.max_cost", 0)
+	v.Set("query_guard.databases.analytics.max_joins", "0")
+
+	cfg := &Prest{}
+	parseQueryGuardConfig(v, cfg)
+
+	require.Zero(t, cfg.QueryGuard.Databases["analytics"].MaxCost)
+	require.Zero(t, cfg.QueryGuard.Databases["analytics"].MaxJoins)
+}
+
+// NaN compares false against every estimate, so it would switch planning on for
+// a limit that can never reject. It is dropped like any other invalid number.
+func TestParseQueryGuardNaNLimitIsIgnored(t *testing.T) {
+	t.Parallel()
+
+	v := viper.New()
+	v.Set("query_guard.enabled", true)
+	v.Set("query_guard.max_cost", math.NaN())
+	v.Set("query_guard.max_rows", "NaN")
+
+	cfg := &Prest{}
+	parseQueryGuardConfig(v, cfg)
+
+	require.Zero(t, cfg.QueryGuard.Default.MaxCost)
+	require.Zero(t, cfg.QueryGuard.Default.MaxRows)
 	require.True(t, isEmptyQueryGuardPolicy(cfg.QueryGuard.Default))
 }

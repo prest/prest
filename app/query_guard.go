@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/queryplan"
@@ -36,7 +37,13 @@ func requireQueryPlanners(enforcer *queryguard.Enforcer, fallback adapters.Query
 	if len(aliases) == 0 {
 		return requireQueryPlanner(enforcer, "", fallback)
 	}
+	seen := make(map[string]string, len(aliases))
 	for _, alias := range aliases {
+		folded := strings.ToLower(alias)
+		if other, ok := seen[folded]; ok {
+			return fmt.Errorf("database aliases %q and %q differ only by case, and policies match aliases case-insensitively", other, alias)
+		}
+		seen[folded] = alias
 		adapter, err := registry.Get(alias)
 		if err != nil {
 			return fmt.Errorf("database %q: %w", alias, err)
@@ -58,8 +65,6 @@ func requireQueryPlanner(enforcer *queryguard.Enforcer, alias string, executor a
 	return fmt.Errorf("database %q: %w", alias, queryguard.ErrPlannerUnsupported)
 }
 
-// queryGuardPolicies converts the configuration form of the policies into the
-// domain form, keeping config and queryguard independent of each other.
 func queryGuardPolicies(conf config.QueryGuardConf) queryguard.Policies {
 	policies := queryguard.Policies{Default: toQueryGuardPolicy(conf.Default)}
 	if len(conf.Databases) == 0 {
@@ -72,7 +77,6 @@ func queryGuardPolicies(conf config.QueryGuardConf) queryguard.Policies {
 	return policies
 }
 
-// toQueryGuardPolicy maps one configured policy onto its domain counterpart.
 func toQueryGuardPolicy(p config.QueryGuardPolicy) queryguard.Policy {
 	return queryguard.Policy{
 		RejectSeqScan:         p.RejectSeqScan,

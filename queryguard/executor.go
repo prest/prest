@@ -13,12 +13,8 @@ import (
 	"github.com/prest/prest/v2/scanner"
 )
 
-// ErrPlannerUnsupported is returned when the wrapped executor cannot produce
-// execution plans, which makes the policy unenforceable.
 var ErrPlannerUnsupported = errors.New("executor does not implement queryplan.Planner; query guard cannot be enabled")
 
-// ErrNoQueryPlan is returned when the planner reports neither a plan nor an
-// error. There is nothing to evaluate, so the query cannot be cleared.
 var ErrNoQueryPlan = errors.New("planner returned no execution plan")
 
 type Enforcer struct {
@@ -34,7 +30,6 @@ func NewEnforcer(policies Policies) *Enforcer {
 	return &Enforcer{guards: guards, fallback: New(policies.Default)}
 }
 
-// GuardFor returns the guard enforcing the policy of a database alias.
 func (e *Enforcer) GuardFor(alias string) *Guard {
 	if guard, ok := e.guards[strings.ToLower(alias)]; ok {
 		return guard
@@ -54,10 +49,6 @@ func (e *Enforcer) Wrap(inner adapters.QueryExecutor) adapters.QueryExecutor {
 	return &Executor{QueryExecutor: inner, planner: planner, enforcer: e}
 }
 
-// Executor decorates an adapters.QueryExecutor: read statements are planned
-// through queryplan.Planner (EXPLAIN, never EXPLAIN ANALYZE) and refused
-// when the plan violates the policy of the database being queried. Writes,
-// batch operations, catalog reads and scripts are delegated untouched.
 type Executor struct {
 	adapters.QueryExecutor
 
@@ -65,7 +56,6 @@ type Executor struct {
 	enforcer *Enforcer
 }
 
-// Query plans SQL on the default connection before running it.
 func (e *Executor) Query(SQL string, params ...interface{}) adapters.Scanner {
 	err := e.verify("", func(planner queryplan.Planner) (*queryplan.Node, error) {
 		return planner.Explain(SQL, params...)
@@ -76,7 +66,6 @@ func (e *Executor) Query(SQL string, params ...interface{}) adapters.Scanner {
 	return e.QueryExecutor.Query(SQL, params...)
 }
 
-// QueryCtx plans SQL against the policy of the database named in ctx.
 func (e *Executor) QueryCtx(ctx context.Context, SQL string, params ...interface{}) adapters.Scanner {
 	err := e.verify(databaseFromContext(ctx), func(planner queryplan.Planner) (*queryplan.Node, error) {
 		return planner.ExplainCtx(ctx, SQL, params...)
@@ -87,7 +76,6 @@ func (e *Executor) QueryCtx(ctx context.Context, SQL string, params ...interface
 	return e.QueryExecutor.QueryCtx(ctx, SQL, params...)
 }
 
-// QueryCount plans the count statement before running it.
 func (e *Executor) QueryCount(SQL string, params ...interface{}) adapters.Scanner {
 	err := e.verify("", func(planner queryplan.Planner) (*queryplan.Node, error) {
 		return planner.Explain(SQL, params...)
@@ -98,7 +86,6 @@ func (e *Executor) QueryCount(SQL string, params ...interface{}) adapters.Scanne
 	return e.QueryExecutor.QueryCount(SQL, params...)
 }
 
-// QueryCountCtx plans the count statement before running it.
 func (e *Executor) QueryCountCtx(ctx context.Context, SQL string, params ...interface{}) adapters.Scanner {
 	err := e.verify(databaseFromContext(ctx), func(planner queryplan.Planner) (*queryplan.Node, error) {
 		return planner.ExplainCtx(ctx, SQL, params...)
@@ -131,7 +118,6 @@ func (e *Executor) verify(database string, explain func(queryplan.Planner) (*que
 	return nil
 }
 
-// databaseFromContext reads the database alias attached to the request.
 func databaseFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
@@ -151,7 +137,6 @@ func logRejection(database string, rejection *RejectionError, plan *queryplan.No
 		"plan", summarize(plan))
 }
 
-// summarize renders a plan as a compact "NodeType(relation)" list for logs.
 func summarize(plan *queryplan.Node) string {
 	var parts []string
 	plan.Walk(func(node *queryplan.Node) bool {

@@ -298,9 +298,6 @@ func (h *MCPHandler) handleRPC(w http.ResponseWriter, r *http.Request) {
 			h.writeRPCError(w, req.ID, http.StatusServiceUnavailable, "request budget exhausted", nil)
 			return
 		}
-		// A Query Guard rejection carries the rule and reason an agent needs to
-		// rewrite its query; report it like the REST path instead of flattening it
-		// into the wrapped message.
 		if rejection, ok := queryguard.Rejection(err); ok {
 			h.writeRPCError(w, req.ID, http.StatusUnprocessableEntity, err.Error(), newGuardRejection(rejection))
 			return

@@ -162,13 +162,21 @@ func TestQueryGuard_WritesAreNotGuarded(t *testing.T) {
 	t.Parallel()
 	base := helpers.QueryGuardServerURL(t)
 
+	// The row this test inserts is removed afterwards, also through the guarded
+	// server: deletes are not planned either, so the cleanup is not refused.
+	name := helpers.UniqueName(t, "query_guard")
+	t.Cleanup(func() {
+		testutils.DoRequest(t, base+"/prest-test/public/test?name="+name, nil,
+			http.MethodDelete, http.StatusOK, "TestQueryGuard_WritesAreNotGuardedCleanup")
+	})
+
 	// Insert into a table whose reads are refused by the policy.
 	// Expected: 201 — writes are never planned, so the policy does not apply.
 	// Why: the guard protects read load; blocking writes would be a regression
 	// for every deployment that enables it.
 	testutils.DoRequest(t,
 		base+"/prest-test/public/test",
-		map[string]any{"name": helpers.UniqueName(t, "query_guard")},
+		map[string]any{"name": name},
 		http.MethodPost,
 		http.StatusCreated,
 		"TestQueryGuard_WritesAreNotGuarded",
