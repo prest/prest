@@ -595,16 +595,10 @@ services:
       PREST_JWT_DEFAULT: "false"
       PREST_CACHE_ENABLED: "false"
       PREST_ACCESS_RESTRICT: "false"
-      PREST_PG_SINGLE: "false"
       PREST_HTTP_PORT: "3005"
-    command: >-
-      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && go run ./cmd/prestd/main.go"
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3005/_health || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-      start_period: 90s
+      <<: *prestd-healthcheck
 
   tests:
     <<: *toolbox-service

@@ -42,7 +42,7 @@ func TestExplainCtx_UsesContextDatabase(t *testing.T) {
 	adapter, defaultMock, ctxMock := withSQLMocks(t)
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, contextMockDB)
-	ctxMock.ExpectPrepare(`EXPLAIN \(FORMAT JSON\) SELECT \* FROM orders WHERE status = \$1`).
+	ctxMock.ExpectPrepare(`EXPLAIN \(FORMAT JSON, VERBOSE\) SELECT \* FROM orders WHERE status = \$1`).
 		ExpectQuery().
 		WithArgs("open").
 		WillReturnRows(sqlmock.NewRows([]string{"QUERY PLAN"}).AddRow([]byte(seqScanPlanJSON)))
@@ -61,7 +61,7 @@ func TestExplain_UsesDefaultConnection(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
-	mock.ExpectPrepare(`EXPLAIN \(FORMAT JSON\) SELECT 1`).
+	mock.ExpectPrepare(`EXPLAIN \(FORMAT JSON, VERBOSE\) SELECT 1`).
 		ExpectQuery().
 		WillReturnRows(sqlmock.NewRows([]string{"QUERY PLAN"}).AddRow([]byte(seqScanPlanJSON)))
 
@@ -94,7 +94,7 @@ func TestExplainCtx_PrepareError(t *testing.T) {
 
 	adapter, mock := withSQLMock(t)
 
-	mock.ExpectPrepare(`EXPLAIN \(FORMAT JSON\)`).WillReturnError(errors.New("syntax error"))
+	mock.ExpectPrepare(`EXPLAIN \(FORMAT JSON, VERBOSE\)`).WillReturnError(errors.New("syntax error"))
 
 	plan, err := adapter.ExplainCtx(context.Background(), "SELECT FROM")
 	require.ErrorContains(t, err, "syntax error")
@@ -131,6 +131,53 @@ func TestExplainRow_ErrorsAreWrapped(t *testing.T) {
 	require.Contains(t, err.Error(), "prepare query plan statement")
 	require.Nil(t, raw)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A statement that prepares but fails when run (a relation dropped in between,
+// a cancelled request) names the step too, like the failures before it.
+func TestExplainRow_ResultErrorIsWrapped(t *testing.T) {
+	t.Parallel()
+
+	adapter, mock := withSQLMock(t)
+	queryErr := errors.New("canceling statement due to user request")
+	mock.ExpectPrepare(`EXPLAIN \(FORMAT JSON\) SELECT 1`).
+		ExpectQuery().
+		WillReturnError(queryErr)
+
+	raw, err := adapter.ExplainRow(context.Background(), "EXPLAIN (FORMAT JSON) SELECT 1")
+	require.ErrorIs(t, err, queryErr)
+	require.Contains(t, err.Error(), "read query plan result")
+	require.Nil(t, raw)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A request that carries settings (pg.request_settings) is planned inside a
+// transaction that applies them first, like the read it guards. Row-level
+// security policies that read those settings then shape the plan the guard
+// evaluates, instead of the plan of a statement nobody will run.
+func TestExplainRow_AppliesRequestSettings(t *testing.T) {
+	t.Parallel()
+
+	adapter, mock := withSQLMock(t)
+	expectRequestSettings(mock)
+	mock.ExpectPrepare(`EXPLAIN \(FORMAT JSON\) SELECT 1`).
+		ExpectQuery().
+		WillReturnRows(sqlmock.NewRows([]string{"QUERY PLAN"}).AddRow([]byte(seqScanPlanJSON)))
+	mock.ExpectCommit()
+
+	raw, err := adapter.ExplainRow(requestSettingsCtx(), "EXPLAIN (FORMAT JSON) SELECT 1")
+	require.NoError(t, err)
+	require.JSONEq(t, seqScanPlanJSON, string(raw))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// An adapter built without New (as the package tests build theirs) still plans,
+// through the postgres planner.
+func TestQueryPlannerFallsBackToPostgres(t *testing.T) {
+	t.Parallel()
+
+	adapter := &postgres{}
+	require.IsType(t, &queryplan.Postgres{}, adapter.queryPlanner())
 }
 
 // New installs the postgres planner, and WithQueryPlanner replaces it, so an

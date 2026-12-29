@@ -14,7 +14,7 @@ func TestParseQueryGuardDefaults(t *testing.T) {
 
 	v, configPath := viperCfg()
 	cfg := &Prest{}
-	Parse(v, cfg, configPath)
+	require.NoError(t, Parse(v, cfg, configPath))
 
 	require.False(t, cfg.QueryGuard.Enabled)
 	require.True(t, isEmptyQueryGuardPolicy(cfg.QueryGuard.Default))
@@ -60,12 +60,28 @@ func TestParseQueryGuardEnvOverride(t *testing.T) {
 
 	v, configPath := viperCfg()
 	cfg := &Prest{}
-	Parse(v, cfg, configPath)
+	require.NoError(t, Parse(v, cfg, configPath))
 
 	require.True(t, cfg.QueryGuard.Enabled)
 	require.True(t, cfg.QueryGuard.Default.RejectSeqScan)
 	require.Equal(t, 1234.5, cfg.QueryGuard.Default.MaxCost)
 	require.Equal(t, 2, cfg.QueryGuard.Default.MaxJoins)
+}
+
+// An environment list is comma-separated. Left to viper it would be split on
+// whitespace, turning "lookup,public.countries" into one entry that matches no
+// table and exempts nothing.
+func TestParseQueryGuardAllowTablesFromEnv(t *testing.T) {
+	t.Setenv("PREST_CONF", filepath.Join(t.TempDir(), "missing.toml"))
+	t.Setenv("PREST_QUERY_GUARD_ENABLED", "true")
+	t.Setenv("PREST_QUERY_GUARD_REJECT_SEQ_SCAN", "true")
+	t.Setenv("PREST_QUERY_GUARD_ALLOW_TABLES", "lookup, public.countries,,")
+
+	v, configPath := viperCfg()
+	cfg := &Prest{}
+	require.NoError(t, Parse(v, cfg, configPath))
+
+	require.Equal(t, []string{"lookup", "public.countries"}, cfg.QueryGuard.Default.AllowTables)
 }
 
 // A per-database section starts from the global policy and replaces only the
@@ -83,27 +99,28 @@ func TestParseQueryGuardPerDatabaseOverride(t *testing.T) {
 	cfg := &Prest{}
 	parseQueryGuardConfig(v, cfg)
 
-	analytics := cfg.QueryGuard.PolicyFor("analytics")
+	require.Len(t, cfg.QueryGuard.Databases, 1)
+	analytics := cfg.QueryGuard.Databases["analytics"]
 	require.False(t, analytics.RejectSeqScan)
 	require.Equal(t, float64(200000), analytics.MaxCost)
 
-	// Databases without an override keep the global policy.
-	other := cfg.QueryGuard.PolicyFor("billing")
-	require.True(t, other.RejectSeqScan)
-	require.Equal(t, float64(50000), other.MaxCost)
+	// The global policy is left as configured for every other database.
+	require.True(t, cfg.QueryGuard.Default.RejectSeqScan)
+	require.Equal(t, float64(50000), cfg.QueryGuard.Default.MaxCost)
 }
 
-// Alias lookup is case-insensitive: TOML section names are folded to lower case.
-func TestQueryGuardPolicyForIsCaseInsensitive(t *testing.T) {
+// A section whose alias is blank names no database, so it configures nothing.
+func TestParseQueryGuardSkipsBlankAlias(t *testing.T) {
 	t.Parallel()
 
-	conf := QueryGuardConf{
-		Default:   QueryGuardPolicy{MaxCost: 10},
-		Databases: map[string]QueryGuardPolicy{"analytics": {MaxCost: 99}},
-	}
+	v := viper.New()
+	v.Set("query_guard.enabled", true)
+	v.Set("query_guard.databases", map[string]any{" ": map[string]any{"max_cost": 1}})
 
-	require.Equal(t, float64(99), conf.PolicyFor("Analytics").MaxCost)
-	require.Equal(t, float64(10), conf.PolicyFor("unknown").MaxCost)
+	cfg := &Prest{}
+	parseQueryGuardConfig(v, cfg)
+
+	require.Nil(t, cfg.QueryGuard.Databases)
 }
 
 // A negative limit would reject every query; it is treated as "no limit".

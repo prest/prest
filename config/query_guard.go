@@ -32,15 +32,6 @@ type QueryGuardConf struct {
 	Databases map[string]QueryGuardPolicy
 }
 
-// PolicyFor returns the effective policy for a database alias. Aliases are
-// matched case-insensitively because TOML section names are folded to lower case.
-func (c QueryGuardConf) PolicyFor(alias string) QueryGuardPolicy {
-	if policy, ok := c.Databases[strings.ToLower(alias)]; ok {
-		return policy
-	}
-	return c.Default
-}
-
 // parseQueryGuardConfig reads the [query_guard] section. Env overrides use the
 // PREST_QUERY_GUARD_* prefix (for example PREST_QUERY_GUARD_MAX_COST).
 func parseQueryGuardConfig(v *viper.Viper, cfg *Prest) {
@@ -77,9 +68,23 @@ func readQueryGuardPolicy(v *viper.Viper, prefix string, base QueryGuardPolicy) 
 		policy.MaxJoins = int(nonNegativeFloat(float64(v.GetInt(prefix+".max_joins")), prefix+".max_joins"))
 	}
 	if v.IsSet(prefix + ".allow_tables") {
-		policy.AllowTables = v.GetStringSlice(prefix + ".allow_tables")
+		policy.AllowTables = queryGuardTables(v, prefix+".allow_tables")
 	}
 	return policy
+}
+
+func queryGuardTables(v *viper.Viper, key string) []string {
+	raw, ok := v.Get(key).(string)
+	if !ok {
+		return v.GetStringSlice(key)
+	}
+	var tables []string
+	for _, entry := range strings.Split(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			tables = append(tables, entry)
+		}
+	}
+	return tables
 }
 
 // parseQueryGuardDatabases reads [query_guard.databases.<alias>] overrides.

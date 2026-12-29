@@ -33,6 +33,9 @@ func TestExplainCtx_SeqScanAgainstRealDatabase(t *testing.T) {
 	require.Equal(t, queryplan.OpSeqScan, plan.Operation)
 	require.Equal(t, "Seq Scan", plan.NodeType)
 	require.Equal(t, "test", plan.Relation)
+	// EXPLAIN VERBOSE reports the schema, which schema-qualified allow_tables
+	// entries are matched against.
+	require.Equal(t, "public", plan.Schema)
 	require.Greater(t, plan.TotalCost, float64(0))
 	require.Greater(t, plan.Rows, float64(0))
 }

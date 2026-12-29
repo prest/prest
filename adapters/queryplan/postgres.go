@@ -9,7 +9,7 @@ import (
 // explainPrefix asks postgres for a machine readable plan. FORMAT JSON keeps the
 // whole plan in a single row/column, and no ANALYZE is used so the statement is
 // planned but never executed.
-const explainPrefix = "EXPLAIN (FORMAT JSON) "
+const explainPrefix = "EXPLAIN (FORMAT JSON, VERBOSE) "
 
 // Postgres plans statements through the PostgreSQL EXPLAIN command. It serves
 // engines whose EXPLAIN accepts FORMAT JSON and reports the PostgreSQL plan
@@ -50,6 +50,7 @@ type explainNode struct {
 	NodeType      string        `json:"Node Type"`
 	ParallelAware bool          `json:"Parallel Aware"`
 	RelationName  string        `json:"Relation Name"`
+	Schema        string        `json:"Schema"`
 	TotalCost     float64       `json:"Total Cost"`
 	PlanRows      float64       `json:"Plan Rows"`
 	Plans         []explainNode `json:"Plans"`
@@ -83,6 +84,7 @@ func normalizeNode(n explainNode) Node {
 		Operation: classifyNodeType(n.NodeType, n.ParallelAware),
 		NodeType:  n.NodeType,
 		Relation:  n.RelationName,
+		Schema:    n.Schema,
 		TotalCost: n.TotalCost,
 		Rows:      n.PlanRows,
 	}

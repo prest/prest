@@ -27,8 +27,9 @@ const (
 // RejectionError reports the rule that refused a query and a human readable
 // reason suitable for an API response.
 type RejectionError struct {
-	Rule   string
-	Reason string
+	Rule     string
+	Reason   string
+	Relation string
 }
 
 // Error implements error.
@@ -67,45 +68,54 @@ func (g *Guard) Policy() Policy { return g.policy }
 // may run. A nil plan is accepted: the caller decides how to treat an engine
 // that produced no plan.
 func (g *Guard) Check(plan *queryplan.Node) error {
+	if rejection := g.violation(plan); rejection != nil {
+		return rejection
+	}
+	return nil
+}
+
+func (g *Guard) violation(plan *queryplan.Node) *RejectionError {
 	if g == nil || plan == nil {
 		return nil
 	}
-	if err := g.checkScans(plan); err != nil {
-		return err
+	if rejection := g.checkScans(plan); rejection != nil {
+		return rejection
 	}
-	if err := g.checkEstimates(plan); err != nil {
-		return err
+	if rejection := g.checkEstimates(plan); rejection != nil {
+		return rejection
 	}
-	if err := g.checkJoins(plan); err != nil {
-		return err
+	if rejection := g.checkJoins(plan); rejection != nil {
+		return rejection
 	}
 	return g.checkIndexUsage(plan)
 }
 
 // checkScans refuses full table scans, skipping relations the policy allows.
-func (g *Guard) checkScans(plan *queryplan.Node) error {
+func (g *Guard) checkScans(plan *queryplan.Node) *RejectionError {
 	if !g.policy.RejectSeqScan && !g.policy.RejectParallelSeqScan {
 		return nil
 	}
 	var violation *RejectionError
 	plan.Walk(func(node *queryplan.Node) bool {
-		if g.allowed(node.Relation) {
+		if g.allowed(node) {
 			return true
 		}
 		switch node.Operation {
 		case queryplan.OpSeqScan:
 			if g.policy.RejectSeqScan {
 				violation = &RejectionError{
-					Rule:   RuleSeqScan,
-					Reason: fmt.Sprintf("Sequential Scan detected%s.", onTable(node.Relation)),
+					Rule:     RuleSeqScan,
+					Reason:   "Sequential Scan detected.",
+					Relation: qualified(node),
 				}
 				return false
 			}
 		case queryplan.OpParallelSeqScan:
 			if g.policy.RejectParallelSeqScan {
 				violation = &RejectionError{
-					Rule:   RuleParallelSeqScan,
-					Reason: fmt.Sprintf("Parallel Sequential Scan detected%s.", onTable(node.Relation)),
+					Rule:     RuleParallelSeqScan,
+					Reason:   "Parallel Sequential Scan detected.",
+					Relation: qualified(node),
 				}
 				return false
 			}
@@ -113,22 +123,20 @@ func (g *Guard) checkScans(plan *queryplan.Node) error {
 			// when only reject_seq_scan is enabled.
 			if g.policy.RejectSeqScan {
 				violation = &RejectionError{
-					Rule:   RuleSeqScan,
-					Reason: fmt.Sprintf("Sequential Scan detected%s.", onTable(node.Relation)),
+					Rule:     RuleSeqScan,
+					Reason:   "Sequential Scan detected.",
+					Relation: qualified(node),
 				}
 				return false
 			}
 		}
 		return true
 	})
-	if violation != nil {
-		return violation
-	}
-	return nil
+	return violation
 }
 
 // checkEstimates refuses plans whose root estimates exceed the configured caps.
-func (g *Guard) checkEstimates(plan *queryplan.Node) error {
+func (g *Guard) checkEstimates(plan *queryplan.Node) *RejectionError {
 	if g.policy.MaxCost > 0 && plan.TotalCost > g.policy.MaxCost {
 		return &RejectionError{
 			Rule: RuleMaxCost,
@@ -147,7 +155,7 @@ func (g *Guard) checkEstimates(plan *queryplan.Node) error {
 }
 
 // checkJoins refuses plans with more join nodes than the policy allows.
-func (g *Guard) checkJoins(plan *queryplan.Node) error {
+func (g *Guard) checkJoins(plan *queryplan.Node) *RejectionError {
 	if g.policy.MaxJoins <= 0 {
 		return nil
 	}
@@ -170,7 +178,7 @@ func (g *Guard) checkJoins(plan *queryplan.Node) error {
 
 // checkIndexUsage refuses plans that read no relation through an index. Queries
 // touching only allowed relations pass: those tables opted out of index rules.
-func (g *Guard) checkIndexUsage(plan *queryplan.Node) error {
+func (g *Guard) checkIndexUsage(plan *queryplan.Node) *RejectionError {
 	if !g.policy.RequireIndexUsage {
 		return nil
 	}
@@ -181,7 +189,7 @@ func (g *Guard) checkIndexUsage(plan *queryplan.Node) error {
 			usesIndex = true
 			return false
 		}
-		if isScan(node.Operation) && !g.allowed(node.Relation) {
+		if isScan(node.Operation) && !g.allowed(node) {
 			guarded = true
 		}
 		return true
@@ -195,12 +203,17 @@ func (g *Guard) checkIndexUsage(plan *queryplan.Node) error {
 	}
 }
 
-// allowed reports whether relation is exempt from the scan rules.
-func (g *Guard) allowed(relation string) bool {
-	if relation == "" || len(g.allow) == 0 {
+func (g *Guard) allowed(node *queryplan.Node) bool {
+	if node.Relation == "" || len(g.allow) == 0 {
 		return false
 	}
-	_, ok := g.allow[strings.ToLower(relation)]
+	if _, ok := g.allow[strings.ToLower(node.Relation)]; ok {
+		return true
+	}
+	if node.Schema == "" {
+		return false
+	}
+	_, ok := g.allow[strings.ToLower(qualified(node))]
 	return ok
 }
 
@@ -209,13 +222,11 @@ func isScan(op queryplan.Operation) bool {
 	return op == queryplan.OpSeqScan || op == queryplan.OpParallelSeqScan
 }
 
-// onTable renders the relation suffix of a rejection reason, tolerating plan
-// nodes that report no relation (subqueries, CTEs, function scans).
-func onTable(relation string) string {
-	if relation == "" {
-		return " in the query plan"
+func qualified(node *queryplan.Node) string {
+	if node.Schema == "" {
+		return node.Relation
 	}
-	return fmt.Sprintf(" on table '%s'", relation)
+	return node.Schema + "." + node.Relation
 }
 
 // formatFloat renders planner estimates without exponent notation.

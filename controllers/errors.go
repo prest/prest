@@ -137,10 +137,6 @@ func newGuardRejection(rejection *queryguard.RejectionError) guardRejection {
 // acceptable. That keeps it distinguishable from a malformed request (400) and
 // from a permission denial (403).
 func jsonGuardError(writer http.ResponseWriter, rejection *queryguard.RejectionError) {
-	body, err := json.Marshal(newGuardRejection(rejection))
-	if err != nil {
-		jsonError(writer, rejection.Error(), http.StatusUnprocessableEntity)
-		return
-	}
+	body, _ := json.Marshal(newGuardRejection(rejection))
 	http.Error(writer, string(body), http.StatusUnprocessableEntity)
 }

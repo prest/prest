@@ -4,38 +4,58 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/prest/prest/v2/adapters"
+	"github.com/prest/prest/v2/adapters/queryplan"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/controllers"
 	"github.com/prest/prest/v2/queryguard"
 )
 
-// applyQueryGuard decorates the table read executor with the configured Query
-// Guard policies. Only statements generated from table CRUD requests are
-// checked: auth, catalog and script SQL is written by pREST or by the operator,
-// not by API clients.
-//
-// It fails when the guard is enabled but the adapter cannot produce execution
-// plans. Starting anyway would serve an installation that believes it is
-// protected while it is not.
-func applyQueryGuard(cfg *config.Prest, deps *controllers.Deps) error {
+func applyQueryGuard(cfg *config.Prest, deps *controllers.Deps, registry adapters.Registry) error {
 	if cfg == nil || !cfg.QueryGuard.Enabled {
 		return nil
 	}
 	policies := queryGuardPolicies(cfg.QueryGuard)
-	// Decorate whatever is already designated as the table executor, so an
-	// executor injected before this point keeps being the one that runs table
-	// statements. Deps built by hand may leave it unset.
-	inner := deps.TableExecutor
-	if inner == nil {
-		inner = deps.Executor
+	if policies.IsZero() {
+		return nil
 	}
-	guarded, err := queryguard.NewExecutor(inner, policies)
-	if err != nil {
+	enforcer := queryguard.NewEnforcer(policies)
+	if err := requireQueryPlanners(enforcer, deps.Executor, registry); err != nil {
 		return fmt.Errorf("query guard: %w", err)
 	}
-	deps.TableExecutor = guarded
+	deps.QueryGuard = enforcer
 	slog.Info("query guard enabled", "databases_with_override", len(policies.Databases))
 	return nil
+}
+
+func requireQueryPlanners(enforcer *queryguard.Enforcer, fallback adapters.QueryExecutor, registry adapters.Registry) error {
+	var aliases []string
+	if registry != nil {
+		aliases = registry.GetAll()
+	}
+	if len(aliases) == 0 {
+		return requireQueryPlanner(enforcer, "", fallback)
+	}
+	for _, alias := range aliases {
+		adapter, err := registry.Get(alias)
+		if err != nil {
+			return fmt.Errorf("database %q: %w", alias, err)
+		}
+		if err := requireQueryPlanner(enforcer, alias, adapter); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func requireQueryPlanner(enforcer *queryguard.Enforcer, alias string, executor adapters.QueryExecutor) error {
+	if !enforcer.Enforces(alias) {
+		return nil
+	}
+	if _, ok := executor.(queryplan.Planner); ok {
+		return nil
+	}
+	return fmt.Errorf("database %q: %w", alias, queryguard.ErrPlannerUnsupported)
 }
 
 // queryGuardPolicies converts the configuration form of the policies into the

@@ -9,11 +9,11 @@ import (
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/adapters/queryplan"
-	"github.com/prest/prest/v2/adapters/scanner"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/scanner"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // plannerExecutor is a mock adapter that also satisfies queryplan.Planner,
@@ -76,39 +76,6 @@ func rejectSeqScan() Policies {
 	return Policies{Default: Policy{RejectSeqScan: true}}
 }
 
-// Guarding requires an executor to guard.
-func TestNewExecutorNilInner(t *testing.T) {
-	t.Parallel()
-
-	guarded, err := NewExecutor(nil, rejectSeqScan())
-	require.ErrorIs(t, err, ErrNilExecutor)
-	require.Nil(t, guarded)
-}
-
-// A policy set that enforces nothing returns the executor untouched, so no
-// EXPLAIN round trip is paid for a guard that would never reject.
-func TestNewExecutorZeroPoliciesReturnsInner(t *testing.T) {
-	t.Parallel()
-
-	inner := newPlannerExecutor(t, nil, nil)
-	guarded, err := NewExecutor(inner, Policies{})
-	require.NoError(t, err)
-	require.Same(t, inner, guarded)
-}
-
-// Enforcing a policy on an executor that cannot explain statements is a
-// configuration error: startup fails instead of serving traffic unprotected.
-func TestNewExecutorWithoutPlannerFails(t *testing.T) {
-	t.Parallel()
-
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-
-	guarded, err := NewExecutor(mockgen.NewMockAdapter(ctrl), rejectSeqScan())
-	require.ErrorIs(t, err, ErrPlannerUnsupported)
-	require.Nil(t, guarded)
-}
-
 // An accepted plan runs the original statement with its parameters untouched.
 func TestQueryCtxAccepted(t *testing.T) {
 	t.Parallel()
@@ -117,8 +84,7 @@ func TestQueryCtxAccepted(t *testing.T) {
 	sql := `SELECT * FROM orders WHERE id = $1`
 	inner.EXPECT().QueryCtx(gomock.Any(), sql, 7).Return(okScanner())
 
-	guarded, err := NewExecutor(inner, rejectSeqScan())
-	require.NoError(t, err)
+	guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 
 	ctx := context.Background()
 	sc := guarded.QueryCtx(ctx, sql, 7)
@@ -136,15 +102,15 @@ func TestQueryCtxRejected(t *testing.T) {
 
 	inner := newPlannerExecutor(t, seqScanPlan(), nil)
 
-	guarded, err := NewExecutor(inner, rejectSeqScan())
-	require.NoError(t, err)
+	guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 
 	sc := guarded.QueryCtx(context.Background(), "SELECT * FROM orders")
 	require.ErrorIs(t, sc.Err(), ErrRejected)
 	rejection, ok := Rejection(sc.Err())
 	require.True(t, ok)
 	require.Equal(t, RuleSeqScan, rejection.Rule)
-	require.Equal(t, "Sequential Scan detected on table 'orders'.", rejection.Reason)
+	require.Equal(t, "Sequential Scan detected.", rejection.Reason)
+	require.Equal(t, "orders", rejection.Relation)
 	require.Nil(t, sc.Bytes())
 }
 
@@ -156,8 +122,7 @@ func TestQueryCtxPlanningFailure(t *testing.T) {
 	planErr := errors.New(`relation "missing" does not exist`)
 	inner := newPlannerExecutor(t, nil, planErr)
 
-	guarded, err := NewExecutor(inner, rejectSeqScan())
-	require.NoError(t, err)
+	guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 
 	sc := guarded.QueryCtx(context.Background(), "SELECT * FROM missing")
 	require.ErrorIs(t, sc.Err(), planErr)
@@ -172,8 +137,7 @@ func TestQueryCtxWithoutPlan(t *testing.T) {
 
 	inner := newPlannerExecutor(t, nil, nil)
 
-	guarded, err := NewExecutor(inner, rejectSeqScan())
-	require.NoError(t, err)
+	guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 
 	sc := guarded.QueryCtx(context.Background(), "SELECT * FROM orders")
 	require.ErrorIs(t, sc.Err(), ErrNoQueryPlan)
@@ -194,8 +158,7 @@ func TestQueryCtxUsesPerDatabasePolicy(t *testing.T) {
 	inner := newPlannerExecutor(t, seqScanPlan(), nil)
 	inner.EXPECT().QueryCtx(gomock.Any(), "SELECT * FROM orders").Return(okScanner())
 
-	guarded, err := NewExecutor(inner, policies)
-	require.NoError(t, err)
+	guarded := NewEnforcer(policies).Wrap(inner)
 
 	ctx := context.WithValue(context.Background(), pctx.DBNameKey, "analytics")
 	require.NoError(t, guarded.QueryCtx(ctx, "SELECT * FROM orders").Err())
@@ -214,8 +177,7 @@ func TestQuery(t *testing.T) {
 		inner := newPlannerExecutor(t, indexScanPlan(), nil)
 		inner.EXPECT().Query("SELECT 1").Return(okScanner())
 
-		guarded, err := NewExecutor(inner, rejectSeqScan())
-		require.NoError(t, err)
+		guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 		require.NoError(t, guarded.Query("SELECT 1").Err())
 	})
 
@@ -223,8 +185,7 @@ func TestQuery(t *testing.T) {
 		t.Parallel()
 		inner := newPlannerExecutor(t, seqScanPlan(), nil)
 
-		guarded, err := NewExecutor(inner, rejectSeqScan())
-		require.NoError(t, err)
+		guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 		require.ErrorIs(t, guarded.Query("SELECT * FROM orders").Err(), ErrRejected)
 	})
 }
@@ -238,8 +199,7 @@ func TestQueryCount(t *testing.T) {
 		inner := newPlannerExecutor(t, indexScanPlan(), nil)
 		inner.EXPECT().QueryCount("SELECT COUNT(*) FROM orders").Return(okScanner())
 
-		guarded, err := NewExecutor(inner, rejectSeqScan())
-		require.NoError(t, err)
+		guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 		require.NoError(t, guarded.QueryCount("SELECT COUNT(*) FROM orders").Err())
 	})
 
@@ -247,8 +207,7 @@ func TestQueryCount(t *testing.T) {
 		t.Parallel()
 		inner := newPlannerExecutor(t, seqScanPlan(), nil)
 
-		guarded, err := NewExecutor(inner, rejectSeqScan())
-		require.NoError(t, err)
+		guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 		require.ErrorIs(t, guarded.QueryCount("SELECT COUNT(*) FROM orders").Err(), ErrRejected)
 	})
 }
@@ -261,8 +220,7 @@ func TestQueryCountCtx(t *testing.T) {
 		inner := newPlannerExecutor(t, indexScanPlan(), nil)
 		inner.EXPECT().QueryCountCtx(gomock.Any(), "SELECT COUNT(*) FROM orders").Return(okScanner())
 
-		guarded, err := NewExecutor(inner, rejectSeqScan())
-		require.NoError(t, err)
+		guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 		require.NoError(t, guarded.QueryCountCtx(context.Background(), "SELECT COUNT(*) FROM orders").Err())
 	})
 
@@ -270,8 +228,7 @@ func TestQueryCountCtx(t *testing.T) {
 		t.Parallel()
 		inner := newPlannerExecutor(t, seqScanPlan(), nil)
 
-		guarded, err := NewExecutor(inner, rejectSeqScan())
-		require.NoError(t, err)
+		guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 		require.ErrorIs(t, guarded.QueryCountCtx(context.Background(), "SELECT COUNT(*) FROM orders").Err(), ErrRejected)
 	})
 }
@@ -284,29 +241,97 @@ func TestWritesAreNotGuarded(t *testing.T) {
 	inner := newPlannerExecutor(t, seqScanPlan(), nil)
 	inner.EXPECT().InsertCtx(gomock.Any(), "INSERT INTO orders(id) VALUES($1)", 1).Return(okScanner())
 
-	guarded, err := NewExecutor(inner, rejectSeqScan())
-	require.NoError(t, err)
+	guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
 
 	require.NoError(t, guarded.InsertCtx(context.Background(), "INSERT INTO orders(id) VALUES($1)", 1).Err())
 	require.Zero(t, inner.calls)
 }
 
 // GuardFor resolves a database alias to its guard, falling back to the default.
-func TestGuardFor(t *testing.T) {
+func TestEnforcerGuardFor(t *testing.T) {
+	t.Parallel()
+
+	enforcer := NewEnforcer(Policies{
+		Default:   Policy{MaxCost: 10},
+		Databases: map[string]Policy{"Analytics": {MaxCost: 99}},
+	})
+
+	require.Equal(t, float64(99), enforcer.GuardFor("analytics").Policy().MaxCost)
+	require.Equal(t, float64(99), enforcer.GuardFor("ANALYTICS").Policy().MaxCost)
+	require.Equal(t, float64(10), enforcer.GuardFor("billing").Policy().MaxCost)
+	require.Equal(t, float64(10), enforcer.GuardFor("").Policy().MaxCost)
+}
+
+// Enforces tells the composition root which databases need an adapter that can
+// plan: one whose effective policy has no rule needs none.
+func TestEnforcerEnforces(t *testing.T) {
+	t.Parallel()
+
+	enforcer := NewEnforcer(Policies{
+		Default:   Policy{RejectSeqScan: true},
+		Databases: map[string]Policy{"legacy": {}},
+	})
+
+	require.True(t, enforcer.Enforces("billing"))
+	require.True(t, enforcer.Enforces(""))
+	require.False(t, enforcer.Enforces("Legacy"))
+}
+
+// The executor serving a request is chosen per database, so the enforcer wraps
+// whichever one the handler hands it and applies that database's policy.
+func TestEnforcerWrapGuardsTheGivenExecutor(t *testing.T) {
+	t.Parallel()
+
+	enforcer := NewEnforcer(rejectSeqScan())
+
+	rejected := newPlannerExecutor(t, seqScanPlan(), nil)
+	require.ErrorIs(t, enforcer.Wrap(rejected).QueryCtx(context.Background(), "SELECT * FROM orders").Err(), ErrRejected)
+
+	accepted := newPlannerExecutor(t, indexScanPlan(), nil)
+	accepted.EXPECT().QueryCtx(gomock.Any(), "SELECT * FROM orders").Return(okScanner())
+	require.NoError(t, enforcer.Wrap(accepted).QueryCtx(context.Background(), "SELECT * FROM orders").Err())
+
+	require.Nil(t, enforcer.Wrap(nil))
+}
+
+// An executor that cannot plan must not serve a database whose policy has rules:
+// the read is refused instead of running unchecked.
+func TestEnforcerWrapWithoutPlannerFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+	inner := mockgen.NewMockAdapter(ctrl)
+
+	guarded := NewEnforcer(rejectSeqScan()).Wrap(inner)
+
+	require.ErrorIs(t, guarded.QueryCtx(context.Background(), "SELECT * FROM orders").Err(), ErrPlannerUnsupported)
+	require.ErrorIs(t, guarded.QueryCountCtx(context.Background(), "SELECT COUNT(*) FROM orders").Err(), ErrPlannerUnsupported)
+	require.ErrorIs(t, guarded.Query("SELECT * FROM orders").Err(), ErrPlannerUnsupported)
+	require.ErrorIs(t, guarded.QueryCount("SELECT COUNT(*) FROM orders").Err(), ErrPlannerUnsupported)
+}
+
+// A database whose policy has no rule is served untouched: no EXPLAIN round
+// trip, and no planner required from its engine.
+func TestQueryCtxSkipsUnenforcedDatabase(t *testing.T) {
 	t.Parallel()
 
 	policies := Policies{
-		Default:   Policy{MaxCost: 10},
-		Databases: map[string]Policy{"Analytics": {MaxCost: 99}},
+		Default:   Policy{RejectSeqScan: true},
+		Databases: map[string]Policy{"legacy": {}},
 	}
-	inner := newPlannerExecutor(t, nil, nil)
-	guarded, err := NewExecutor(inner, policies)
-	require.NoError(t, err)
+	legacy := context.WithValue(context.Background(), pctx.DBNameKey, "legacy")
 
-	executor := guarded.(*Executor)
-	require.Equal(t, float64(99), executor.GuardFor("analytics").Policy().MaxCost)
-	require.Equal(t, float64(10), executor.GuardFor("billing").Policy().MaxCost)
-	require.Equal(t, float64(10), executor.GuardFor("").Policy().MaxCost)
+	planning := newPlannerExecutor(t, seqScanPlan(), nil)
+	planning.EXPECT().QueryCtx(gomock.Any(), "SELECT * FROM orders").Return(okScanner())
+	require.NoError(t, NewEnforcer(policies).Wrap(planning).QueryCtx(legacy, "SELECT * FROM orders").Err())
+	require.Zero(t, planning.calls)
+
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+	plain := mockgen.NewMockAdapter(ctrl)
+	plain.EXPECT().QueryCtx(gomock.Any(), "SELECT * FROM orders").Return(okScanner())
+	require.NoError(t, NewEnforcer(policies).Wrap(plain).QueryCtx(legacy, "SELECT * FROM orders").Err())
 }
 
 func TestDatabaseFromContext(t *testing.T) {
@@ -331,4 +356,8 @@ func TestSummarize(t *testing.T) {
 		Children: []queryplan.Node{{NodeType: "Seq Scan", Relation: "orders"}},
 	}
 	require.Equal(t, "Hash Join -> Seq Scan(orders)", summarize(plan))
+
+	// The schema is part of the relation when the plan reports one.
+	qualified := &queryplan.Node{NodeType: "Seq Scan", Schema: "public", Relation: "orders"}
+	require.Equal(t, "Seq Scan(public.orders)", summarize(qualified))
 }

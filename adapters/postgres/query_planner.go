@@ -1,35 +1,47 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 
+	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/queryplan"
+	"github.com/prest/prest/v2/scanner"
+
+	"github.com/jmoiron/sqlx"
 )
 
 // ExplainRow runs an EXPLAIN on the connection selected for ctx and returns its
 // raw payload, satisfying queryplan.Explainer. dbFromCtx falls back to the
 // default pool when the context names no database, which also covers the
 // non-context planner path.
-//
-// The statement is intentionally not closed: Stmt.PrepareContext caches and owns
-// prepared statements for the whole adapter (see pg.cache), so closing one here
-// would invalidate it for every other caller. Every query path in this adapter
-// follows the same convention.
 func (adapter *postgres) ExplainRow(ctx context.Context, SQL string, params ...interface{}) ([]byte, error) {
 	db, err := adapter.dbFromCtx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("select database for query plan: %w", err)
 	}
-	stmt, err := adapter.PrepareContext(ctx, db, SQL)
-	if err != nil {
-		return nil, fmt.Errorf("prepare query plan statement: %w", err)
-	}
-	var raw []byte
-	if err := stmt.QueryRowContext(ctx, params...).Scan(&raw); err != nil {
+	sc := adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
+		return adapter.explainRow(ctx, db, tx, SQL, params...)
+	})
+	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	return raw, nil
+	return sc.Bytes(), nil
+}
+
+func (adapter *postgres) explainRow(ctx context.Context, db *sqlx.DB, tx *sql.Tx, SQL string, params ...interface{}) adapters.Scanner {
+	stmt, release, err := adapter.acquireUncachedStmt(ctx, db, tx, SQL)
+	if err != nil {
+		return &scanner.PrestScanner{Error: fmt.Errorf("prepare query plan statement: %w", err)}
+	}
+	defer release()
+	var raw []byte
+	if err := stmt.QueryRowContext(ctx, params...).Scan(&raw); err != nil {
+		return &scanner.PrestScanner{Error: fmt.Errorf("read query plan result: %w", err)}
+	}
+	return &scanner.PrestScanner{Buff: bytes.NewBuffer(raw), IsQuery: true}
 }
 
 // Explain returns the execution plan for SQL using the default connection.

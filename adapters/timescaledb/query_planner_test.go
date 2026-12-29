@@ -7,8 +7,8 @@ import (
 	"github.com/prest/prest/v2/adapters/mockgen"
 	"github.com/prest/prest/v2/adapters/queryplan"
 
-	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // plannerAdapter is a mock adapter that can also explain statements, like the

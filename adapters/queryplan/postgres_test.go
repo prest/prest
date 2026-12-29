@@ -10,7 +10,8 @@ import (
 
 // seqScanPlanJSON is a postgres plan for an unindexed filter over one table.
 const seqScanPlanJSON = `[{"Plan":{"Node Type":"Seq Scan","Parallel Aware":false,` +
-	`"Relation Name":"orders","Total Cost":1834.25,"Plan Rows":98123,"Plan Width":40}}]`
+	`"Relation Name":"orders","Schema":"public","Alias":"orders","Total Cost":1834.25,` +
+	`"Plan Rows":98123,"Plan Width":40,"Output":["id","status"]}}]`
 
 // joinPlanJSON nests an index scan and a parallel sequential scan under a hash join.
 const joinPlanJSON = `[{"Plan":{"Node Type":"Hash Join","Parallel Aware":false,` +
@@ -37,8 +38,9 @@ func (s *stubExplainer) ExplainRow(ctx context.Context, SQL string, params ...in
 	return s.raw, s.err
 }
 
-// The planner prefixes the statement with EXPLAIN (FORMAT JSON), forwards the
-// caller's parameters untouched, and returns the normalized tree.
+// The planner prefixes the statement with EXPLAIN (FORMAT JSON, VERBOSE),
+// forwards the caller's parameters untouched, and returns the normalized tree.
+// VERBOSE is what makes postgres report the schema of each relation.
 func TestPostgresExplainCtx(t *testing.T) {
 	t.Parallel()
 
@@ -52,9 +54,10 @@ func TestPostgresExplainCtx(t *testing.T) {
 	require.Equal(t, OpSeqScan, plan.Operation)
 	require.Equal(t, "Seq Scan", plan.NodeType)
 	require.Equal(t, "orders", plan.Relation)
+	require.Equal(t, "public", plan.Schema)
 	require.InDelta(t, 1834.25, plan.TotalCost, 0.001)
 	require.InDelta(t, 98123, plan.Rows, 0.001)
-	require.Equal(t, "EXPLAIN (FORMAT JSON) SELECT * FROM orders WHERE status = $1", explainer.lastSQL)
+	require.Equal(t, "EXPLAIN (FORMAT JSON, VERBOSE) SELECT * FROM orders WHERE status = $1", explainer.lastSQL)
 	require.Equal(t, []interface{}{"open"}, explainer.lastParam)
 	require.Equal(t, ctx, explainer.lastCtx)
 }
@@ -69,7 +72,7 @@ func TestPostgresExplain(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "orders", plan.Relation)
-	require.Equal(t, "EXPLAIN (FORMAT JSON) SELECT 1", explainer.lastSQL)
+	require.Equal(t, "EXPLAIN (FORMAT JSON, VERBOSE) SELECT 1", explainer.lastSQL)
 }
 
 // Child nodes keep their own classification so callers can inspect the subtree.
@@ -85,6 +88,8 @@ func TestPostgresExplainNestedNodes(t *testing.T) {
 	require.Equal(t, OpIndexScan, plan.Children[0].Operation)
 	require.Equal(t, OpParallelSeqScan, plan.Children[1].Operation)
 	require.Equal(t, "orders", plan.Children[1].Relation)
+	// A node postgres reports without a schema keeps it empty.
+	require.Empty(t, plan.Children[1].Schema)
 }
 
 // A database failure surfaces as itself, not as a partial plan.

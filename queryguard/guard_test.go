@@ -45,7 +45,9 @@ func TestCheckNilInputs(t *testing.T) {
 	require.NoError(t, New(Policy{RejectSeqScan: true}).Check(nil))
 }
 
-// reject_seq_scan refuses a full scan and names the offending table.
+// reject_seq_scan refuses a full scan. The relation is kept for the operator log
+// and stays out of the client-facing reason: a view would otherwise reveal the
+// base table it was created to hide.
 func TestCheckRejectSeqScan(t *testing.T) {
 	t.Parallel()
 
@@ -55,7 +57,9 @@ func TestCheckRejectSeqScan(t *testing.T) {
 	rejection, ok := Rejection(err)
 	require.True(t, ok)
 	require.Equal(t, RuleSeqScan, rejection.Rule)
-	require.Equal(t, "Sequential Scan detected on table 'orders'.", rejection.Reason)
+	require.Equal(t, "Sequential Scan detected.", rejection.Reason)
+	require.Equal(t, "orders", rejection.Relation)
+	require.NotContains(t, err.Error(), "orders")
 	require.Contains(t, err.Error(), "query rejected by Query Guard")
 }
 
@@ -68,7 +72,8 @@ func TestCheckRejectSeqScanWithoutRelation(t *testing.T) {
 
 	rejection, ok := Rejection(err)
 	require.True(t, ok)
-	require.Equal(t, "Sequential Scan detected in the query plan.", rejection.Reason)
+	require.Equal(t, "Sequential Scan detected.", rejection.Reason)
+	require.Empty(t, rejection.Relation)
 }
 
 // A scan buried under a join is found: the whole tree is inspected, not the root.
@@ -87,7 +92,8 @@ func TestCheckRejectSeqScanInSubtree(t *testing.T) {
 	rejection, ok := Rejection(err)
 	require.True(t, ok)
 	require.Equal(t, RuleSeqScan, rejection.Rule)
-	require.Contains(t, rejection.Reason, "orders")
+	require.Equal(t, "orders", rejection.Relation)
+	require.NotContains(t, rejection.Reason, "orders")
 }
 
 // Tables in allow_tables opt out of the scan rules, so lookup tables stay usable.
@@ -96,6 +102,33 @@ func TestCheckAllowTablesExemptFromSeqScan(t *testing.T) {
 
 	policy := Policy{RejectSeqScan: true, AllowTables: []string{"Countries"}}
 	require.NoError(t, New(policy).Check(seqScan("countries", 5, 250)))
+}
+
+// A schema-qualified entry exempts the relation in that schema only, while a
+// bare entry keeps matching the relation in every schema.
+func TestCheckAllowTablesSchemaQualified(t *testing.T) {
+	t.Parallel()
+
+	scan := func(schema string) *queryplan.Node {
+		node := seqScan("countries", 5, 250)
+		node.Schema = schema
+		return node
+	}
+
+	qualified := New(Policy{RejectSeqScan: true, AllowTables: []string{"Public.Countries"}})
+	require.NoError(t, qualified.Check(scan("public")))
+
+	err := qualified.Check(scan("audit"))
+	rejection, ok := Rejection(err)
+	require.True(t, ok)
+	require.Equal(t, "audit.countries", rejection.Relation)
+
+	// A plan that reports no schema cannot prove it is the exempted relation.
+	require.ErrorIs(t, qualified.Check(scan("")), ErrRejected)
+
+	bare := New(Policy{RejectSeqScan: true, AllowTables: []string{"countries"}})
+	require.NoError(t, bare.Check(scan("public")))
+	require.NoError(t, bare.Check(scan("audit")))
 }
 
 // reject_parallel_seq_scan targets parallel scans specifically.
@@ -114,7 +147,8 @@ func TestCheckRejectParallelSeqScan(t *testing.T) {
 	rejection, ok := Rejection(err)
 	require.True(t, ok)
 	require.Equal(t, RuleParallelSeqScan, rejection.Rule)
-	require.Equal(t, "Parallel Sequential Scan detected on table 'orders'.", rejection.Reason)
+	require.Equal(t, "Parallel Sequential Scan detected.", rejection.Reason)
+	require.Equal(t, "orders", rejection.Relation)
 }
 
 // A parallel scan is still a sequential scan, so reject_seq_scan alone catches it.

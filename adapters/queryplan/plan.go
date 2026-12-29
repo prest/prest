@@ -40,6 +40,7 @@ type Node struct {
 	NodeType string
 	// Relation is the table this node reads, when the node reads one.
 	Relation string
+	Schema   string
 	// TotalCost is the estimated cost to return every row of this node.
 	TotalCost float64
 	// Rows is the estimated number of rows this node emits.

@@ -31,6 +31,7 @@ type CRUDHandler struct {
 
 	allowUnscopedWrites bool
 	maxBatchRecords     int
+	queryGuard          QueryGuard
 }
 
 func (h *CRUDHandler) ports(r *http.Request) (builder adapters.RequestQueryBuilder, sql adapters.SQLBuilder, executor adapters.QueryExecutor, perms adapters.PermissionsChecker, db adapters.DatabaseRegistry) {
@@ -48,14 +49,7 @@ func (h *CRUDHandler) bound(r *http.Request) *CRUDHandler {
 }
 
 // NewCRUDHandler creates a CRUDHandler.
-//
-// Table statements run through deps.TableExecutor, which Query Guard decorates
-// when enabled; callers that build Deps by hand fall back to deps.Executor.
 func NewCRUDHandler(deps Deps) *CRUDHandler {
-	executor := deps.TableExecutor
-	if executor == nil {
-		executor = deps.Executor
-	}
 	maxBatchRecords := deps.MaxBatchRecords
 	if maxBatchRecords <= 0 {
 		maxBatchRecords = config.DefaultHTTPMaxBatchRecords
@@ -63,13 +57,14 @@ func NewCRUDHandler(deps Deps) *CRUDHandler {
 	return &CRUDHandler{
 		builder:  deps.Builder,
 		sql:      deps.SQL,
-		executor: executor,
+		executor: deps.Executor,
 		perms:    deps.Perms,
 		db:       deps.DB,
 		cache:    deps.Cache,
 
 		allowUnscopedWrites: deps.AllowUnscopedWrites,
 		maxBatchRecords:     maxBatchRecords,
+		queryGuard:          deps.QueryGuard,
 	}
 }
 
@@ -225,17 +220,18 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
 
-	runQuery := h.executor.QueryCtx
+	executor := guardedExecutor(h.queryGuard, h.executor)
+	runQuery := executor.QueryCtx
 	if countFirst {
-		runQuery = h.executor.QueryCountCtx
+		runQuery = executor.QueryCountCtx
 	}
 	sc := runQuery(ctx, sqlSelect, values...)
 	if err = sc.Err(); err != nil {
-		log.Errorln(logsafe.Error(err))
 		if rejection, ok := queryguard.Rejection(err); ok {
 			jsonGuardError(w, rejection)
 			return
 		}
+		log.Errorln(logsafe.Error(err))
 		writeStatementError(w, err, schema, table, "", "")
 		return
 	}
