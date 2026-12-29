@@ -21,19 +21,6 @@ type Adapter struct {
 	pkCache map[string][]pkColumn
 }
 
-var (
-	_ adapters.Adapter                  = (*Adapter)(nil)
-	_ adapters.DatabaseConnector        = (*Adapter)(nil)
-	_ adapters.DatabaseAccessor         = (*Adapter)(nil)
-	_ adapters.DatabasePinger           = (*Adapter)(nil)
-	_ adapters.QueryRegistry            = (*Adapter)(nil)
-	_ adapters.ScriptPermissionsChecker = (*Adapter)(nil)
-	_ adapters.SystemTableEnsurer       = (*Adapter)(nil)
-	_ adapters.DatabaseSchemaScoper     = (*Adapter)(nil)
-	_ adapters.RequestColumnsLister     = (*Adapter)(nil)
-	_ adapters.SchemaJoinBuilder        = (*Adapter)(nil)
-)
-
 // New creates a MySQL adapter without connecting.
 func New(cfg *config.Prest) adapters.Adapter {
 	return &Adapter{

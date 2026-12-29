@@ -28,8 +28,6 @@ func (b listerBuilder) RequestColumns(*http.Request) (requestcolumns.RequestColu
 	return b.refs, nil
 }
 
-var _ adapters.RequestColumnsLister = listerBuilder{}
-
 // aclPerms answers FieldsPermissions like an adapter would for one table:
 // with _select=c it returns c when readable[c], nothing otherwise; without
 // _select it returns all, the table's permitted list.

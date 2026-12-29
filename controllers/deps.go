@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/prest/prest/v2/adapters"
-	"github.com/prest/prest/v2/cache"
 	"github.com/prest/prest/v2/config"
 )
 
@@ -154,6 +153,3 @@ func NewHandlers(deps Deps, cfg *config.Prest) *Handlers {
 func NewHandlersFromConfig(p *config.Prest) *Handlers {
 	return NewHandlers(NewDepsFromConfig(p), p)
 }
-
-// Ensure cache.Config satisfies ResponseCacher.
-var _ ResponseCacher = (*cache.Config)(nil)

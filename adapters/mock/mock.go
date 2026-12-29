@@ -37,8 +37,6 @@ type Mock struct {
 	AccessConf config.AccessConf
 }
 
-var _ adapters.Adapter = (*Mock)(nil) // Verify that Mock implements Adapter.
-
 // New mock
 func New(t *testing.T) (m *Mock) {
 	m = &Mock{

@@ -9,8 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var _ adapters.RequestColumnsLister = (*Adapter)(nil)
-
 // TestRequestColumns_TimeBucket adds the _time_bucket column, "time" by
 // default, to the Postgres columns: it is grouped by, so it must be readable.
 func TestRequestColumns_TimeBucket(t *testing.T) {

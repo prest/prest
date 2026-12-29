@@ -3,11 +3,8 @@ package postgres
 import (
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/stretchr/testify/require"
 )
-
-var _ adapters.Dialect = (*postgres)(nil)
 
 func TestQuoteIdentifier(t *testing.T) {
 	a := &postgres{}
