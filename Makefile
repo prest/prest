@@ -1,7 +1,7 @@
 DOCKER_COMPOSE?=docker-compose -f docker-compose.yml
 UNIT_PKGS = $(shell go list ./... | grep -v '/integration')
 
-.PHONY: build build_test_image test test-unit test-integration test-integration-postgres test-integration-timescaledb test-integration-mysql test-integration-log test-integration-postgres-log test-integration-timescaledb-log integration-go-cache ci signoz-up signoz-down
+.PHONY: build build_test_image test test-unit test-integration test-integration-postgres test-integration-timescaledb test-integration-mysql test-integration-sqlite test-integration-log test-integration-postgres-log test-integration-timescaledb-log integration-go-cache ci signoz-up signoz-down
 .DEFAULT_GOAL := build_test_image
 
 VERSION ?= $(shell git describe --tags --always --dirty)
@@ -37,6 +37,7 @@ test-unit:
 POSTGRES_COMPOSE=docker compose -f integration/postgres/docker-compose.yml
 TIMESCALEDB_COMPOSE=docker compose -f integration/timescaledb/docker-compose.yml
 MYSQL_COMPOSE=docker compose -f integration/mysql/docker-compose.yml
+SQLITE_COMPOSE=docker compose -f integration/sqlite/docker-compose.yml
 
 # Go module and build caches shared by every integration stack's Go containers
 # (prestd-build, db-init, tests). External volumes, so `down -v` keeps them and
@@ -117,6 +118,13 @@ test-integration-mysql: integration-go-cache
 	$(MYSQL_COMPOSE) run --rm --no-deps tests; \
 	status=$$?; \
 	$(MYSQL_COMPOSE) down -v --remove-orphans --timeout 2; \
+	exit $$status
+
+test-integration-sqlite: integration-go-cache
+	$(SQLITE_COMPOSE) up -d --wait prestd-build db-init prestd prestd-wal prestd-auth prestd-queries prestd-registry prestd-acl prestd-readonly && \
+	$(SQLITE_COMPOSE) run --rm --no-deps tests; \
+	status=$$?; \
+	$(SQLITE_COMPOSE) down -v --remove-orphans --timeout 2; \
 	exit $$status
 
 .PHONY: dc-up

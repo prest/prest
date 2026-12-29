@@ -1,0 +1,51 @@
+name: test-integration-sqlite
+run-name: SQLite integration tests
+
+on:
+  push:
+    branches:
+      - "main"
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  integration-sqlite:
+    name: integration-sqlite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/go-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-integration-sqlite-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-go-integration-sqlite-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-go-integration-sqlite-
+
+      - name: Run SQLite E2E integration tests via docker compose
+        env:
+          PREST_IT_GOMODCACHE: ${{ runner.temp }}/go-mod
+          PREST_IT_GOCACHE: ${{ runner.temp }}/go-build
+        run: make test-integration-sqlite
+
+      - name: Save Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/go-mod
+            ${{ runner.temp }}/go-build
+          key: ${{ runner.os }}-go-integration-sqlite-${{ hashFiles('go.sum') }}-${{ github.sha }}

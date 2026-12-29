@@ -170,6 +170,7 @@ type Prest struct {
 	// The viper default "public" is not explicit, so an explicit public stays.
 	authSchemaSet        bool
 	queriesSchemaSet     bool
+	sqlitePGEntry        DatabaseConf
 	AccessConf           AccessConf
 	ExposeConf           ExposeConf
 	StudioConf           StudioConf
@@ -180,6 +181,8 @@ type Prest struct {
 	Debug                bool
 	Engine               string // postgres (default) or mysql
 	MySQLPrepare         bool
+	SQLitePath           string
+	SQLiteReadOnly       bool
 	Adapter              adapters.Adapter
 	EnableDefaultJWT     bool
 	Databases            []DatabaseConf
@@ -383,6 +386,9 @@ func Parse(v *viper.Viper, cfg *Prest, configPath string) error {
 	cfg.authSchemaSet = mysqlConfigured(v, "auth.schema")
 	cfg.queriesSchemaSet = mysqlConfigured(v, "queries.schema")
 	applyMySQLSchemaDefaults(v, cfg)
+	if EffectiveEngine(nil, cfg) == EngineSQLite {
+		ApplySQLiteRegistrySchemas(cfg)
+	}
 
 	cfg.CORSAllowOrigin = v.GetStringSlice("cors.alloworigin")
 	cfg.CORSAllowHeaders = v.GetStringSlice("cors.allowheaders")

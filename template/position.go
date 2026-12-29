@@ -84,7 +84,7 @@ type sqlFrame struct {
 type sqlPlacer struct {
 	src     string
 	values  []string
-	mysql   bool
+	dialect scriptDialect
 	pos     int
 	out     strings.Builder
 	escaped bool
@@ -93,11 +93,11 @@ type sqlPlacer struct {
 	sqlFrame
 }
 
-func placeValues(src string, values []string, mysql bool) (string, error) {
+func placeValues(src string, values []string, dialect scriptDialect) (string, error) {
 	if len(values) == 0 {
 		return src, nil
 	}
-	p := &sqlPlacer{src: src, values: values, mysql: mysql}
+	p := &sqlPlacer{src: src, values: values, dialect: dialect}
 	for p.pos < len(p.src) {
 		if err := p.next(); err != nil {
 			return "", err
@@ -109,13 +109,18 @@ func placeValues(src string, values []string, mysql bool) (string, error) {
 func (p *sqlPlacer) next() error {
 	rest := p.src[p.pos:]
 	c := rest[0]
+	if p.dialect == sqliteDialect {
+		if done, err := p.sqliteToken(rest); done || err != nil {
+			return err
+		}
+	}
 	switch {
 	case strings.IndexByte(" \t\r\n\f\v", c) >= 0:
 		p.copy(1)
 		return nil
 	case p.lineComment(rest):
 		ends := "\r\n"
-		if p.mysql {
+		if p.dialect != postgresDialect {
 			ends = "\n"
 		}
 		end := strings.IndexAny(rest, ends)
@@ -134,7 +139,7 @@ func (p *sqlPlacer) next() error {
 	}
 	p.escaped = false
 	switch {
-	case c == '$' && !p.mysql && dollarQuote.MatchString(rest):
+	case c == '$' && p.dialect == postgresDialect && dollarQuote.MatchString(rest):
 		return p.dollarQuoted(dollarQuote.FindString(rest))
 	case c == valueMark || isWordByte(c):
 		return p.word()
@@ -170,14 +175,14 @@ func (p *sqlPlacer) nextByte() byte {
 }
 
 func (p *sqlPlacer) lineComment(rest string) bool {
-	if p.mysql {
+	if p.dialect == mysqlDialect {
 		return rest[0] == '#' || rest == "--" || strings.HasPrefix(rest, "--") && (rest[2] <= ' ' || rest[2] == 0x7f) && rest[2] != valueMark
 	}
 	return strings.HasPrefix(rest, "--")
 }
 
 func (p *sqlPlacer) blockComment(rest string) error {
-	if p.mysql && strings.HasPrefix(rest, "/*!") {
+	if p.dialect == mysqlDialect && strings.HasPrefix(rest, "/*!") {
 		n := 3
 		for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
 			n++
@@ -195,7 +200,7 @@ func (p *sqlPlacer) blockComment(rest string) error {
 		case strings.HasPrefix(rest[i:], "*/"):
 			depth--
 			i += 2
-		case !p.mysql && strings.HasPrefix(rest[i:], "/*"):
+		case p.dialect == postgresDialect && strings.HasPrefix(rest[i:], "/*"):
 			depth++
 			i += 2
 		default:
@@ -213,7 +218,7 @@ func (p *sqlPlacer) comment(n int) error {
 			continue
 		}
 		value := p.takeValue()
-		if !commentValue.MatchString(value) {
+		if !commentValue.MatchString(value) || p.dialect == sqliteDialect && p.closesComment(value) {
 			return refused("inside a comment")
 		}
 		p.out.WriteString(value)
@@ -222,8 +227,8 @@ func (p *sqlPlacer) comment(n int) error {
 }
 
 func (p *sqlPlacer) quoted(quote byte) error {
-	name := quote == '`' || quote == '"' && !p.mysql
-	escapes := !name && (p.mysql || p.escaped && p.prev == quotedToken || p.escapePrefix())
+	name := quote == '`' || quote == '"' && p.dialect != mysqlDialect
+	escapes := !name && (p.dialect == mysqlDialect || p.dialect == postgresDialect && (p.escaped && p.prev == quotedToken || p.escapePrefix()))
 	if !name {
 		if done, err := p.textHoldingCode(string(quote), escapes); done || err != nil {
 			return err
@@ -293,7 +298,7 @@ func (p *sqlPlacer) textHoldingCode(quote string, escapes bool) (bool, error) {
 	case escapes && strings.Contains(text, `\`):
 		return true, refused("inside a statement held in a string")
 	}
-	code, err := placeValues(text, p.values, p.mysql)
+	code, err := placeValues(text, p.values, p.dialect)
 	if err != nil {
 		return true, err
 	}
@@ -342,7 +347,7 @@ func (p *sqlPlacer) dollarQuoted(tag string) error {
 	if size < 0 {
 		return refused("after an open dollar quote")
 	}
-	body, err := placeValues(p.src[start:start+size], p.values, false)
+	body, err := placeValues(p.src[start:start+size], p.values, postgresDialect)
 	if err != nil {
 		return err
 	}
@@ -368,13 +373,13 @@ func (p *sqlPlacer) word() error {
 			text.WriteString(value)
 			continue
 		}
-		if !isWordByte(c) {
+		if !isWordByte(c) || p.dialect == sqliteDialect && p.endsAtDot(text.String()) {
 			break
 		}
 		text.WriteByte(c)
 		p.pos++
 	}
-	word := strings.TrimSpace(text.String())
+	word := p.trim(text.String())
 	if count == 0 {
 		p.out.WriteString(word)
 		if word == "." && p.prev == quotedToken {
@@ -382,6 +387,9 @@ func (p *sqlPlacer) word() error {
 		}
 		p.scriptWord(strings.ToLower(word))
 		return nil
+	}
+	if p.dialect == sqliteDialect && p.joins(word) {
+		return refused("next to another token")
 	}
 	if err := p.check(word, count); err != nil && !named {
 		return err
@@ -438,7 +446,7 @@ func (p *sqlPlacer) positionOf(word string) string {
 		return p.position()
 	}
 	last := p.lastByte()
-	if last == '.' || word[0] == '.' && (last == '"' || last == '`') {
+	if last == '.' || word[0] == '.' && (last == '"' || last == '`' || last == ']' && p.dialect == sqliteDialect) {
 		return p.named
 	}
 	return ""
@@ -570,7 +578,7 @@ func (p *sqlPlacer) validName(word string) bool {
 
 func (p *sqlPlacer) reserved(word string) bool {
 	word = strings.ToLower(word)
-	return in(reservedNames, word) && !(p.mysql && word == "user")
+	return in(reservedNames, word) && (p.dialect == postgresDialect || word != "user")
 }
 
 func isWordByte(c byte) bool {

@@ -87,7 +87,7 @@ func fillTimezoneDefault(db *DatabaseConf, cfg *Prest) {
 	if db.Timezone != "" {
 		db.Timezone, _ = validTimezone("databases.timezone", db.Alias, db.Timezone)
 	}
-	if EffectiveEngine(db, cfg) == EngineMySQL {
+	if engine := EffectiveEngine(db, cfg); engine == EngineMySQL || engine == EngineSQLite {
 		return
 	}
 	if db.Timezone == "" && cfg != nil {

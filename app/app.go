@@ -14,6 +14,7 @@ import (
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql"
 	"github.com/prest/prest/v2/adapters/postgres"
+	"github.com/prest/prest/v2/adapters/sqlite"
 	"github.com/prest/prest/v2/adapters/timescaledb"
 	_ "github.com/prest/prest/v2/cache/redisstore"
 	"github.com/prest/prest/v2/config"
@@ -29,6 +30,11 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/jmoiron/sqlx"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+)
+
+const (
+	postgresSchema = "public"
+	sqliteSchema   = "main"
 )
 
 // App is the composition root for the HTTP server.
@@ -92,6 +98,7 @@ func New(cfg *config.Prest) (*App, error) {
 	// For multi-database mode, set a default adapter for health checks and schema operations
 	if cfg.Adapter == nil {
 		cfg.Adapter = defaultAdapter(cfg, registry, unreachable)
+		alignRootSchemas(cfg, cfg.Adapter, defaultEntry(cfg, unreachable).Database)
 	}
 
 	deps := controllers.NewDepsFromConfig(cfg)
@@ -213,18 +220,23 @@ func defaultAdapter(cfg *config.Prest, registry adapters.Registry, unreachable m
 	if len(cfg.Databases) == 0 {
 		return nil
 	}
-	alias := cfg.Databases[0].Alias
-	for _, dbConf := range cfg.Databases {
-		if _, down := unreachable[dbConf.Alias]; !down {
-			alias = dbConf.Alias
-			break
-		}
-	}
-	adapter, err := registry.Get(alias)
+	adapter, err := registry.Get(defaultEntry(cfg, unreachable).Alias)
 	if err != nil {
 		return nil
 	}
 	return adapter
+}
+
+func defaultEntry(cfg *config.Prest, unreachable map[string]struct{}) config.DatabaseConf {
+	for _, dbConf := range cfg.Databases {
+		if _, down := unreachable[dbConf.Alias]; !down {
+			return dbConf
+		}
+	}
+	if len(cfg.Databases) == 0 {
+		return config.DatabaseConf{}
+	}
+	return cfg.Databases[0]
 }
 
 // ensureSchemaMigrated runs the startup migrations on every registered alias
@@ -269,15 +281,16 @@ func ensureSchemaMigrated(cfg *config.Prest, registry adapters.Registry, skip ma
 			}
 			return fmt.Errorf("acquire database connection for startup migration: %w", err)
 		}
+		pgCfg := postgresSchemas(cfg, config.EffectiveEngine(nil, cfg))
 		if needAuth {
-			if err := EnsureAuthTable(cfg, db); err != nil {
-				return fmt.Errorf("migrate auth table %s.%s: %w", cfg.AuthSchema, cfg.AuthTable, err)
+			if err := EnsureAuthTable(&pgCfg, db); err != nil {
+				return fmt.Errorf("migrate auth table %s.%s: %w", pgCfg.AuthSchema, pgCfg.AuthTable, err)
 			}
-			slog.Info("auth table migration complete", "schema", cfg.AuthSchema, "table", cfg.AuthTable)
+			slog.Info("auth table migration complete", "schema", pgCfg.AuthSchema, "table", pgCfg.AuthTable)
 		}
 		if needQueries {
-			qc := cfg.QueriesConf
-			if err := EnsureQueriesTable(cfg, db); err != nil {
+			qc := pgCfg.QueriesConf
+			if err := EnsureQueriesTable(&pgCfg, db); err != nil {
 				return fmt.Errorf("migrate queries table %s.%s: %w", qc.Schema, qc.Table, err)
 			}
 			slog.Info("queries table migration complete", "schema", qc.Schema, "table", qc.Table)
@@ -367,6 +380,14 @@ func EnsureAdapter(cfg *config.Prest) error {
 		cfg.Adapter = my
 		return nil
 	}
+	if config.EffectiveEngine(nil, cfg) == config.EngineSQLite {
+		lite := sqlite.New(cfg)
+		if err := sqlite.Connect(lite); err != nil {
+			return err
+		}
+		cfg.Adapter = lite
+		return nil
+	}
 	pg := postgres.New(cfg)
 	if err := postgres.Connect(pg); err != nil {
 		return err
@@ -379,6 +400,9 @@ func EnsureAdapter(cfg *config.Prest) error {
 func PostgresDB(cfg *config.Prest) (*sqlx.DB, error) {
 	if err := EnsureAdapter(cfg); err != nil {
 		return nil, err
+	}
+	if _, ok := cfg.Adapter.(*sqlite.Adapter); ok {
+		return nil, ErrAdapterNotPostgres
 	}
 	db, err := postgres.DB(cfg.Adapter)
 	if err != nil {
@@ -396,6 +420,8 @@ func adapterEngineName(a adapters.Adapter) string {
 	switch a.(type) {
 	case *mysql.Adapter:
 		return "mysql"
+	case *sqlite.Adapter:
+		return "sqlite"
 	case *timescaledb.Adapter:
 		return "timescaledb"
 	default:
@@ -416,6 +442,14 @@ func detectAndCreateAdapter(cfg *config.Prest) (adapters.Adapter, error) {
 		}
 		slog.Info("using mysql adapter")
 		return my, nil
+	}
+	if config.EffectiveEngine(nil, cfg) == config.EngineSQLite {
+		lite := sqlite.New(cfg)
+		if err := sqlite.Connect(lite); err != nil {
+			return nil, err
+		}
+		slog.Info("using sqlite adapter")
+		return lite, nil
 	}
 	// Try TimescaleDB first
 	tsAdapter := timescaledb.New(cfg)
@@ -460,13 +494,67 @@ func scopedConfig(cfg *config.Prest, dbConf *config.DatabaseConf) config.Prest {
 	dbCfg.PGSSLKey = dbConf.SSL.Key
 	dbCfg.PGSSLRootCert = dbConf.SSL.RootCert
 	dbCfg.PGTimezone = dbConf.Timezone
-	if dbConf.URL != "" && (eng != config.EngineMySQL || strings.HasPrefix(strings.ToLower(dbConf.URL), "mysql://")) {
+	dbCfg.SQLitePath, dbCfg.SQLiteReadOnly = "", false
+	if eng == config.EngineSQLite || hasScheme(dbCfg.PGURL, config.EngineSQLite) {
+		dbCfg.PGURL = ""
+	}
+	if dbConf.URL != "" && urlFitsEngine(dbConf.URL, eng) {
 		dbCfg.PGURL = dbConf.URL
 	}
-	if eng == config.EngineMySQL {
+	switch eng {
+	case config.EngineMySQL:
 		config.ApplyMySQLRegistrySchemas(&dbCfg, dbConf.Database)
+	case config.EngineSQLite:
+		dbCfg.SQLitePath, dbCfg.SQLiteReadOnly = dbConf.Path, dbConf.ReadOnly
+		config.ApplySQLiteRegistrySchemas(&dbCfg)
+	case config.EnginePostgres:
+		dbCfg = postgresSchemas(&dbCfg, config.EffectiveEngine(nil, cfg))
 	}
 	return dbCfg
+}
+
+func urlFitsEngine(url, engine string) bool {
+	switch engine {
+	case config.EngineMySQL, config.EngineSQLite:
+		return hasScheme(url, engine)
+	default:
+		return true
+	}
+}
+
+func hasScheme(url, scheme string) bool {
+	return strings.HasPrefix(strings.ToLower(url), scheme+"://")
+}
+
+func postgresSchemas(cfg *config.Prest, rootEngine string) config.Prest {
+	out := *cfg
+	if rootEngine != config.EngineSQLite {
+		return out
+	}
+	if out.AuthSchema == sqliteSchema {
+		out.AuthSchema = postgresSchema
+	}
+	if out.QueriesConf.Schema == sqliteSchema {
+		out.QueriesConf.Schema = postgresSchema
+	}
+	return out
+}
+
+func alignRootSchemas(cfg *config.Prest, fallback adapters.Adapter, database string) {
+	if _, ok := fallback.(*sqlite.Adapter); ok {
+		config.ApplySQLiteRegistrySchemas(cfg)
+		return
+	}
+	if config.EffectiveEngine(nil, cfg) != config.EngineSQLite {
+		return
+	}
+	switch fallback.(type) {
+	case nil:
+	case *mysql.Adapter:
+		config.ApplyMySQLRegistrySchemas(cfg, database)
+	default:
+		*cfg = postgresSchemas(cfg, config.EngineSQLite)
+	}
 }
 
 // connectAdapter is the registry-mode connector; tests replace it to inject adapters.
@@ -484,6 +572,15 @@ func connectAdapterForDatabase(dbCfg *config.Prest, dbConf *config.DatabaseConf)
 		my.SetDatabase(dbConf.Alias)
 		slog.Info("using mysql adapter for database", "alias", dbConf.Alias)
 		return my, nil
+	}
+	if dbCfg.Engine == config.EngineSQLite {
+		lite := sqlite.New(dbCfg)
+		lite.SetDatabase(dbConf.Alias)
+		if err := sqlite.Connect(lite); err != nil {
+			return nil, fmt.Errorf("failed to connect to database %s: %w", dbConf.Alias, err)
+		}
+		slog.Info("using sqlite adapter for database", "alias", dbConf.Alias)
+		return lite, nil
 	}
 	if dbCfg.Engine != config.EnginePostgres {
 		return nil, fmt.Errorf("database %s: unknown database engine %q", dbConf.Alias, dbCfg.Engine)
@@ -523,6 +620,11 @@ func lazyAdapterForDatabase(dbCfg *config.Prest, dbConf *config.DatabaseConf) ad
 		my := mysql.New(dbCfg)
 		my.SetDatabase(dbConf.Alias)
 		return my
+	}
+	if dbCfg.Engine == config.EngineSQLite {
+		lite := sqlite.New(dbCfg)
+		lite.SetDatabase(dbConf.Alias)
+		return lite
 	}
 	slog.Warn("timescaledb detection skipped: database unreachable at startup", "alias", dbConf.Alias)
 	pg := postgres.New(dbCfg)

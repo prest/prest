@@ -26,7 +26,7 @@ var configExportJSONCmd = &cobra.Command{
 	Long: `Print the application config set in a prest.toml file as one JSON document,
 ready for the PREST_CONFIG_JSON env var.
 
-The http, https, engine, pg, mysql and databases sections and queries.location
+The http, https, engine, pg, mysql, sqlite and databases sections and queries.location
 are left out: set them with their own env vars. Defaults and PREST_* env vars
 are not exported, only what the file sets.
 

@@ -59,7 +59,7 @@ func (s *Script) SQL() (string, error) {
 	if strings.Count(out.String(), string(valueMark)) != 2*len(s.values) {
 		return "", errors.New("template output contains a NUL character")
 	}
-	return placeValues(out.String(), s.values, s.registry.mysql)
+	return placeValues(out.String(), s.values, s.registry.dialect())
 }
 
 func (s *Script) funcs() template.FuncMap {

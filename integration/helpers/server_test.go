@@ -85,3 +85,57 @@ func TestCacheStoreDirs(t *testing.T) {
 		})
 	}
 }
+
+// The SQLite stack's helpers read the URL the compose tests service sets for
+// each prestd service, and skip when the stack is not deployed.
+func TestSQLiteServiceURLHelpers(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		get  func(*testing.T) string
+	}{
+		{"wal", "PREST_SQLITE_WAL_TEST_URL", SQLiteWALServerURL},
+		{"acl", "PREST_SQLITE_ACL_TEST_URL", SQLiteACLServerURL},
+		{"read only", "PREST_SQLITE_READONLY_TEST_URL", SQLiteReadOnlyServerURL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+" configured", func(t *testing.T) {
+			t.Setenv(tc.env, " http://svc:3001/ ")
+			if got := tc.get(t); got != "http://svc:3001" {
+				t.Fatalf("%s: got %q", tc.env, got)
+			}
+		})
+		t.Run(tc.name+" unset skips", func(t *testing.T) {
+			t.Setenv(tc.env, "")
+			if st := runDetached(func(x *testing.T) { tc.get(x) }); !st.Skipped() {
+				t.Fatal("expected skip")
+			}
+		})
+	}
+}
+
+// SQLiteDataDir is the data volume mounted in the tests container: it skips
+// without a deployed stack and fails when the stack is up without the mount.
+func TestSQLiteDataDir(t *testing.T) {
+	t.Run("configured", func(t *testing.T) {
+		t.Setenv("PREST_TEST_URL", "http://svc:3000")
+		t.Setenv("PREST_SQLITE_DATA_DIR", " /data ")
+		if got := SQLiteDataDir(t); got != "/data" {
+			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("stack not deployed skips", func(t *testing.T) {
+		t.Setenv("PREST_TEST_URL", "")
+		t.Setenv("PREST_SQLITE_DATA_DIR", "")
+		if st := runDetached(func(x *testing.T) { SQLiteDataDir(x) }); !st.Skipped() {
+			t.Fatal("expected skip")
+		}
+	})
+	t.Run("missing mount fails", func(t *testing.T) {
+		t.Setenv("PREST_TEST_URL", "http://svc:3000")
+		t.Setenv("PREST_SQLITE_DATA_DIR", "")
+		if st := runDetached(func(x *testing.T) { SQLiteDataDir(x) }); !st.Failed() {
+			t.Fatal("expected failure")
+		}
+	})
+}

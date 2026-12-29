@@ -27,6 +27,8 @@ type DatabaseConf struct {
 	Alias       string          `mapstructure:"alias"`
 	Engine      string          `mapstructure:"engine"`
 	URL         string          `mapstructure:"url"`
+	Path        string          `mapstructure:"path"`
+	ReadOnly    bool            `mapstructure:"-"`
 	Host        string          `mapstructure:"host"`
 	Port        int             `mapstructure:"port"`
 	User        string          `mapstructure:"user"`
@@ -81,6 +83,9 @@ func parseDatabaseRegistry(v *viper.Viper, cfg *Prest) {
 		if db.Engine == "" && urlScheme(db.URL) == EngineMySQL {
 			db.Engine = EngineMySQL
 		}
+		if db.Engine == "" && isSQLiteURL(db.URL) {
+			db.Engine = EngineSQLite
+		}
 		fillDatabaseDefaults(&db, cfg)
 		if _, ok := envAliases[db.Alias]; ok {
 			continue
@@ -94,6 +99,7 @@ func parseDatabaseRegistry(v *viper.Viper, cfg *Prest) {
 	}
 
 	cfg.Databases = sortedDatabaseConfs(merged)
+	finishSQLiteRegistry(cfg)
 }
 
 func addDatabaseConf(merged map[string]DatabaseConf, db DatabaseConf) {
@@ -109,6 +115,7 @@ func addDatabaseConf(merged map[string]DatabaseConf, db DatabaseConf) {
 		slog.Warn("database registry entry skipped: duplicate alias", "alias", db.Alias)
 		return
 	}
+	db.ReadOnly = false
 	if db.URL != "" {
 		applyURLToDatabaseConf(&db)
 	}
@@ -168,6 +175,10 @@ func envFirst(keys ...string) string {
 
 func applyURLToDatabaseConf(db *DatabaseConf) {
 	if db.URL == "" {
+		return
+	}
+	if isSQLiteURL(db.URL) {
+		applySQLiteURLToDatabaseConf(db)
 		return
 	}
 	u, err := url.Parse(db.URL)
@@ -260,9 +271,16 @@ func applyMySQLURL(db *DatabaseConf, u *url.URL) {
 func fillDatabaseDefaults(db *DatabaseConf, cfg *Prest) {
 	// Validates the entry zone on every engine; inherits only for Postgres.
 	fillTimezoneDefault(db, cfg)
-	if EffectiveEngine(db, cfg) == EngineMySQL {
+	switch EffectiveEngine(db, cfg) {
+	case EngineMySQL:
 		fillMySQLDatabaseDefaults(db, cfg)
 		return
+	case EngineSQLite:
+		fillPoolDefaults(db, cfg)
+		return
+	}
+	if cfg != nil && EffectiveEngine(nil, cfg) == EngineSQLite {
+		cfg = sqlitePostgresRoot(cfg)
 	}
 	if db.Host == "" {
 		db.Host = cfg.PGHost

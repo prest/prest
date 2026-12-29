@@ -37,7 +37,8 @@ type FuncRegistry struct {
 	rawHeaders map[string]interface{}
 
 	// question placeholders and backtick identifiers for the MySQL dialect.
-	mysql bool
+	mysql  bool
+	sqlite bool
 }
 
 // NewFuncRegistry builds a registry for templateData, moving the reserved raw
@@ -171,10 +172,7 @@ func (fr *FuncRegistry) boundValue(key string) interface{} {
 func (fr *FuncRegistry) sqlVal(key string) string {
 	fr.Args = append(fr.Args, fr.boundValue(key))
 	fr.next++
-	if fr.mysql {
-		return "?"
-	}
-	return fmt.Sprintf("$%d", fr.next)
+	return fr.placeholder()
 }
 
 // sqlList returns a parenthesized, comma-separated list of placeholders for a slice value
@@ -194,7 +192,7 @@ func (fr *FuncRegistry) sqlList(key string) string {
 }
 
 func (fr *FuncRegistry) placeholder() string {
-	if fr.mysql {
+	if fr.mysql || fr.sqlite {
 		return "?"
 	}
 	return fmt.Sprintf("$%d", fr.next)

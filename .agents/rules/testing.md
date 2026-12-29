@@ -63,7 +63,7 @@ Defined in `adapters/postgres/postgres_test.go`. The mock helpers register `t.Cl
 
 They build on the hooks in `adapters/postgres/internal/connection/test_exports.go`: `InjectDBForTest(uri, db)` registers a mock pool, `ResetPoolForTest()` clears it, and `SetDBConnectForTest(fn)` stubs `sqlx.Connect` and returns a restore function. Tests inside `package connection` may assign `dbConnect` directly.
 
-`adapters/mysql/` has the equivalent `withMock(t)` in `adapter_test.go` and its own `SetDBConnectForTest`.
+`adapters/mysql/` has the equivalent `withMock(t)` in `adapter_test.go` and its own `SetDBConnectForTest`. `adapters/sqlite/` uses `SetDBOpenForTest` (`adapters/sqlite/adapter.go:53`).
 
 ```go
 // BAD: reaches the real sqlx.Connect and hangs on TCP

@@ -20,7 +20,7 @@ At startup `app/` fills `adapters.Registry` in one of two modes:
 Either way, a request names its database in the path, `middlewares/adapter_selector.go` looks up the matching adapter and puts it in the request context, and the handler uses it without knowing the engine.
 
 - The engine comes from config. For a Postgres connection, pREST tries TimescaleDB first and falls back to plain Postgres.
-- `adapters/timescaledb` wraps the Postgres adapter and overrides only what differs. `adapters/mysql` is a separate dialect.
+- `adapters/timescaledb` wraps the Postgres adapter and overrides only what differs. `adapters/mysql` and `adapters/sqlite` are separate dialects.
 - Respect `DatabaseRegistry`, context switching (`pctx.DBNameKey`) and multi-cluster config when you touch database selection.
 
 ## Dependency rules

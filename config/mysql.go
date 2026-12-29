@@ -186,7 +186,7 @@ func configuredBool(v *viper.Viper, key string) (bool, error) {
 }
 
 func applyMySQLURLToPrest(cfg *Prest) error {
-	if cfg.PGURL == "" {
+	if cfg.PGURL == "" || isSQLiteURL(cfg.PGURL) {
 		return nil
 	}
 	u, err := url.Parse(cfg.PGURL)

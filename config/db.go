@@ -52,6 +52,9 @@ func parseDBConfig(v *viper.Viper, cfg *Prest) error {
 	if cfg.Engine == EngineMySQL {
 		return parseMySQLDBConfig(v, cfg)
 	}
+	if cfg.Engine == EngineSQLite {
+		return parseSQLiteDBConfig(v, cfg)
+	}
 	cfg.PGURL = configuredString(v, "pg.url")
 	cfg.PGHost = configuredString(v, "pg.host")
 	port, err := configuredInt(v, "pg.port")
@@ -121,6 +124,9 @@ func configuredStringList(v *viper.Viper, key string) []string {
 func parseDatabaseURL(cfg *Prest) {
 	if cfg.PGURL == "" {
 		slog.Debug("no db url found, skipping")
+		return
+	}
+	if isSQLiteURL(cfg.PGURL) {
 		return
 	}
 	// Parser PG URL, get database connection via string URL
