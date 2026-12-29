@@ -1,0 +1,16 @@
+[http]
+port = 3005
+
+[access]
+restrict = false
+
+# Query Guard enabled with a single rule so the HTTP behaviour is deterministic:
+# a read without a filter is planned as a sequential scan and is refused, except
+# on the tables opted out through allow_tables.
+#   test2            bare entry: exempt in every schema
+#   public.test3     schema-qualified entry: exempt in that schema
+#   join_api.test4   names another schema, so public.test4 stays guarded
+[query_guard]
+enabled = true
+reject_seq_scan = true
+allow_tables = ["test2", "public.test3", "join_api.test4"]

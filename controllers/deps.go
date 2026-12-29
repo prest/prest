@@ -12,6 +12,17 @@ type ResponseCacher interface {
 	BuntSet(key, value string)
 }
 
+type QueryGuard interface {
+	Wrap(adapters.QueryExecutor) adapters.QueryExecutor
+}
+
+func guardedExecutor(guard QueryGuard, executor adapters.QueryExecutor) adapters.QueryExecutor {
+	if guard == nil {
+		return executor
+	}
+	return guard.Wrap(executor)
+}
+
 // AuthConfig holds authentication settings for AuthHandler.
 type AuthConfig struct {
 	Enabled  bool
@@ -53,6 +64,7 @@ type Deps struct {
 	AccessRestrict      bool
 	MaxRows             int
 	MaxBatchRecords     int
+	QueryGuard          QueryGuard
 }
 
 // NewDepsFromConfig builds handler dependencies from application config.

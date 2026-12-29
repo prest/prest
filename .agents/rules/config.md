@@ -49,5 +49,10 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 | `http.max_rows` missing or empty | 10000. There is no unlimited value |
 | `http.max_rows` 0, negative or unparsable | Warn and use 10000; a bad value must not switch the row cap off |
 | `http.max_rows` above 2147483647 | Warn and use 10000, so `granted+1` can never overflow |
+| `query_guard.max_cost`, `max_rows` or `max_joins` negative | Warn and disable that limit; a negative ceiling would refuse every read |
+| `query_guard.max_cost`, `max_rows` or `max_joins` not a finite number | Warn and keep the inherited limit (none for the default policy); a typo in an override must not lift the cap |
+| `query_guard.enabled` with no rule set | Warn and start; nothing is plan-checked |
+| `query_guard.enabled` with a rule for a served database whose adapter cannot produce execution plans | `app.New` fails startup (`queryguard.ErrPlannerUnsupported`); an alias whose override turns every rule off is exempt |
+| `query_guard.enabled` with a rule and two served aliases that differ only by case | `app.New` fails startup; policies match aliases case-insensitively, so the two would share one override |
 
 Update this table when the behavior changes.

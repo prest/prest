@@ -14,6 +14,7 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/logsafe"
 	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/queryguard"
 	"github.com/prest/prest/v2/rowbudget"
 
 	"github.com/structy/log"
@@ -30,6 +31,7 @@ type CRUDHandler struct {
 
 	allowUnscopedWrites bool
 	maxBatchRecords     int
+	queryGuard          QueryGuard
 }
 
 func (h *CRUDHandler) ports(r *http.Request) (builder adapters.RequestQueryBuilder, sql adapters.SQLBuilder, executor adapters.QueryExecutor, perms adapters.PermissionsChecker, db adapters.DatabaseRegistry) {
@@ -62,6 +64,7 @@ func NewCRUDHandler(deps Deps) *CRUDHandler {
 
 		allowUnscopedWrites: deps.AllowUnscopedWrites,
 		maxBatchRecords:     maxBatchRecords,
+		queryGuard:          deps.QueryGuard,
 	}
 }
 
@@ -217,12 +220,17 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
 
-	runQuery := h.executor.QueryCtx
+	executor := guardedExecutor(h.queryGuard, h.executor)
+	runQuery := executor.QueryCtx
 	if countFirst {
-		runQuery = h.executor.QueryCountCtx
+		runQuery = executor.QueryCountCtx
 	}
 	sc := runQuery(ctx, sqlSelect, values...)
 	if err = sc.Err(); err != nil {
+		if rejection, ok := queryguard.Rejection(err); ok {
+			jsonGuardError(w, rejection)
+			return
+		}
 		log.Errorln(logsafe.Error(err))
 		writeStatementError(w, err, schema, table, "", "")
 		return

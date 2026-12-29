@@ -191,6 +191,7 @@ type Prest struct {
 	PluginMiddlewareList []PluginMiddleware
 	Otel                 OtelConf
 	Guard                GuardConf
+	QueryGuard           QueryGuardConf
 	Logger               *slog.Logger
 }
 
@@ -406,6 +407,8 @@ func Parse(v *viper.Viper, cfg *Prest, configPath string) error {
 
 	parseOtelConfig(v, cfg)
 	parseGuardConfig(v, cfg)
+
+	parseQueryGuardConfig(v, cfg)
 
 	cfg.AccessConf.Tables = unmarshalKeyOrZero[[]TablesConf](v, "access.tables")
 	cfg.AccessConf.Users = unmarshalKeyOrZero[[]UsersConf](v, "access.users")

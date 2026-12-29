@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/queryguard"
 )
 
 var (
@@ -111,4 +112,23 @@ func writeStatementError(w http.ResponseWriter, err error, schema, table, notFou
 		msg = badRequestPrefix + msg
 	}
 	jsonError(w, msg, status)
+}
+
+type guardRejection struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	Rule   string `json:"rule"`
+}
+
+func newGuardRejection(rejection *queryguard.RejectionError) guardRejection {
+	return guardRejection{
+		Error:  queryguard.ErrRejected.Error(),
+		Reason: rejection.Reason,
+		Rule:   rejection.Rule,
+	}
+}
+
+func jsonGuardError(writer http.ResponseWriter, rejection *queryguard.RejectionError) {
+	body, _ := json.Marshal(newGuardRejection(rejection))
+	http.Error(writer, string(body), http.StatusUnprocessableEntity)
 }

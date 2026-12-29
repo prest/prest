@@ -18,6 +18,7 @@ import (
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/helpers"
+	"github.com/prest/prest/v2/queryguard"
 	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
 
@@ -55,6 +56,7 @@ type MCPHandler struct {
 	pgDB         string
 	expose       config.ExposeConf
 	maxRows      int
+	queryGuard   QueryGuard
 }
 
 func (h *MCPHandler) rowCap() int {
@@ -86,6 +88,7 @@ func NewMCPHandler(deps Deps) *MCPHandler {
 		pgDB:         deps.PGDatabase,
 		expose:       deps.Expose,
 		maxRows:      deps.MaxRows,
+		queryGuard:   deps.QueryGuard,
 	}
 }
 
@@ -293,6 +296,10 @@ func (h *MCPHandler) handleRPC(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, requestbudget.ErrExhausted) {
 			h.writeRPCError(w, req.ID, http.StatusServiceUnavailable, "request budget exhausted", nil)
+			return
+		}
+		if rejection, ok := queryguard.Rejection(err); ok {
+			h.writeRPCError(w, req.ID, http.StatusUnprocessableEntity, err.Error(), newGuardRejection(rejection))
 			return
 		}
 		msg, unavailable := publicError(err)
@@ -682,7 +689,7 @@ func (h *MCPHandler) selectTable(r *http.Request, args mcpSelectArgs) (any, erro
 	ctx, cancel := requestContext(r, args.Database)
 	defer cancel()
 
-	sc := b.executor.QueryCtx(ctx, query, values...)
+	sc := guardedExecutor(h.queryGuard, b.executor).QueryCtx(ctx, query, values...)
 	if err := sc.Err(); err != nil {
 		return nil, statementFailure("select table failed", err)
 	}
