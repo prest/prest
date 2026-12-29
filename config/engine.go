@@ -14,6 +14,8 @@ const (
 	// EngineMySQL selects the MySQL dialect adapter.
 	EngineMySQL = "mysql"
 
+	EngineSQLite = "sqlite"
+
 	mysqlDefaultPort = 3306
 )
 
@@ -58,6 +60,9 @@ func (p *Prest) ValidateEngines() error {
 	if err := checkEngineName(root); err != nil {
 		return err
 	}
+	if err := p.validateSQLiteRoot(); err != nil {
+		return err
+	}
 	if root == EngineMySQL {
 		if err := checkMySQLFields("mysql", p.PGUser, p.PGDatabase, p.PGSSLCert, p.PGSSLKey, p.PGSSLRootCert); err != nil {
 			return err
@@ -68,6 +73,9 @@ func (p *Prest) ValidateEngines() error {
 		eng := EffectiveEngine(db, p)
 		if err := checkEngineName(eng); err != nil {
 			return fmt.Errorf("database %s: %w", db.Alias, err)
+		}
+		if err := validateSQLiteEntry(db, eng); err != nil {
+			return err
 		}
 		if eng == EngineMySQL {
 			if err := checkMySQLFields(db.Alias, db.User, db.Database, db.SSL.Cert, db.SSL.Key, db.SSL.RootCert); err != nil {
@@ -80,7 +88,7 @@ func (p *Prest) ValidateEngines() error {
 
 func checkEngineName(engine string) error {
 	switch engine {
-	case EnginePostgres, EngineMySQL:
+	case EnginePostgres, EngineMySQL, EngineSQLite:
 		return nil
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownEngine, engine)

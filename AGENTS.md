@@ -2,7 +2,7 @@
 
 Instructions for every AI coding agent working in this repository. This file holds what applies to all tasks; details live in [.agents/](.agents/) and are read on demand.
 
-pREST (module `github.com/prest/prest/v2`) serves SQL databases over a REST API. It is written in Go (version in `go.mod`), supports PostgreSQL, TimescaleDB and MySQL through adapters, and ships an embedded web UI, Studio. The entry point is `cmd/prestd/main.go`.
+pREST (module `github.com/prest/prest/v2`) serves SQL databases over a REST API. It is written in Go (version in `go.mod`), supports PostgreSQL, TimescaleDB, MySQL and SQLite through adapters, and ships an embedded web UI, Studio. The entry point is `cmd/prestd/main.go`.
 
 ## Use ai-loops
 
@@ -55,6 +55,7 @@ make test-unit                                 # unit tests: race detector, cove
 make test-integration-postgres                 # shared suites + Postgres (alias: make test-integration)
 make test-integration-timescaledb              # TimescaleDB only
 make test-integration-mysql                    # MySQL only
+make test-integration-sqlite                   # SQLite only
 make mockgen                                   # regenerate mocks after adding a port
 make studio-build                              # rebuild embedded Studio assets
 golangci-lint run --timeout=5m                 # CI pins the version in .github/workflows/lint.yml
@@ -73,7 +74,7 @@ Integration targets need Docker.
 | `router/` | Route registration and middleware stacks |
 | `config/` | TOML and environment loading |
 | `adapters/*.go` | Port interfaces only, one port family per file |
-| `adapters/postgres/`, `adapters/timescaledb/`, `adapters/mysql/` | Engine implementations |
+| `adapters/postgres/`, `adapters/timescaledb/`, `adapters/mysql/`, `adapters/sqlite/` | Engine implementations |
 | `adapters/mock/`, `adapters/mockgen/` | Hand-written adapter mock and generated port mocks |
 | `registry/` | Adapter registry implementation |
 | `querystore/`, `scriptsource/`, `requestcolumns/` | Value types the ports name |

@@ -32,6 +32,7 @@ integration/
   postgres/         # Postgres-only tests + docker-compose.yml
   timescaledb/      # Timescale-specific E2E + docker-compose.yml
   mysql/            # MySQL-specific E2E + docker-compose.yml
+  sqlite/           # SQLite-specific E2E (its own stack)
 ```
 
 One compose file and one dedicated workflow **per database**. Never fold a new
@@ -42,6 +43,7 @@ engine into `integration/postgres/docker-compose.yml` or the Postgres workflow.
 | `make test-integration-postgres` (alias: `test-integration`) | `.github/workflows/test-integration.yml` | `integration/postgres/docker-compose.yml` | `./integration/suites/...` `./integration/postgres/...` |
 | `make test-integration-timescaledb` | `.github/workflows/test-integration-timescaledb.yml` | `integration/timescaledb/docker-compose.yml` | `./integration/timescaledb/...` only |
 | `make test-integration-mysql` | `.github/workflows/test-integration-mysql.yml` | `integration/mysql/docker-compose.yml` | `./integration/mysql/...` only |
+| `make test-integration-sqlite` | `.github/workflows/test-integration-sqlite.yml` | `integration/sqlite/` stack | `./integration/sqlite/...` only |
 | `make test-integration-<db>` (new engine) | `.github/workflows/test-integration-<db>.yml` | `integration/<db>/docker-compose.yml` | `./integration/<db>/...` only, unless a separate compat job is intentional |
 
 Workflows run in parallel. The Postgres job owns the shared, wire-compatible
@@ -77,7 +79,7 @@ a custom negroni stack or changes config per test. Adapter tests under
 ## When writing or editing
 
 1. Choose the right folder: `suites/` for wire-compatible HTTP (Postgres job);
-   `postgres/` / `timescaledb/` / `mysql/` for engine- or stack-specific tests.
+   `postgres/` / `timescaledb/` / `mysql/` / `sqlite/` for engine- or stack-specific tests.
 2. Document every request (see below).
 3. Prefer deployed-server helpers over in-process HTTP servers.
 4. Validate with the matching `make test-integration-*` target (and the matching

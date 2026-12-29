@@ -17,6 +17,7 @@ require (
 	github.com/lestrrat-go/jwx/v3 v3.5.1
 	github.com/lib/pq v1.12.3
 	github.com/mitchellh/go-homedir v1.1.0
+	github.com/ncruces/go-sqlite3 v0.39.1
 	github.com/pkg/errors v0.9.1
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/rs/cors v1.11.1
@@ -68,6 +69,8 @@ require (
 	github.com/lestrrat-go/httprc/v3 v3.0.6 // indirect
 	github.com/lestrrat-go/option/v2 v2.0.0 // indirect
 	github.com/magefile/mage v1.17.0 // indirect
+	github.com/ncruces/go-sqlite3-wasm/v6 v6.9.35500 // indirect
+	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/petar-dambovaliev/aho-corasick v0.0.0-20250424160509-463d218d4745 // indirect
 	github.com/sagikazarmark/locafero v0.12.0 // indirect

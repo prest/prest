@@ -1,0 +1,17 @@
+# SQLite [[databases]] registry for integration/sqlite (prestd-registry, port 3004).
+# store is configured by path and archive by URL; each serves one file as main.
+[http]
+port = 3004
+
+[access]
+restrict = false
+
+[[databases]]
+alias = "store"
+engine = "sqlite"
+path = "/data/prestd-registry/shop.db"
+
+[[databases]]
+alias = "archive"
+engine = "sqlite"
+url = "sqlite:///data/prestd-registry/other.db"

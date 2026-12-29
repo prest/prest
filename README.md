@@ -9,7 +9,7 @@
 
 _p_**REST** (**P**_ostgreSQL_ **REST**) turns an existing or new SQL database into a REST API and a read-only Model Context Protocol (MCP) endpoint, with no backend code to write. It gives you CRUD on every table, custom SQL routes, auth, ACL, and Studio, a web UI that ships in the binary.
 
-It supports PostgreSQL 9.5+ (the default) and TimescaleDB. It also supports MySQL 8.0.19+ when you set `engine = "mysql"`. See [Databases](https://docs.prestd.com/databases).
+It supports PostgreSQL 9.5+ (the default) and TimescaleDB. It also supports MySQL 8.0.19+ when you set `engine = "mysql"`, and SQLite when you set `engine = "sqlite"` with a file path. See [Databases](https://docs.prestd.com/databases).
 
 ## Quick start
 
@@ -42,6 +42,6 @@ The full documentation is at **[docs.prestd.com](https://docs.prestd.com/)**, in
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Development Guide](https://docs.prestd.com/get-prest/development-guide), and sign the [CLA](https://cla-assistant.io/prest/prest). Run the unit tests with `make test-unit`. The integration suites run in Docker, one target per engine: `make test-integration` (PostgreSQL only), `make test-integration-timescaledb` and `make test-integration-mysql`.
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Development Guide](https://docs.prestd.com/get-prest/development-guide), and sign the [CLA](https://cla-assistant.io/prest/prest). Run the unit tests with `make test-unit`. The integration suites run in Docker, one target per engine: `make test-integration` (PostgreSQL only), `make test-integration-timescaledb`, `make test-integration-mysql` and `make test-integration-sqlite`.
 
 Ask questions in [GitHub Discussions](https://github.com/prest/prest/discussions) or on [Discord](https://discord.gg/JnRjvu39w8).

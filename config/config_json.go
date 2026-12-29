@@ -35,6 +35,7 @@ var infraKeys = []string{
 	"engine",
 	"pg",
 	"mysql",
+	"sqlite",
 	"databases",
 	"queries.location",
 }

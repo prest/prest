@@ -1,0 +1,36 @@
+# Table and field permissions for integration/sqlite (prestd-acl, port 3005).
+# Tables not listed here are refused.
+[access]
+restrict = true
+
+[[access.tables]]
+database = "shop"
+schema = "main"
+name = "items"
+permissions = ["read"]
+fields = ["*"]
+
+[[access.tables]]
+database = "shop"
+schema = "main"
+name = "test7"
+permissions = ["read"]
+fields = ["id", "name"]
+
+[[access.tables]]
+database = "shop"
+schema = "main"
+name = "lock_probe"
+permissions = ["write"]
+fields = ["id", "v"]
+
+# Internal tables are refused even when a rule grants them.
+[[access.tables]]
+name = "sqlite_schema"
+permissions = ["read", "write", "delete"]
+fields = ["*"]
+
+[[access.tables]]
+name = "pragma_database_list"
+permissions = ["read", "write", "delete"]
+fields = ["*"]

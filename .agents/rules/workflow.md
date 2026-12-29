@@ -78,7 +78,7 @@ Run the commands; do not only suggest them. `go build ./...` always fails here, 
 | Any Go change | `go vet ./...`, `make build`, and `gofmt -l` on the files you touched (must print nothing) |
 | Most Go changes | `make test-unit`, or [a targeted run](testing.md#running-unit-tests) |
 | Controller or HTTP behavior | `make test-integration-postgres` |
-| Engine-specific behavior | `make test-integration-timescaledb` or `make test-integration-mysql` |
+| Engine-specific behavior | `make test-integration-timescaledb`, `make test-integration-mysql` or `make test-integration-sqlite` |
 | New port | `make mockgen`, then `make test-unit` |
 | Studio | [studio.md](studio.md) |
 | Lint, when available | `golangci-lint run --timeout=5m` |

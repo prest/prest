@@ -1,0 +1,1 @@
+EXPLAIN QUERY PLAN PRAGMA query_only=on

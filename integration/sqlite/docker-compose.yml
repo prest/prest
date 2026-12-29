@@ -1,0 +1,212 @@
+x-prest-env: &prest-env
+  PREST_ENGINE: sqlite
+  GOTOOLCHAIN: auto
+  GOPROXY: https://proxy.golang.org,direct
+
+x-prestd-env: &prestd-env
+  <<: *prest-env
+  PREST_CONF: /workspace/testdata/prest.toml
+  PREST_DEBUG: "true"
+  PREST_JWT_DEFAULT: "false"
+  PREST_CACHE_ENABLED: "false"
+  PREST_ACCESS_RESTRICT: "false"
+
+# Every prestd service runs the binary prestd-build compiled once for the stack.
+# exec: SIGTERM reaches prestd directly, so teardown is fast. The data volume
+# holds one directory per service, because SQLite writes -wal, -shm and journal
+# files next to the database.
+x-prestd-service: &prestd-service
+  image: golang:1.27-bookworm
+  working_dir: /workspace
+  volumes:
+    - ../..:/workspace
+    - prestd-bin:/prestd-bin:ro
+    - sqlite-data:/data
+  command: ["bash", "-c", "exec /prestd-bin/prestd"]
+  depends_on:
+    prestd-build:
+      condition: service_completed_successfully
+    db-init:
+      condition: service_completed_successfully
+
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 60
+  start_period: 30s
+  start_interval: 1s
+
+services:
+  # One-shot: compiles prestd once. Containers that run Go share the module and
+  # build caches: external volumes locally (the Makefile creates them, so they
+  # survive `down -v`), host directories in CI.
+  prestd-build:
+    image: golang:1.27-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - prestd-bin:/prestd-bin
+    environment:
+      <<: *prest-env
+      GOFLAGS: -modcacherw
+      PRESTD_OUT: /prestd-bin
+    command: ["bash", "./integration/build-prestd.sh"]
+    restart: "no"
+
+  # One-shot: creates and checks the database files. It runs after prestd-build
+  # so that the two never download the same modules at once.
+  db-init:
+    image: golang:1.27-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - sqlite-data:/data
+    depends_on:
+      prestd-build:
+        condition: service_completed_successfully
+    environment:
+      <<: *prest-env
+      GOFLAGS: -modcacherw -buildvcs=false
+      PREST_SQLITE_DATA_DIR: /data
+    command: ["bash", "-c", "export PATH=/usr/local/go/bin:$$PATH && exec go run ./integration/sqlite/seed"]
+    restart: "no"
+
+  prestd:
+    <<: *prestd-service
+    environment:
+      <<: *prestd-env
+      PREST_SQLITE_PATH: /data/prestd/shop.db
+      # Filesystem scripts the security tests expect to be refused.
+      PREST_QUERIES_LOCATION: /workspace/integration/sqlite/queries
+      PREST_HTTP_PORT: "3000"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/_health || exit 1"]
+
+  prestd-wal:
+    <<: *prestd-service
+    environment:
+      <<: *prestd-env
+      PREST_SQLITE_PATH: /data/prestd-wal/shop.db
+      PREST_HTTP_PORT: "3001"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3001/_health || exit 1"]
+
+  prestd-auth:
+    <<: *prestd-service
+    environment:
+      <<: *prestd-env
+      PREST_SQLITE_PATH: /data/prestd-auth/shop.db
+      PREST_AUTH_ENABLED: "true"
+      PREST_JWT_KEY: integration-test-secret-key-32b!!
+      PREST_HTTP_PORT: "3002"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3002/_health || exit 1"]
+
+  prestd-queries:
+    <<: *prestd-service
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest_queries.toml
+      PREST_DEBUG: "true"
+      PREST_JWT_DEFAULT: "false"
+      PREST_CACHE_ENABLED: "false"
+      PREST_SQLITE_PATH: /data/prestd-queries/shop.db
+      PREST_AUTH_ENABLED: "true"
+      PREST_JWT_KEY: integration-test-secret-key-32b!!
+      # prest_queries.toml pins auth.schema = "public"; SQLite only has main.
+      PREST_AUTH_SCHEMA: main
+      PREST_QUERIES_LOCATION: /workspace/testdata/queries
+      PREST_HTTP_PORT: "3003"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3003/_health || exit 1"]
+
+  prestd-registry:
+    <<: *prestd-service
+    environment:
+      <<: *prestd-env
+      # [[databases]] store (path) -> shop.db, archive (URL) -> other.db.
+      PREST_CONF: /workspace/testdata/prest_sqlite_registry.toml
+      PREST_HTTP_PORT: "3004"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3004/_health || exit 1"]
+
+  prestd-acl:
+    <<: *prestd-service
+    environment:
+      <<: *prestd-env
+      PREST_CONF: /workspace/testdata/prest_sqlite_acl.toml
+      PREST_ACCESS_RESTRICT: "true"
+      PREST_SQLITE_PATH: /data/prestd-acl/shop.db
+      PREST_HTTP_PORT: "3005"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3005/_health || exit 1"]
+
+  prestd-readonly:
+    <<: *prestd-service
+    environment:
+      <<: *prestd-env
+      PREST_DB_URL: sqlite:///data/prestd-readonly/shop.db?mode=ro
+      PREST_HTTP_PORT: "3006"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3006/_health || exit 1"]
+
+  tests:
+    image: golang:1.27-bookworm
+    working_dir: /workspace
+    volumes:
+      - ../..:/workspace
+      - ${PREST_IT_GOMODCACHE:-prest-it-gomodcache}:/go/pkg/mod
+      - ${PREST_IT_GOCACHE:-prest-it-gocache}:/root/.cache/go-build
+      - prestd-bin:/prestd-bin:ro
+      - sqlite-data:/data
+    depends_on:
+      prestd:
+        condition: service_healthy
+      prestd-wal:
+        condition: service_healthy
+      prestd-auth:
+        condition: service_healthy
+      prestd-queries:
+        condition: service_healthy
+      prestd-registry:
+        condition: service_healthy
+      prestd-acl:
+        condition: service_healthy
+      prestd-readonly:
+        condition: service_healthy
+    environment:
+      <<: *prest-env
+      PREST_CONF: /workspace/testdata/prest.toml
+      PREST_SQLITE_PATH: /data/tests/shop.db
+      PREST_SQLITE_DATA_DIR: /data
+      PRESTD_BIN: /prestd-bin/prestd
+      PREST_TEST_URL: http://prestd:3000
+      PREST_SQLITE_WAL_TEST_URL: http://prestd-wal:3001
+      PREST_AUTH_TEST_URL: http://prestd-auth:3002
+      PREST_QUERIES_TEST_URL: http://prestd-queries:3003
+      PREST_REGISTRY_TEST_URL: http://prestd-registry:3004
+      PREST_SQLITE_ACL_TEST_URL: http://prestd-acl:3005
+      PREST_SQLITE_READONLY_TEST_URL: http://prestd-readonly:3006
+      GOFLAGS: -modcacherw
+    # No -race in CI, as for the MySQL stack.
+    command: >-
+      bash -lc "export PATH=/usr/local/go/bin:/go/bin:$$PATH && go test -count=1 -p 4 -parallel 8 -timeout 180s ./integration/sqlite/..."
+
+volumes:
+  prestd-bin:
+  sqlite-data:
+  prest-it-gomodcache:
+    external: true
+  prest-it-gocache:
+    external: true

@@ -20,6 +20,7 @@ on:
       - studio-e2e
       - test-integration
       - test-integration-mysql
+      - test-integration-sqlite
       - test-integration-timescaledb
       - docker plugin smoke
     types: [completed]

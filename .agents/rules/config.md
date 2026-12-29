@@ -29,7 +29,14 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 |---|---|
 | TOML missing, unreadable or malformed | Warn; use viper defaults and `PREST_*` overrides |
 | `PREST_CONFIG_JSON` / `PREST_CONFIG_JSON_B64` that is not a JSON object, is over 1 MiB, or puts a value where a table belongs (or the reverse) | `Load` fails |
-| Infra keys in that JSON (`http`, `https`, `engine`, `pg`, `mysql`, `databases`, `queries.location`) | Warn and ignore |
+| Infra keys in that JSON (`http`, `https`, `engine`, `pg`, `mysql`, `sqlite`, `databases`, `queries.location`) | Warn and ignore |
+| sqlite `pg.host`, `pg.port`, `pg.user`, `pg.pass` or `pg.ssl.*` set explicitly at the root | Warn once with the key names, never the values: they do not apply to the SQLite file, and Postgres entries in `[[databases]]` inherit them |
+| sqlite `sqlite://` URL with a host, port, user info, fragment, opaque form, other or repeated option, empty path or NUL byte | `Load` fails (`ErrSQLiteConfig`) |
+| sqlite root with no `sqlite.path` or `sqlite://` URL, and no `[[databases]]` | `Load` fails (`ErrSQLiteConfig`) |
+| sqlite `[[databases]]` entry with no path, or with a URL of another scheme (including `DATABASE_URL`) | `Load` fails (`ErrSQLiteConfig`) |
+| `sqlite://` URL on an entry whose `engine` is not sqlite | `Load` fails (`ErrSQLiteConfig`) |
+| sqlite `[[databases]]` entry with `host`, `port`, `user`, `pass` or `ssl.*` | `Load` fails (`ErrSQLiteConfig`) |
+| `pg.allowed_databases` with a sqlite root | `Load` fails (`ErrSQLiteConfig`) |
 | Invalid `access.tables`, `access.users`, `pluginmiddlewarelist`, `cache.endpoints` | Warn and use empty slices |
 | Cache path, or queries path with `queries.storage = "filesystem"`, unavailable | Warn, try the default path, disable the feature if both fail |
 | Queries path unavailable with `queries.storage = "database"` and import on startup | `Load` warns and keeps the path, with no fallback. The import in `app.New` then fails startup if the path is unreadable or not a directory; a missing path imports nothing |

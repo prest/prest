@@ -12,7 +12,7 @@
 # JSON document in PREST_CONFIG_JSON (or base64 in PREST_CONFIG_JSON_B64),
 # merged over this file and overridden by PREST_* env vars. Convert a file
 # with `prestd config export-json -f prest.toml` (add --pretty to read it).
-# [http], [https], engine, [pg], [mysql], [[databases]] and
+# [http], [https], engine, [pg], [mysql], [sqlite], [[databases]] and
 # queries.location are never read from the JSON: set them with their env
 # vars. The export can hold secrets such as jwt.key; store it as a secret.
 
@@ -20,7 +20,8 @@ version = 1
 
 # Dialect for the single [pg] connection below. Default "postgres", including
 # Timescale detection. "mysql" selects the MySQL 8.0.19+ adapter (v2.5.0;
-# read-only MCP from v2.5.1). Any other value fails startup.
+# read-only MCP from v2.5.1). "sqlite" selects the SQLite adapter (see [sqlite]).
+# Any other value fails startup.
 # Env: PREST_ENGINE. https://docs.prestd.com/databases/mysql
 engine = "postgres"
 
@@ -32,6 +33,13 @@ engine = "postgres"
 # Port defaults to 3306 when unset. User and database are required.
 # Postgres defaults (user postgres, database prest, port 5432) are not copied.
 # PREST_DB_* is read first, then PREST_PG_*.
+
+# SQLite example (leave commented). The file goes in [sqlite] below. The
+# [pg] host, port, user, pass and ssl keys are ignored with one warning.
+# engine = "sqlite"
+# Requests go to /{database}/main/{table}. {database} is [pg] database when it
+# is set, as it is in this file, or else the file name without its extension
+# (app.db is served as "app"). The schema is always "main".
 
 # Base path all pREST HTTP routes are served under.
 context = "/"
@@ -129,7 +137,9 @@ key = "/etc/certs/cert.key"
 
 
 # ------------------------------------------------------------------------
-# [pg] - the database connection (PostgreSQL unless `engine` is `mysql`) pREST serves data from.
+# [pg] - the database connection (PostgreSQL unless `engine` is `mysql` or `sqlite`) pREST serves data from.
+# With `engine = "sqlite"` only `database`, the pool keys, `cache` and `url`
+# apply to the file; Postgres entries in [[databases]] still inherit the other keys.
 # ------------------------------------------------------------------------
 [pg]
 host = "127.0.0.1"
@@ -143,14 +153,14 @@ database = "prest"
 maxidleconn = 0  # 0 avoids DB connections leaking on request timeout
 maxopenconn = 10
 conntimeout = 10 # seconds
-# Extra databases on this host served when no [[databases]] registry is configured (Postgres and MySQL).
+# Extra databases on this host served when no [[databases]] registry is configured (Postgres and MySQL; SQLite refuses it).
 # Also limits what /databases lists. Env: PREST_DB_ALLOWED_DATABASES / PREST_PG_ALLOWED_DATABASES.
 allowed_databases = []
 # Enables query result caching against this database (see [cache] below).
 cache = true
 # Session TimeZone for each connection (affects timestamptz output and now()). IANA name, e.g. America/Sao_Paulo; empty = server default.
 # Env: PREST_PG_TIMEZONE (PREST_DB_TIMEZONE wins). A ?timezone= on the connection URL overrides this.
-# Invalid values are logged and ignored. MySQL ignores it.
+# Invalid values are logged and ignored. MySQL and SQLite ignore it.
 # timezone = "America/Sao_Paulo"
 # Name pREST's connections report in pg_stat_activity, sent as libpq's
 # fallback_application_name, so an application_name already in the URL wins.
@@ -169,7 +179,7 @@ application_name = "prestd"
 # ALTER TABLE ... ENABLE ROW LEVEL SECURITY. Each statement then costs a
 # BEGIN, a set_config and a COMMIT more. A value that is not a boolean logs a
 # warning and leaves this off. Off by default. Postgres and TimescaleDB only;
-# MySQL ignores it.
+# MySQL and SQLite ignore it.
 # Env: PREST_DB_REQUEST_SETTINGS / PREST_PG_REQUEST_SETTINGS.
 # request_settings = false
 
@@ -197,7 +207,7 @@ mode = "disable" # disable | require | verify-ca | verify-full
 # [[databases]] - optional multi-database registry.
 #
 # Each alias is its own connection; set `engine` per entry, or leave it empty
-# to inherit the root engine. A `mysql://` URL with no `engine` is MySQL. Any
+# to inherit the root engine. A `mysql://` URL with no `engine` is MySQL, and a `sqlite://` URL is SQLite. Any
 # other URL is not probed. Omit this section entirely to use only the [pg]
 # database.
 # ------------------------------------------------------------------------
@@ -223,6 +233,24 @@ mode = "disable" # disable | require | verify-ca | verify-full
 # alias = "shop"
 # engine = "mysql"
 # url = "mysql://user:pass@127.0.0.1:3306/shop"
+#
+# [[databases]]
+# alias = "notes"
+# engine = "sqlite"
+# path = "/var/lib/prest/notes.db"
+# Or: url = "sqlite:///var/lib/prest/notes.db?mode=ro". Host, port, user, pass
+# and ssl fail startup on a sqlite entry.
+
+
+# ------------------------------------------------------------------------
+# [sqlite] - the file for `engine = "sqlite"`, one database file per connection.
+# ------------------------------------------------------------------------
+# Relative paths resolve from the working directory. Env: PREST_DB_SQLITE_PATH
+# or PREST_SQLITE_PATH. A `sqlite:///absolute/file.db` URL in [pg] url or
+# DATABASE_URL works too; `?mode=ro` or `?mode=rw` is the only option.
+# Missing files fail startup; the file is not created.
+# [sqlite]
+# path = "/var/lib/prest/app.db"
 
 
 # ------------------------------------------------------------------------
@@ -236,6 +264,9 @@ mode = "disable" # disable | require | verify-ca | verify-full
 # enabled = true requires [jwt] key; prestd refuses to start without it.
 enabled = false
 # migrate_on_startup = true   # default true when enabled=true; also: prestd migrate up auth
+# SQLite: this must be "main" (the default there when the key is removed).
+# Any other value stops startup, or fails every login when
+# migrate_on_startup = false.
 schema = "public"
 table = "prest_users"
 username = "username"
@@ -373,7 +404,7 @@ maxbytes = 67108864
 # ------------------------------------------------------------------------
 # storage = "filesystem"   # filesystem (default) | database
 # location = "./queries"     # import source + filesystem runtime path
-# schema = "public"
+# schema = "public"  # SQLite: "main"
 # table = "prest_queries"
 # restrict = false           # true requires auth + [[queries.scripts]] ACL
 # register_enabled = false   # enables POST/PUT/DELETE /_QUERIES/registry (database mode)
