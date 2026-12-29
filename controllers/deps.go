@@ -128,6 +128,10 @@ func NewHandlers(deps Deps, cfg *config.Prest) *Handlers {
 	checks := DefaultCheckList(deps.Pinger)
 	health := NewHealthHandler(checks)
 	health.adapterName = deps.AdapterName
+	readyChecks := DefaultReadyCheckList(deps.Readiness)
+	if deps.RegistryMode && deps.AdapterRegistry != nil {
+		readyChecks = RegistryReadyCheckList(deps.AdapterRegistry)
+	}
 	table := NewTableHandler(deps.Executor, deps.Perms, deps.DB)
 	table.expose = deps.Expose
 	h := &Handlers{
@@ -138,7 +142,7 @@ func NewHandlers(deps Deps, cfg *config.Prest) *Handlers {
 		CRUD:    NewCRUDHandler(deps),
 		Script:  NewScriptHandler(deps),
 		Health:  health,
-		Ready:   NewHealthHandler(DefaultReadyCheckList(deps.Readiness)),
+		Ready:   NewHealthHandler(readyChecks),
 	}
 	if cfg != nil && deps.QueryRegistry != nil && cfg.QueriesConf.RegisterEnabled && cfg.QueriesConf.Storage == config.QueriesStorageDatabase {
 		h.QueryRegistry = NewQueryRegistryHandler(deps, cfg.QueriesConf)

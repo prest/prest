@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/prest/prest/v2/adapters"
 )
@@ -26,5 +27,30 @@ func DefaultReadyCheckList(checker adapters.ReadinessChecker) CheckList {
 		func(ctx context.Context) error {
 			return checker.PingAll(ctx)
 		},
+	}
+}
+
+func RegistryReadyCheckList(reg adapters.Registry) CheckList {
+	return CheckList{
+		CheckRegistryHealth(reg),
+	}
+}
+
+func CheckRegistryHealth(reg adapters.Registry) HealthCheckFunc {
+	return func(ctx context.Context) error {
+		for _, alias := range reg.GetAll() {
+			adapter, err := reg.Get(alias)
+			if err != nil {
+				return fmt.Errorf("ready check for %q: %w", alias, err)
+			}
+			pinger, ok := adapter.(adapters.DatabasePinger)
+			if !ok {
+				continue
+			}
+			if err := pinger.Ping(ctx); err != nil {
+				return fmt.Errorf("ready check for %q: %w", alias, err)
+			}
+		}
+		return nil
 	}
 }
