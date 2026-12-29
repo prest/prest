@@ -194,13 +194,10 @@ func (s server) do(t *testing.T, dir, method, path, body string) (int, string) {
 
 // A registry file overwritten with garbage while serving: its data and /show
 // routes answer 503 without a path, the listing answers empty, /_ready fails
-// when it is the default alias, and the other file keeps serving.
+// whichever alias it is, and the other file keeps serving.
 func TestSQLiteRegistryFileReplacedByGarbage(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		victim, other string
-		ready         int
-	}{{"a", "b", http.StatusServiceUnavailable}, {"b", "a", http.StatusOK}} {
+	for _, tc := range []struct{ victim, other string }{{"a", "b"}, {"b", "a"}} {
 		t.Run("alias "+tc.victim, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
@@ -227,9 +224,10 @@ func TestSQLiteRegistryFileReplacedByGarbage(t *testing.T) {
 			status, body := s.do(t, dir, http.MethodGet, "/"+tc.victim+"/main", "")
 			require.Equal(t, http.StatusOK, status)
 			require.JSONEq(t, `[]`, body)
-			// /_ready and /tables follow the default alias only.
+			// /_ready pings every alias, so one broken file fails the probe.
 			status, body = s.do(t, dir, http.MethodGet, "/_ready", "")
-			require.Equal(t, tc.ready, status, body)
+			require.Equal(t, http.StatusServiceUnavailable, status, body)
+			// /tables follows the default alias only.
 			status, body = s.do(t, dir, http.MethodGet, "/tables", "")
 			require.Equal(t, http.StatusOK, status)
 			require.Equal(t, tc.victim == "a", body == "[]", "/tables: %.200s", body)

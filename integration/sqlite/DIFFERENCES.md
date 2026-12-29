@@ -117,7 +117,7 @@ Each row names the Postgres behaviour and what SQLite changes.
 - **Startup**: a missing file, a directory, or a file that is not a database makes startup fail, also in registry mode. This is a configuration error, not an outage. No file is created, because `mode=rw` never creates one.
 - **Locked at startup**: the database is reported unavailable. A registry entry is then served lazily, like an unreachable server.
 - **At run time**: BUSY (after 5 s), LOCKED, CANTOPEN, IOERR, NOTADB, CORRUPT, FULL, PROTOCOL, PERM and NOMEM become 503 `database unavailable`, with no driver text. Script routes (`/_QUERIES`) answer 400 `could not execute sql, check your prest logs` instead, as on every engine. The next request opens or retries on its own.
-- **Listings and readiness while unavailable**: `/{database}/{schema}` and `/tables` answer 200 `[]`, and `/_ready` checks the default alias only, as on MySQL.
+- **Listings and readiness while unavailable**: `/{database}/{schema}` and `/tables` answer 200 `[]`, and `/_ready` answers 503 when any alias in the registry is unavailable, as for every engine.
 - **File removed or renamed while serving**: a write on a rollback-journal file is answered 503 `database unavailable`. See Limits.
 - **Read-only file or read-only mode**: a write is answered 400 `the database denied the operation`. Reads keep working.
 - A heavy writer on a rollback-journal file can hold the lock past 5 s. Readers and writers then get the honest 503 above. WAL reduces this, so WAL is recommended for concurrent writers.
