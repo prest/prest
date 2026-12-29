@@ -540,4 +540,16 @@ func TestApplyPostgresRegistrySchemas(t *testing.T) {
 	ApplyPostgresRegistrySchemas(cfg)
 	require.Equal(t, "main", cfg.AuthSchema)
 	require.Equal(t, "main", cfg.QueriesConf.Schema)
+
+	// A config built in Go has no record of explicit values, so any schema other
+	// than the SQLite default is kept.
+	cfg = &Prest{AuthSchema: "custom", QueriesConf: QueriesConf{Schema: "custom"}}
+	ApplyPostgresRegistrySchemas(cfg)
+	require.Equal(t, "custom", cfg.AuthSchema)
+	require.Equal(t, "custom", cfg.QueriesConf.Schema)
+
+	cfg = &Prest{}
+	ApplyPostgresRegistrySchemas(cfg)
+	require.Equal(t, "public", cfg.AuthSchema)
+	require.Equal(t, "public", cfg.QueriesConf.Schema)
 }

@@ -208,13 +208,21 @@ func withinBase(base, path string) bool {
 }
 
 func resolvedWithinBase(base, path string) bool {
-	realBase, err := filepath.EvalSymlinks(base)
+	realBase, err := resolvedPath(base)
 	if err != nil {
 		return false
 	}
-	realPath, err := filepath.EvalSymlinks(path)
+	realPath, err := resolvedPath(path)
 	if err != nil {
 		return false
 	}
-	return withinBase(filepath.Clean(realBase), filepath.Clean(realPath))
+	return withinBase(realBase, realPath)
+}
+
+func resolvedPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
 }

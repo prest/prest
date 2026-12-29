@@ -115,10 +115,10 @@ func ApplyPostgresRegistrySchemas(dst *Prest) {
 	if dst == nil {
 		return
 	}
-	if !dst.authSchemaSet {
+	if !dst.authSchemaSet && (dst.AuthSchema == "" || dst.AuthSchema == sqliteSchema) {
 		dst.AuthSchema = postgresSchema
 	}
-	if !dst.queriesSchemaSet {
+	if !dst.queriesSchemaSet && (dst.QueriesConf.Schema == "" || dst.QueriesConf.Schema == sqliteSchema) {
 		dst.QueriesConf.Schema = postgresSchema
 	}
 }

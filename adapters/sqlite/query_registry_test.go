@@ -345,6 +345,25 @@ func TestImportFromFilesystem_SymlinkOutOfTheDirectory(t *testing.T) {
 	require.Zero(t, report)
 }
 
+// serial: changes the working directory to use a relative queries location.
+func TestImportFromFilesystem_RelativeLocationWithAbsoluteSymlinks(t *testing.T) {
+	dir := writeQueries(t, map[string]string{"queries/shared/body.txt": "shared", "secret.txt": "SELECT 'pwned'"})
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "queries", "r"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "queries", "shared", "body.txt"), filepath.Join(dir, "queries", "r", "a.read.sql")))
+	t.Chdir(dir)
+
+	a, mock := withMock(t)
+	expectRead(mock, getSQL, sqlmock.NewRows(queryColumns), "", "r", "a")
+	expectUpsert(mock, "", "r", "a", "shared", nil, nil, nil, nil, "filesystem-import")
+	report, err := a.ImportFromFilesystem(context.Background(), "queries", "")
+	require.NoError(t, err)
+	require.Equal(t, querystore.ImportReport{Inserted: 1}, report)
+
+	require.NoError(t, os.Symlink(filepath.Join(dir, "secret.txt"), filepath.Join(dir, "queries", "r", "escape.read.sql")))
+	_, err = a.ImportFromFilesystem(context.Background(), "queries", "")
+	require.EqualError(t, err, "invalid script path: r/escape.read.sql")
+}
+
 func TestImportFromFilesystem_SymlinkWithinTheDirectory(t *testing.T) {
 	t.Parallel()
 	a, mock := withMock(t)
