@@ -113,6 +113,7 @@ type TableHandler struct {
 - Prefer small, focused changes and existing packages. Avoid new top-level folders and cyclic imports.
 - Write idiomatic, `gofmt`-formatted Go that works with the version in `go.mod`. Favor readable code over clever abstractions, and keep functions short and cohesive.
 - Use the standard library first, then dependencies already in `go.mod`. Justify a new one.
+- Do not add interface assertions such as `var _ adapters.Adapter = (*Adapter)(nil)`, in production or test code. The compiler already checks the type where it is returned, passed or assigned as the interface (`func New(cfg *config.Prest) adapters.Adapter`). An optional port reached through `x.(Port)` has no such place, so give each of its methods a unit test that calls it. The only exception is `adapters/compat_test.go`, where the assertion is the test.
 - Wrap errors with `%w` and context. Log with `slog`.
 - Keep the runtime **stateless**: no mutable package-level state in `cmd/`, handlers or adapters. Pass config and dependencies through constructors, the Cobra command context or the request.
 - Never add or edit code comments in non-test code. Explain a change in the commit message or PR, not in the source. Comments in `*_test.go` files and test fixtures are allowed (integration tests require them, see [prest-integration-tests](../skills/prest-integration-tests/SKILL.md)). Directive comments the toolchain reads (`//go:build`, `//go:generate`, `//nolint`) are not prose and stay allowed.

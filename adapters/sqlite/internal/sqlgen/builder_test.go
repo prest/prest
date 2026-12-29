@@ -9,16 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/config"
-)
-
-var (
-	_ adapters.RequestQueryBuilder = (*Builder)(nil)
-	_ adapters.SQLBuilder          = (*Builder)(nil)
-	_ adapters.SchemaJoinBuilder   = (*Builder)(nil)
-	_ adapters.GroupByBinder       = (*Builder)(nil)
-	_ adapters.Dialect             = (*Builder)(nil)
 )
 
 func testBuilder() *Builder {

@@ -30,21 +30,6 @@ type Adapter struct {
 	conn *connection.Manager
 }
 
-var (
-	_ adapters.Adapter                  = (*Adapter)(nil)
-	_ adapters.DatabaseConnector        = (*Adapter)(nil)
-	_ adapters.DatabaseAccessor         = (*Adapter)(nil)
-	_ adapters.DatabasePinger           = (*Adapter)(nil)
-	_ adapters.QueryRegistry            = (*Adapter)(nil)
-	_ adapters.ScriptPermissionsChecker = (*Adapter)(nil)
-	_ adapters.SystemTableEnsurer       = (*Adapter)(nil)
-	_ adapters.DatabaseSchemaScoper     = (*Adapter)(nil)
-	_ adapters.RequestColumnsLister     = (*Adapter)(nil)
-	_ adapters.SchemaJoinBuilder        = (*Adapter)(nil)
-	_ adapters.GroupByBinder            = (*Adapter)(nil)
-	_ adapters.Dialect                  = (*Adapter)(nil)
-)
-
 func New(cfg *config.Prest) adapters.Adapter {
 	if cfg == nil {
 		cfg = &config.Prest{}
