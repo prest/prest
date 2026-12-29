@@ -2,6 +2,7 @@ package acl
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -169,6 +170,17 @@ func TestFieldsOfOneTable(t *testing.T) {
 		{"nothing permitted", list, "?_select=name", nil},
 		{"another spelling is not permitted", list, "?_select=ID", nil},
 		{"rowid is not permitted", list, "?_select=rowid", nil},
+		// Without a join a list rule matches bare names only, as on MySQL and Postgres.
+		{"own table's qualifier", list, "?_select=id,items.id", []string{"id"}},
+		{"own schema and table", list, "?_select=main.items.id", nil},
+		{"own qualifier in an aggregate", list, "?_select=max:items.qty", nil},
+		{"own qualifier in a rendered aggregate", list, `?_select=MAX(%22items%22.%22qty%22)`, nil},
+		{"own qualifier does not widen a list", list, "?_select=items.*,main.items.*,items.rowid,items.ID", nil},
+		{"another table's qualifier", list, "?_select=orders.id,main.orders.id", nil},
+		{"another schema's qualifier", list, "?_select=temp.items.id,shop.items.id,main.id", nil},
+		{"another spelling of the qualifier", list, "?_select=ITEMS.id,MAIN.items.id", nil},
+		{"four part name", list, "?_select=shop.main.items.id", nil},
+		{"dotted rule entry, as MySQL matches it", restricted(rule("items", "items.id")), "?_select=items.id,id,items.name", []string{"items.id"}},
 		{"aggregate of a permitted column", list, "?_groupby=id&_select=id,sum:qty:total", []string{"id", "sum:qty:total"}},
 		{"aggregate of a hidden column", list, "?_groupby=id&_select=id,max:name", []string{"id"}},
 		{"rendered aggregate of a hidden column", list, `?_select=id,MAX(%22name%22)%20AS%20%22id%22`, []string{"id"}},
@@ -296,6 +308,44 @@ func TestRepeatedTableIsRefused(t *testing.T) {
 		for _, cfg := range []*config.Prest{testCfg(), restricted(rule("items", "*"))} {
 			_, err := New(cfg).FieldsPermissions(req("/t?"+query), "shop", "main", "items", "read", "")
 			require.ErrorIs(t, err, errRepeatedTable, query)
+		}
+	}
+}
+
+// The queried name comes from the path and may hold letters outside ASCII, whose
+// case folding is not ToLower's: U+017F folds to s, U+212A to k, and U+0130
+// folds to nothing although ToLower gives i.
+func TestRepeatedTableFolding(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ table, query, repeated string }{
+		{"item\u017f", join("ITEMS"), `"ITEMS"`},
+		{"\u212aeys", join("keys"), `"keys"`},
+		{"\u0130tems", join("items"), ""},
+		{"items", join("orders") + "&" + join("main.ORDERS") + "&" + join("items"), `"ORDERS"`},
+		{"items", join("orders") + "&" + join("a.b.Orders"), `"Orders"`},
+		{"items", join("orders") + "&" + join("orders2"), ""},
+	} {
+		_, err := New(testCfg()).FieldsPermissions(req("/t?"+tc.query), "shop", "main", tc.table, "read", "")
+		if tc.repeated == "" {
+			require.NoError(t, err, tc.query)
+			continue
+		}
+		require.ErrorIs(t, err, errRepeatedTable, tc.query)
+		require.ErrorContains(t, err, tc.repeated)
+	}
+}
+
+// The controllers call FieldsPermissions once per checked column with all joins.
+func BenchmarkFieldsPermissions800Joins(b *testing.B) {
+	clauses := make([]string, 800)
+	for i := range clauses {
+		clauses[i] = join(fmt.Sprintf("orders%d", i))
+	}
+	c, r := New(testCfg()), req("/t?_select=id&"+strings.Join(clauses, "&"))
+	for b.Loop() {
+		if _, err := c.FieldsPermissions(r, "shop", "main", "items", "read", ""); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

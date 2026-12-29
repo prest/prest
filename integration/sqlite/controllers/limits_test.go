@@ -1,10 +1,16 @@
 package sqlite_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,6 +49,103 @@ func TestSQLiteReturningOverMaxRowsRollsBack(t *testing.T) {
 	expect(t, http.MethodDelete, base+writeRows+"?id=$gt.0&_returning=id", nil, http.StatusBadRequest, "delete over the cap")
 	expect(t, http.MethodPatch, base+writeRows+"?id=$gt.0&_returning=id", map[string]any{"flag": 1}, http.StatusBadRequest, "update over the cap")
 	require.JSONEq(t, `[{"count":10001}]`, expect(t, http.MethodGet, base+writeRows+"?_count=*&flag=0", nil, http.StatusOK, "unchanged"))
+}
+
+// lowMaxRowsServer runs the stack's prestd binary with http.max_rows on its own
+// copy of the seeded file, and returns its URL. Every service of the stack keeps
+// the default of 10000, where http.max_batch_records refuses a batch first.
+func lowMaxRowsServer(t *testing.T, maxRows int) string {
+	t.Helper()
+	bin := os.Getenv("PRESTD_BIN")
+	if bin == "" {
+		t.Skip("prestd binary not configured (PRESTD_BIN); run make test-integration-sqlite")
+	}
+	dir := t.TempDir()
+	// Nothing writes the read-only service's file, so the copy is complete.
+	raw, err := os.ReadFile(filepath.Join(helpers.SQLiteDataDir(t), "prestd-readonly", "shop.db"))
+	require.NoError(t, err)
+	db := filepath.Join(dir, "shop.db")
+	require.NoError(t, os.WriteFile(db, raw, 0o600))
+	conf := filepath.Join(dir, "prest.toml")
+	require.NoError(t, os.WriteFile(conf, []byte("[access]\nrestrict = false\n"), 0o600))
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().(*net.TCPAddr)
+	require.NoError(t, listener.Close())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, bin)
+	cmd.Dir = dir
+	// A clean environment: no PREST_* setting of the tests container leaks in.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + dir,
+		"PREST_CONF=" + conf,
+		"PREST_JWT_DEFAULT=false",
+		"PREST_ENGINE=sqlite",
+		"PREST_SQLITE_PATH=" + db,
+		"PREST_HTTP_PORT=" + strconv.Itoa(address.Port),
+		"PREST_HTTP_MAX_ROWS=" + strconv.Itoa(maxRows),
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 5 * time.Second
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+		if t.Failed() {
+			t.Log(out.String())
+		}
+	})
+	base := "http://" + address.String()
+	require.Eventually(t, func() bool {
+		resp, err := http.Get(base + "/_health")
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 20*time.Second, 50*time.Millisecond)
+	return base
+}
+
+// A batch larger than http.max_rows is refused before any insert, with both
+// batch methods; a batch of exactly the cap is stored.
+func TestSQLiteBatchInsertMaxRows(t *testing.T) {
+	t.Parallel()
+	const maxRows = 20
+	base := lowMaxRowsServer(t, maxRows)
+	for _, tc := range []struct {
+		description string
+		method      string
+		records     int
+		status      int
+		stored      int
+	}{
+		{"values over the cap stores nothing", "", maxRows + 1, http.StatusBadRequest, 0},
+		{"copy over the cap stores nothing", "copy", maxRows + 1, http.StatusBadRequest, 0},
+		{"values at the cap stores every record", "", maxRows, http.StatusCreated, maxRows},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			run := helpers.UniqueName(t, "batch_max_rows")
+			batch := make([]map[string]any, tc.records)
+			for i := range batch {
+				batch[i] = map[string]any{"run": run, "n": i}
+			}
+			// POST the batch: refused with 400 over the cap, 201 at it.
+			status, answer := sendWithHeader(t, base+"/batch/shop/main/conc", batch, "Prest-Batch-Method", tc.method)
+			require.Equal(t, tc.status, status, "%.300s", answer)
+			if tc.status == http.StatusBadRequest {
+				// The row cap refused it, not another check.
+				require.Contains(t, answer, "result exceeds the maximum number of rows")
+			}
+			// Count the run's rows: a refused batch is not partly stored.
+			require.JSONEq(t, fmt.Sprintf(`[{"count":%d}]`, tc.stored),
+				expect(t, http.MethodGet, base+"/shop/main/conc"+q("_count", "*", "run", run), nil, http.StatusOK, "stored rows"))
+		})
+	}
 }
 
 // sendRetryingBusy repeats a request that another large body of the shared

@@ -180,7 +180,7 @@ func TestRegistry_AnotherDatabaseIsRefused(t *testing.T) {
 	upsertErr := a.UpsertQuery(ctx, querystore.StoredQuery{Location: "r", Name: "q", ReadSQL: "x"})
 	deleteErr := a.DeleteQuery(ctx, "", "r", "q")
 	for _, err := range []error{listErr, getErr, upsertErr, deleteErr} {
-		require.Error(t, err)
+		require.ErrorContains(t, err, `unknown database alias "other"`)
 	}
 }
 
@@ -331,6 +331,32 @@ func TestImportFromFilesystem_SkipsUnusableFiles(t *testing.T) {
 	report, err := a.ImportFromFilesystem(context.Background(), dir, "")
 	require.NoError(t, err)
 	require.Equal(t, querystore.ImportReport{Inserted: 2}, report)
+}
+
+func TestImportFromFilesystem_SymlinkOutOfTheDirectory(t *testing.T) {
+	t.Parallel()
+	a, _ := withMock(t)
+	outside := writeQueries(t, map[string]string{"secret.txt": "SELECT 'pwned'"})
+	dir := writeQueries(t, map[string]string{"r/keep.read.sql": "keep"})
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(dir, "r", "escape.read.sql")))
+
+	report, err := a.ImportFromFilesystem(context.Background(), dir, "")
+	require.EqualError(t, err, "invalid script path: r/escape.read.sql")
+	require.Zero(t, report)
+}
+
+func TestImportFromFilesystem_SymlinkWithinTheDirectory(t *testing.T) {
+	t.Parallel()
+	a, mock := withMock(t)
+	dir := writeQueries(t, map[string]string{"shared/body.txt": "shared"})
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "r"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "shared", "body.txt"), filepath.Join(dir, "r", "a.read.sql")))
+	expectRead(mock, getSQL, sqlmock.NewRows(queryColumns), "", "r", "a")
+	expectUpsert(mock, "", "r", "a", "shared", nil, nil, nil, nil, "filesystem-import")
+
+	report, err := a.ImportFromFilesystem(context.Background(), dir, "")
+	require.NoError(t, err)
+	require.Equal(t, querystore.ImportReport{Inserted: 1}, report)
 }
 
 func TestImportFromFilesystem_Existing(t *testing.T) {

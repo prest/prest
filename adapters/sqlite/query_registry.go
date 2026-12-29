@@ -294,6 +294,9 @@ func scanFilesystemQueries(queriesPath string) ([]querystore.StoredQuery, error)
 		if !ident.IsSafeSegment(name) {
 			return nil
 		}
+		if !resolvedWithinBase(queriesPath, path) {
+			return fmt.Errorf("invalid script path: %s/%s", parts[0], parts[1])
+		}
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return err

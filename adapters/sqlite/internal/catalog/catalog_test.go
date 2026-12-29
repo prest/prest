@@ -158,7 +158,7 @@ func TestShowTable(t *testing.T) {
 		` CASE WHEN c."notnull" OR (c.pk > 0 AND upper(c.type) = 'INTEGER' AND SUM(c.pk > 0) OVER () = 1)`+
 		` THEN 'NO' ELSE 'YES' END AS is_nullable,`+
 		` CASE WHEN c.hidden IN (2, 3) THEN 'ALWAYS' ELSE 'NEVER' END AS is_generated,`+
-		` 'YES' AS is_updatable, c.dflt_value AS default_value`+
+		` CASE WHEN t.type = 'view' OR c.hidden IN (2, 3) THEN 'NO' ELSE 'YES' END AS is_updatable, c.dflt_value AS default_value`+
 		` FROM pragma_table_list(?) AS t JOIN pragma_table_xinfo(t.name, 'main') AS c`+
 		` WHERE t.schema = 'main' AND `+own+` AND t.schema = ? AND c.hidden <> 1 ORDER BY c.cid`, flat(ShowTable))
 }

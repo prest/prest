@@ -19,6 +19,7 @@ var ErrSQLiteConfig = errors.New("invalid sqlite configuration")
 const (
 	sqliteURLPrefix = EngineSQLite + "://"
 	sqliteSchema    = "main"
+	postgresSchema  = "public"
 )
 
 func ParseSQLiteURL(raw string) (path string, readOnly bool, err error) {
@@ -107,6 +108,18 @@ func ApplySQLiteRegistrySchemas(dst *Prest) {
 	}
 	if !dst.queriesSchemaSet {
 		dst.QueriesConf.Schema = sqliteSchema
+	}
+}
+
+func ApplyPostgresRegistrySchemas(dst *Prest) {
+	if dst == nil {
+		return
+	}
+	if !dst.authSchemaSet {
+		dst.AuthSchema = postgresSchema
+	}
+	if !dst.queriesSchemaSet {
+		dst.QueriesConf.Schema = postgresSchema
 	}
 }
 

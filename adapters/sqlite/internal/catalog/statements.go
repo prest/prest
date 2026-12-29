@@ -54,7 +54,7 @@ SELECT
     ELSE 'YES'
   END AS is_nullable,
   CASE WHEN c.hidden IN (2, 3) THEN 'ALWAYS' ELSE 'NEVER' END AS is_generated,
-  'YES' AS is_updatable,
+  CASE WHEN t.type = 'view' OR c.hidden IN (2, 3) THEN 'NO' ELSE 'YES' END AS is_updatable,
   c.dflt_value AS default_value
 FROM pragma_table_list(?) AS t JOIN pragma_table_xinfo(t.name, 'main') AS c
 WHERE t.schema = 'main' AND t.type IN ('table', 'view', 'virtual')

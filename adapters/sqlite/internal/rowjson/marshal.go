@@ -1,7 +1,6 @@
 package rowjson
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"math"
@@ -292,14 +291,13 @@ func isLineSeparator(src []byte, i int) bool {
 }
 
 func rawStringRun(src []byte) int {
-	n := bytes.IndexAny(src, "\"\\<>&")
-	if n < 0 {
-		n = len(src)
+	for n, c := range src {
+		switch c {
+		case '"', '\\', '<', '>', '&', 0xE2:
+			return max(n, 1)
+		}
 	}
-	if k := bytes.IndexByte(src[:n], 0xE2); k >= 0 {
-		n = k
-	}
-	return max(n, 1)
+	return max(len(src), 1)
 }
 
 func compactLen(src []byte) int64 {

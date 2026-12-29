@@ -32,11 +32,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
-const (
-	postgresSchema = "public"
-	sqliteSchema   = "main"
-)
-
 // App is the composition root for the HTTP server.
 type App struct {
 	Config   *config.Prest
@@ -528,14 +523,8 @@ func hasScheme(url, scheme string) bool {
 
 func postgresSchemas(cfg *config.Prest, rootEngine string) config.Prest {
 	out := *cfg
-	if rootEngine != config.EngineSQLite {
-		return out
-	}
-	if out.AuthSchema == sqliteSchema {
-		out.AuthSchema = postgresSchema
-	}
-	if out.QueriesConf.Schema == sqliteSchema {
-		out.QueriesConf.Schema = postgresSchema
+	if rootEngine == config.EngineSQLite {
+		config.ApplyPostgresRegistrySchemas(&out)
 	}
 	return out
 }

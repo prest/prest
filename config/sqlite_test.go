@@ -525,3 +525,19 @@ func TestLoadSQLiteRootMySQLEntryRequiresUserAndDatabase(t *testing.T) {
 		require.ErrorIs(t, err, ErrMySQLConfig, entry)
 	}
 }
+
+func TestApplyPostgresRegistrySchemas(t *testing.T) {
+	t.Parallel()
+
+	require.NotPanics(t, func() { ApplyPostgresRegistrySchemas(nil) })
+
+	cfg := &Prest{AuthSchema: "main", QueriesConf: QueriesConf{Schema: "main"}}
+	ApplyPostgresRegistrySchemas(cfg)
+	require.Equal(t, "public", cfg.AuthSchema)
+	require.Equal(t, "public", cfg.QueriesConf.Schema)
+
+	cfg = &Prest{AuthSchema: "main", QueriesConf: QueriesConf{Schema: "main"}, authSchemaSet: true, queriesSchemaSet: true}
+	ApplyPostgresRegistrySchemas(cfg)
+	require.Equal(t, "main", cfg.AuthSchema)
+	require.Equal(t, "main", cfg.QueriesConf.Schema)
+}

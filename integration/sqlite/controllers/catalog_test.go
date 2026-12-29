@@ -103,6 +103,15 @@ func TestSQLiteAccessRestrict(t *testing.T) {
 		require.NotContains(t, row, "surname")
 	}
 	expect(t, http.MethodGet, acl+"/shop/main/test7?_select=surname", nil, http.StatusBadRequest, "denied field")
+	// Without a join a field list matches bare names only, as on MySQL and
+	// Postgres: any qualified name is refused, even of a granted column.
+	for _, field := range []string{"test7.name", "main.test7.name", "test7.surname", "test7.*", "items.name"} {
+		expect(t, http.MethodGet, acl+"/shop/main/test7"+q("_select", field), nil, http.StatusBadRequest, "denied "+field)
+	}
+	// The same names are refused as a filter.
+	for _, field := range []string{"test7.name", "test7.surname"} {
+		expect(t, http.MethodGet, acl+"/shop/main/test7"+q("_select", "id", field, "$eq.x"), nil, http.StatusForbidden, "denied filter "+field)
+	}
 	// A join answers rows with the granted fields of both tables only.
 	joined := rows(t, acl+"/shop/main/items?_join=inner:test7:test7.id:$eq:items.id", "join")
 	require.NotEmpty(t, joined)

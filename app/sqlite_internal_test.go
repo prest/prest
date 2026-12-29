@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/prest/prest/v2/adapters"
@@ -133,6 +135,29 @@ func TestNew_RootSchemasFollowDefaultAlias(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, cfg.AuthSchema)
 			require.Equal(t, tc.want, cfg.QueriesConf.Schema)
+		})
+	}
+}
+
+// An operator's schema choice reaches postgres under a sqlite root unchanged;
+// only the sqlite default is replaced.
+func TestSQLiteRoot_ExplicitSchemaKeptForPostgres(t *testing.T) {
+	for _, schema := range []string{"main", "public", "custom"} {
+		t.Run(schema, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "prest.toml")
+			require.NoError(t, os.WriteFile(path, []byte("engine = \"sqlite\"\n[sqlite]\npath = \"/srv/a.db\"\n"+
+				"[auth]\nschema = \""+schema+"\"\n[queries]\nschema = \""+schema+"\"\n"), 0o600))
+			t.Setenv("PREST_CONF", path)
+			cfg, err := config.Load()
+			require.NoError(t, err)
+
+			scoped := scopedConfig(cfg, &config.DatabaseConf{Alias: "pg", Engine: config.EnginePostgres})
+			require.Equal(t, schema, scoped.AuthSchema)
+			require.Equal(t, schema, scoped.QueriesConf.Schema)
+
+			alignRootSchemas(cfg, postgres.New(&scoped), "")
+			require.Equal(t, schema, cfg.AuthSchema)
+			require.Equal(t, schema, cfg.QueriesConf.Schema)
 		})
 	}
 }

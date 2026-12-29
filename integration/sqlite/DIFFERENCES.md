@@ -1,6 +1,6 @@
 # SQLite vs stock Postgres (pREST)
 
-SQLite is a **new SQL dialect**, not a wire-compatible Postgres variant. pREST selects it with an explicit `engine = "sqlite"` setting (root config or a `[[databases]]` entry). An empty `engine` stays Postgres, with one exception: a `[[databases]]` entry whose `url` starts with `sqlite://` and has no `engine` is SQLite.
+SQLite is a **new SQL dialect**, not a wire-compatible Postgres variant. pREST selects it with an explicit `engine = "sqlite"` setting (root config or a `[[databases]]` entry). An empty root `engine` stays Postgres. A `[[databases]]` entry with no `engine` follows its `url` when that starts with `sqlite://` or `mysql://`, and otherwise takes the root engine.
 
 This file records the gap analysis that the adapter is built against. The SQLite integration suite covers the behaviour it can reach; some rows, such as the startup warning and a WAL file in a read-only directory, have no test.
 
@@ -52,6 +52,7 @@ Compared with stock Postgres, SQLite has one schema, no `pg_*` catalogs and extr
 
 - Refused on every data route and join, whether `access.restrict` is on or off: any name whose last dotted segment, ignoring case, starts with `sqlite_` or `pragma_`, and the built-in table-valued functions `json_each`, `json_tree`, `jsonb_each`, `jsonb_tree`, `generate_series`, `dbstat`, `bytecode` and `tables_used`.
 - The catalog queries exclude these names, so they never appear in a listing.
+- Field permissions check the column inside an aggregate. `_select=max:id` is allowed when `id` is, with or without `_groupby`; MySQL allows it only with `_groupby`.
 - Run-time guard: the init hook reads `PRAGMA module_list` before the authorizer is installed, and the authorizer denies reading any table whose name, ignoring case, is in that list. A module added by a driver upgrade is refused without a code change.
 - Limits of that guard: SQLite registers `json_*` and `pragma_*` lazily, so a fresh connection may not list them. `pragma_*` is refused by the PRAGMA rule, except the four allowed ones (`pragma_query_only`, `pragma_defer_foreign_keys`, `pragma_table_list` and `pragma_table_xinfo`), which the ACL refuses on data routes and joins. `json_*` functions stay usable inside scripts.
 - A true allowlist of table names was not used. An authorizer cannot query the connection, and a cached list would refuse tables created later. The remaining gap, a new built-in that registers lazily, is covered by the suite check on the reviewed SQLite version.
@@ -102,7 +103,7 @@ Each row names the Postgres behaviour and what SQLite changes.
 | Joins | `INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS` | All of them work (`RIGHT` and `FULL` need SQLite 3.39.0 or later), including joins where both sides have a column with the same name. A join target is `table` or `main.table` in the routed database. Any other qualifier, the database name included, is 403 `table ... is not readable`. |
 | Writes | `RETURNING`, `COPY` | `INSERT` runs with `RETURNING *` and answers the inserted object. `UPDATE` and `DELETE` answer `{"rows_affected": n}`, or the affected rows when the request has `_returning`. Every write that returns rows, and every batch, runs in one `BEGIN IMMEDIATE` transaction and rolls back on any error, including a refused memory charge or the row cap. Each write statement is prepared, then executed with `stmt.QueryContext` when it returns rows and `stmt.ExecContext` when it does not, never as a multi-statement string. |
 | `RowsAffected` | Exact | Stale after a statement that is not `INSERT`, `UPDATE` or `DELETE`. Script writes compare `total_changes()` before and after inside the script's transaction and report 0 when it did not move. |
-| Batch insert | Multi-row `INSERT` or `COPY` | One prepared `INSERT ... RETURNING *` per run of records with the same key set, executed once per record in one transaction, with `PRAGMA defer_foreign_keys=on`. SQLite has no `DEFAULT` keyword in `VALUES`, so records are grouped by key set. Results keep request order. A key missing from one record takes its column default, and a record with no keys uses `DEFAULT VALUES`. The 32766 bind limit applies per statement, not to the batch as a whole. |
+| Batch insert | Multi-row `INSERT` or `COPY` | One prepared `INSERT ... RETURNING *` per run of records with the same key set, executed once per record in one transaction, with `PRAGMA defer_foreign_keys=on`. SQLite has no `DEFAULT` keyword in `VALUES`, so records are grouped by key set. Results keep request order. A key missing from one record takes its column default, and a record with no keys uses `DEFAULT VALUES`, except in a `COPY` batch where no record has a key, which answers 400. The 32766 bind limit applies per statement, not to the batch as a whole. |
 | Missing table | `relation does not exist` → 404 | "no such table" is reported by message text only, and is mapped to 404. |
 | Unavailable database | Connection error text | See the failure section below. |
 | DDL and engine features | Arrays, `COPY`, ltree, `time_bucket`, hypertables | None emitted. |
@@ -115,7 +116,7 @@ Each row names the Postgres behaviour and what SQLite changes.
 
 - **Startup**: a missing file, a directory, or a file that is not a database makes startup fail, also in registry mode. This is a configuration error, not an outage. No file is created, because `mode=rw` never creates one.
 - **Locked at startup**: the database is reported unavailable. A registry entry is then served lazily, like an unreachable server.
-- **At run time**: BUSY (after 5 s), LOCKED, CANTOPEN, IOERR, NOTADB, CORRUPT, FULL, PROTOCOL, PERM and NOMEM become 503 `database unavailable`, with no driver text. The next request opens or retries on its own.
+- **At run time**: BUSY (after 5 s), LOCKED, CANTOPEN, IOERR, NOTADB, CORRUPT, FULL, PROTOCOL, PERM and NOMEM become 503 `database unavailable`, with no driver text. Script routes (`/_QUERIES`) answer 400 `could not execute sql, check your prest logs` instead, as on every engine. The next request opens or retries on its own.
 - **Listings and readiness while unavailable**: `/{database}/{schema}` and `/tables` answer 200 `[]`, and `/_ready` checks the default alias only, as on MySQL.
 - **File removed or renamed while serving**: a write on a rollback-journal file is answered 503 `database unavailable`. See Limits.
 - **Read-only file or read-only mode**: a write is answered 400 `the database denied the operation`. Reads keep working.

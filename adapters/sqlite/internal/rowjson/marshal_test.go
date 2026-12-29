@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -212,4 +213,16 @@ func TestLineSeparatorNeighbours(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMarshalRawNonASCIIIsLinear(t *testing.T) {
+	raw := json.RawMessage(`"` + strings.Repeat("€", 128<<10) + "\u2028<" + `"`)
+	want, err := json.Marshal(raw)
+	require.NoError(t, err)
+	start := time.Now()
+	got, err := Marshal(raw, NoCharge)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(got))
+	require.Less(t, elapsed, 5*time.Second)
 }

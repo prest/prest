@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/prest/prest/v2/access"
@@ -81,10 +80,13 @@ func (c *Checker) checkTables(queried string, targets []requestcolumns.JoinTarge
 			return access.ErrReservedTable
 		}
 	}
-	for i, name := range names {
-		if slices.ContainsFunc(names[:i], func(earlier string) bool { return strings.EqualFold(earlier, name) }) {
+	joined := make(map[string]struct{}, len(targets))
+	for _, name := range names[1:] {
+		key := strings.ToLower(name)
+		if _, repeated := joined[key]; repeated || strings.EqualFold(queried, name) {
 			return fmt.Errorf("%q: %w", name, errRepeatedTable)
 		}
+		joined[key] = struct{}{}
 	}
 	return nil
 }

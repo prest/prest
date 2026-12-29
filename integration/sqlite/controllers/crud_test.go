@@ -101,11 +101,16 @@ func TestSQLiteShowColumnsAndMissingTable(t *testing.T) {
 	defaults := map[any]any{}
 	for _, row := range rows(t, base+"/show/shop/main/items", "show") {
 		require.Equal(t, "NEVER", row["is_generated"])
+		require.Equal(t, "YES", row["is_updatable"])
 		defaults[row["column_name"]] = row["default_value"]
 	}
 	require.Equal(t, "0", defaults["qty"])
 	require.Contains(t, defaults, "id")
 	require.Nil(t, defaults["id"])
+	// SQLite refuses writes to a view, so none of its columns is updatable.
+	viewColumns := rows(t, base+"/show/shop/main/item_totals", "show view")
+	require.Equal(t, []any{"id", "name", "double_qty"}, column(viewColumns, "column_name"))
+	require.Equal(t, []any{"NO", "NO", "NO"}, column(viewColumns, "is_updatable"))
 	// An unknown table is 404 on the data route.
 	expect(t, http.MethodGet, base+"/shop/main/no_such_table", nil, http.StatusNotFound, "missing table")
 }
