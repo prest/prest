@@ -496,11 +496,6 @@ type listingRegistry struct {
 	physicalCalls int
 }
 
-var (
-	_ adapters.DatabaseRegistry     = (*listingRegistry)(nil)
-	_ adapters.DatabaseSchemaScoper = (*listingRegistry)(nil)
-)
-
 func newListingRegistry(scope func(database, schema string) bool) *listingRegistry {
 	return &listingRegistry{
 		served:     "shop",

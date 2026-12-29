@@ -60,17 +60,6 @@ type Stmt struct {
 	cache      *stmtCache
 }
 
-var (
-	_ adapters.Adapter                  = (*postgres)(nil)
-	_ adapters.DatabaseConnector        = (*postgres)(nil)
-	_ adapters.DatabaseAccessor         = (*postgres)(nil)
-	_ adapters.DatabasePinger           = (*postgres)(nil)
-	_ adapters.QueryRegistry            = (*postgres)(nil)
-	_ adapters.ScriptPermissionsChecker = (*postgres)(nil)
-	_ adapters.RequestColumnsLister     = (*postgres)(nil)
-	_ adapters.SchemaJoinBuilder        = (*postgres)(nil)
-)
-
 // New creates a Postgres adapter without connecting.
 func New(cfg *config.Prest) adapters.Adapter {
 	return &postgres{

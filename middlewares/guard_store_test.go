@@ -315,10 +315,6 @@ func TestGuardStoreOpenErrorMessage(t *testing.T) {
 	require.Equal(t, `guard config invalid: cache_url: cannot open "memory" store`, guardStoreOpenError("").Error())
 }
 
-// Compile-time check: the guard's wrapper is itself a cache.Store, so the
-// rate limiter and auto-ban depend only on the port.
-var _ cache.Store = (*guardStore)(nil)
-
 // TestGuardStoreExistsKeepsFallbackBanAfterRecovery verifies a ban written to
 // the per-instance fallback during an outage still holds once the primary
 // answers again without it, and only for the ban's remaining lifetime.

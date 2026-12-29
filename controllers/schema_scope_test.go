@@ -37,8 +37,6 @@ func (a scopedAdapter) AllowsDatabaseSchema(database, schema string) bool {
 	return a.allow
 }
 
-var _ adapters.DatabaseSchemaScoper = scopedAdapter{}
-
 func newScopedAdapter(ctrl *gomock.Controller, allow bool) scopedAdapter {
 	a := scopedAdapter{MockAdapter: mockgen.NewMockAdapter(ctrl), allow: allow}
 	a.EXPECT().IsRegistered(gomock.Any()).Return(true).AnyTimes()
@@ -247,8 +245,6 @@ type legacyScopedAdapter struct {
 
 func (a legacyScopedAdapter) AllowsSchema(string) bool { return a.allow }
 
-var _ adapters.SchemaScoper = legacyScopedAdapter{}
-
 // checkSchemaScope falls back to the one-argument SchemaScoper, and an adapter
 // with neither interface accepts any schema.
 func TestCheckSchemaScope_LegacySchemaScoper(t *testing.T) {
@@ -301,8 +297,6 @@ func (a joinScopedAdapter) TablePermissions(database, schema, table, op, user st
 func (a joinScopedAdapter) FieldsPermissions(r *http.Request, database, schema, table, op, user string) ([]string, error) {
 	return a.perms.FieldsPermissions(r, database, schema, table, op, user)
 }
-
-var _ adapters.RequestColumnsLister = joinScopedAdapter{}
 
 // aclPolicy answers permissions from the real ACL rules. With restrict, one
 // rule per table and none names a schema, so it matches whichever schema the

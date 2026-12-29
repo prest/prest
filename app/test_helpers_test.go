@@ -8,7 +8,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mock"
 	"github.com/prest/prest/v2/adapters/postgres"
 	"github.com/prest/prest/v2/config"
@@ -64,8 +63,6 @@ func (a *queryRegistryAdapter) ImportFromFilesystem(ctx context.Context, queries
 	}
 	return querystore.ImportReport{}, nil
 }
-
-var _ adapters.QueryRegistry = (*queryRegistryAdapter)(nil)
 
 func newDBAdapter(t *testing.T) (*dbAdapter, sqlmock.Sqlmock) {
 	t.Helper()

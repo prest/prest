@@ -3,11 +3,8 @@ package mysql
 import (
 	"testing"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/stretchr/testify/require"
 )
-
-var _ adapters.Dialect = (*Adapter)(nil)
 
 func TestQuoteIdentifier(t *testing.T) {
 	a := &Adapter{}

@@ -318,11 +318,6 @@ func TestPing(t *testing.T) {
 	})
 }
 
-var (
-	_ adapters.QueryRegistry            = (*Adapter)(nil)
-	_ adapters.ScriptPermissionsChecker = (*Adapter)(nil)
-)
-
 // registryAdapter embeds adapters.Adapter and records QueryRegistry and
 // ScriptPermissions calls so forwarding can be asserted.
 type registryAdapter struct {
@@ -447,8 +442,6 @@ func TestQueryRegistryUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotTimescaleDBAdapter)
 	require.False(t, a.ScriptPermissions(ctx, "", "l", "n", "read", ""))
 }
-
-var _ adapters.Dialect = (*Adapter)(nil)
 
 // The wrapped postgres adapter's Dialect is forwarded, so auth and MCP keep
 // working on TimescaleDB now that Dialect is no longer part of adapters.Adapter.

@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/app"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/controllers"
@@ -48,8 +47,6 @@ func (p *parseRecorder) SetByRequest(r *http.Request, id int) (string, []interfa
 	p.calls.Add(1)
 	return p.queryRegistryAdapter.SetByRequest(r, id)
 }
-
-var _ adapters.QueryRegistry = (*parseRecorder)(nil)
 
 // routeTestConfig builds an in-process config with tiny body limits and the
 // query registry admin routes on, so every body-reading route is registered.
