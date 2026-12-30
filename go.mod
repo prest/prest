@@ -7,14 +7,14 @@ require (
 	github.com/XSAM/otelsql v0.44.0
 	github.com/clbanning/mxj v1.8.4
 	github.com/corazawaf/coraza-coreruleset/v4 v4.25.0
-	github.com/corazawaf/coraza/v3 v3.8.2
+	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-redis/redismock/v9 v9.2.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/gorilla/mux v1.8.1
 	github.com/gosidekick/migration/v3 v3.0.0
 	github.com/jmoiron/sqlx v1.4.0
-	github.com/lestrrat-go/jwx/v3 v3.5.1
+	github.com/lestrrat-go/jwx/v3 v3.6.1
 	github.com/lib/pq v1.12.3
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/ncruces/go-sqlite3 v0.39.1
@@ -65,8 +65,8 @@ require (
 	github.com/kaptinlin/go-i18n v0.1.4 // indirect
 	github.com/kaptinlin/jsonschema v0.4.6 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect
-	github.com/lestrrat-go/httpcc v1.0.1 // indirect
-	github.com/lestrrat-go/httprc/v3 v3.0.6 // indirect
+	github.com/lestrrat-go/httpcc v1.0.2 // indirect
+	github.com/lestrrat-go/httprc/v3 v3.0.7 // indirect
 	github.com/lestrrat-go/option/v2 v2.0.0 // indirect
 	github.com/magefile/mage v1.17.0 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.9.35500 // indirect
