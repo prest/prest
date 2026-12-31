@@ -950,6 +950,16 @@ func TestBuntSetTruncatedReplaysTheHeader(t *testing.T) {
 	require.Empty(t, whole.Header().Values(rowbudget.TruncatedHeader))
 }
 
+// serial: testing.AllocsPerRun counts the allocations of the whole process.
+// A refused entry must not cost a copy of the body.
+func TestBuntSetTruncatedDoesNotCopyARefusedBody(t *testing.T) {
+	cfg := Config{Enabled: false}
+	body := strings.Repeat("x", 1<<16)
+	plain := testing.AllocsPerRun(10, func() { cfg.BuntSet("/k?big", body) })
+	marked := testing.AllocsPerRun(10, func() { cfg.BuntSetTruncated("/k?big", body) })
+	require.Equal(t, plain, marked)
+}
+
 // The byte budget covers the marker that is stored with the body.
 func TestBuntSetTruncatedCountsTheMarker(t *testing.T) {
 	body := strings.Repeat("v", 50)

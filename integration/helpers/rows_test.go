@@ -34,8 +34,15 @@ func TestWalkPagesReadsEveryRow(t *testing.T) {
 	t.Parallel()
 
 	url := pagedServer(t, 7, 3)
+
+	// Test following the header with a size above the server's limit of 3.
+	// Expected ids 1..7, each once.
 	require.Equal(t, Sequence(1, 7), WalkPages(t, url+"?_order=id", "", "id", 100, 5))
+
+	// Test the first page. Expected 3 rows and the header, because 4 are left.
 	require.Len(t, GetRows(t, url, "", true, "first page is cut"), 3)
+
+	// Test the last page. Expected the one remaining row and no header.
 	require.Len(t, GetRows(t, url+"?_page=3", "", false, "last page is not"), 1)
 }
 
@@ -51,6 +58,8 @@ func TestFetchSendsTokenHeadersAndBody(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
+	// Test a POST with a token, a header and a body.
+	// Expected the server's status back, and the server to receive all three.
 	a := Fetch(t, http.MethodPost, srv.URL, "secret", map[string]int{"n": 1}, map[string]string{"Origin": "http://other"})
 	require.Equal(t, http.StatusTeapot, a.Status)
 	require.Equal(t, http.MethodPost, got.Method)

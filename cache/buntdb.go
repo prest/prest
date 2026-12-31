@@ -207,10 +207,14 @@ func (c Config) BuntGet(key string, w http.ResponseWriter) bool {
 }
 
 func (c Config) BuntSetTruncated(key, value string) {
-	c.BuntSet(key, truncatedMarker+value)
+	c.put(key, truncatedMarker, value)
 }
 
 func (c Config) BuntSet(key, value string) {
+	c.put(key, "", value)
+}
+
+func (c Config) put(key, marker, value string) {
 	uri := strings.Split(key, "?")
 	cacheRule, cacheTime := c.EndpointRules(uri[0])
 	if !c.Enabled || !cacheRule {
@@ -220,7 +224,7 @@ func (c Config) BuntSet(key, value string) {
 		return
 	}
 	key = c.scopedKey(key)
-	size := int64(len(key) + len(value))
+	size := int64(len(key) + len(marker) + len(value))
 	maxBytes := c.effectiveMaxBytes()
 	if size > maxBytes {
 		return
@@ -228,7 +232,7 @@ func (c Config) BuntSet(key, value string) {
 	lim := limits{entries: c.effectiveMaxEntries(), bytes: maxBytes}
 	ttl := clampedTTL(cacheTime)
 	_ = c.withStore(func(st *store) error {
-		return st.set(key, value, size, ttl, lim)
+		return st.set(key, marker+value, size, ttl, lim)
 	})
 }
 

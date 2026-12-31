@@ -162,6 +162,7 @@ func TestCRUDSelectInvalidPageRefused(t *testing.T) {
 	}{
 		{"non-numeric page size is refused with 400", "?_page_size=abc"},
 		{"negative page size is refused with 400", "?_page_size=-1"},
+		{"digits above int64 followed by letters are not a number and are refused with 400", "?_page_size=99999999999999999999abc"},
 		{"repeated page size key, the second above the cap, is refused with 400", "?_page_size=10&_page_size=10001"},
 		{"non-numeric page with an oversize size is refused with 400", "?_page=abc&_page_size=10001"},
 		{"page whose offset overflows int64 is refused with 400", "?_page=9223372036854775807&_page_size=10000"},
@@ -363,6 +364,7 @@ func TestScriptWriteLimitOffsetRefused(t *testing.T) {
 	script := base + "/_QUERIES/max_rows/write_limit?marker=" + marker
 	written := base + "/prest-test/public/test5?name=$eq." + marker
 	t.Cleanup(func() {
+		// Clean up the rows this test wrote. The marker keeps the other rows of test5.
 		helpers.Fetch(t, http.MethodDelete, written, "", nil, nil)
 	})
 
@@ -380,6 +382,9 @@ func TestScriptWriteLimitOffsetRefused(t *testing.T) {
 	// Expected 200 and one row, which proves the 400 above came from the size.
 	a = helpers.Fetch(t, http.MethodPost, script+"&size=1", "", nil, nil)
 	require.Equal(t, http.StatusOK, a.Status, "%.300s", a.Body)
+
+	// Test the table after the accepted write.
+	// Expected exactly one row with the marker.
 	require.Len(t, helpers.GetRows(t, written, "", false, "one written"), 1)
 }
 

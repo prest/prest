@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 const DefaultMaxRows = 10000
@@ -95,8 +96,12 @@ func window(page, size *string, maxRows int) (Page, error) {
 
 func pageSize(raw string) (int, error) {
 	n, err := strconv.Atoi(raw)
-	if n < 0 || (err != nil && !errors.Is(err, strconv.ErrRange)) {
+	if n < 0 || (err != nil && !tooLarge(raw, err)) {
 		return 0, ErrInvalidPageSize
 	}
 	return n, nil
+}
+
+func tooLarge(raw string, err error) bool {
+	return errors.Is(err, strconv.ErrRange) && strings.Trim(strings.TrimPrefix(raw, "+"), "0123456789") == ""
 }

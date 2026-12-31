@@ -28,6 +28,8 @@ func TestPageWindow(t *testing.T) {
 		// the offset uses the capped size: page 2 of 12000 starts at row 10001
 		{"size above max on page two", "_page=2&_page_size=12000", max, max, max, nil},
 		{"size above int64", "_page=2&_page_size=99999999999999999999", max, max, max, nil},
+		{"size above int64 with a sign", "_page_size=%2B99999999999999999999", max, 0, max, nil},
+		{"size above int64 with trailing text", "_page_size=99999999999999999999abc", max, 0, 0, ErrInvalidPageSize},
 		{"size below int64", "_page_size=-99999999999999999999", max, 0, 0, ErrInvalidPageSize},
 		{"empty size", "_page_size=", max, 0, 0, ErrInvalidPageSize},
 		{"page above int64", "_page=99999999999999999999&_page_size=10", max, 0, 0, ErrInvalidPage},

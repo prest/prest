@@ -516,7 +516,7 @@ func TestScriptReadCutFlagsASingleRow(t *testing.T) {
 	data[template.PageCutsKey] = cuts
 	fr := template.NewFuncRegistry(data)
 	fr.MaxRows = 5
-	script, err := fr.Parse("q", `SELECT count(*) FROM (SELECT 1 {{limitOffset "1" "6"}}) s`)
+	script, err := fr.Parse("q", `SELECT count(*) FROM (SELECT id FROM events {{limitOffset "1" "6"}}) s`)
 	require.NoError(t, err)
 	sql, err := script.SQL()
 	require.NoError(t, err)
