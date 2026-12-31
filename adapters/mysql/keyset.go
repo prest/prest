@@ -230,11 +230,13 @@ type hiddenKeys struct {
 }
 
 func newHiddenKeys(st keyset.Statement) *hiddenKeys {
-	kinds := make([]keyKind, st.Hidden)
-	for i, text := range strings.SplitN(st.Position, ";", st.Hidden) {
-		kinds[i], _ = parseKeyKind(text)
+	keys := &hiddenKeys{}
+	for _, text := range strings.Split(st.Position, ";") {
+		kind, _ := parseKeyKind(text)
+		keys.kinds = append(keys.kinds, kind)
 	}
-	return &hiddenKeys{kinds: kinds, last: make([]sql.NullString, st.Hidden)}
+	keys.last = make([]sql.NullString, len(keys.kinds))
+	return keys
 }
 
 func (k *hiddenKeys) sortedWhole() *hiddenKeys {
