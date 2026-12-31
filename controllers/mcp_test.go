@@ -2430,6 +2430,16 @@ func TestMCP_ValueSchemaForColumn(t *testing.T) {
 		"timestamp with time zone": "date-time",
 		"time without time zone":   "time",
 		"text":                     "string",
+		// MySQL information_schema data_type names
+		"int":       "integer",
+		"tinyint":   "integer",
+		"mediumint": "integer",
+		"double":    "number",
+		"float":     "number",
+		"datetime":  "string",
+		"timestamp": "date-time",
+		"time":      "string",
+		"varchar":   "string",
 	}
 	for dataType, format := range cases {
 		schema := valueSchemaForColumn(mcpColumn{DataType: dataType})
@@ -2439,6 +2449,7 @@ func TestMCP_ValueSchemaForColumn(t *testing.T) {
 			continue
 		}
 		require.Equal(t, format, schema["type"])
+		require.NotContains(t, schema, "format", dataType)
 	}
 }
 
