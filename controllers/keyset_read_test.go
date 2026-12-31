@@ -922,6 +922,7 @@ func TestCursorIsBlamedOnlyForItsOwnFailures(t *testing.T) {
 		{"mysql 1205 lock timeout", errors.New("Error 1205 (HY000): Lock wait timeout exceeded"), false, false},
 		{"mysql 1213 deadlock", errors.New("Error 1213 (40001): Deadlock found"), false, false},
 		{"sqlite busy", fmt.Errorf("%w (sqlite error 5)", dberr.ErrUnavailable), false, false},
+		{"sqlite out of memory, first page falls back", fmt.Errorf("%w (sqlite error 7)", dberr.ErrUnavailable), true, false},
 		{"sqlite other", errors.New("sqlite error 9"), false, false},
 		{"request deadline", context.DeadlineExceeded, false, false},
 		{"unavailable", dberr.ErrUnavailable, false, false},

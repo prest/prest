@@ -275,10 +275,11 @@ func TestSQLiteKeysetWalkUnderChanges(t *testing.T) {
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, a.Status, "insert %d: %s", id, a.Body)
 	}
 	restore := func() {
-		for _, id := range []int{5, 20, 105} {
+		for _, id := range []int{5, 20, 30, 105} {
 			remove(id)
 		}
 		insert(20, "mut-02")
+		insert(30, "mut-03")
 	}
 	restore()
 	t.Cleanup(restore)
@@ -292,13 +293,14 @@ func TestSQLiteKeysetWalkUnderChanges(t *testing.T) {
 	second := keysetGet(t, target+"?"+keysetLink(t, first).Encode())
 	require.Equal(t, []int{60, 70, 80, 90, 100}, ids(second))
 
-	// Delete a row already read, insert one before the position and one after.
+	// Delete two rows already read, insert one before the position and one
+	// after. The count before the position changes, so an offset would skip 105.
 	remove(20)
+	remove(30)
 	insert(5, "before")
 	insert(105, "after")
 
-	// The rest of the walk: an offset would now skip or repeat a row. Expected
-	// 105 then 110..200, each once.
+	// The rest of the walk. Expected 105 then 110..200, each once.
 	rest, answers := keysetWalk(t, target+"?"+keysetLink(t, second).Encode())
 	requireKeysetCursorLinks(t, answers)
 	require.Equal(t,
@@ -387,20 +389,11 @@ func TestSQLiteKeysetCatalog(t *testing.T) {
 		t.Run(tc.description, func(t *testing.T) {
 			t.Parallel()
 			t.Log(tc.description)
-			// Follow the listing to its end: page links only, no entry twice.
-			rows, answers := keysetWalk(t, tc.url+"?_page_size="+strconv.Itoa(tc.size))
-			requireKeysetPageLinks(t, answers)
-			seen := map[string]bool{}
-			for _, row := range rows {
-				require.False(t, seen[row], "listed twice: %s", row)
-				seen[row] = true
-			}
-			// Other tests create zz_ tables meanwhile, so those are not compared.
-			for _, row := range keysetRaw(t, keysetGet(t, tc.url)) {
-				if !strings.Contains(row, "zz_") {
-					require.True(t, seen[row], "walk missed %s", row)
-				}
-			}
+			// Follow the listing to its end. Expected page links only, every entry,
+			// and no entry twice. The zz_ tables of other tests are not compared.
+			requireKeysetPageLinks(t, helpers.WalkListing(t, tc.url, tc.size, keysetMaxPages, func(row string) bool {
+				return !strings.Contains(row, "zz_")
+			}))
 		})
 	}
 

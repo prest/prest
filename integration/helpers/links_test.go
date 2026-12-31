@@ -122,6 +122,59 @@ func TestWalkLinks(t *testing.T) {
 	}
 }
 
+// shiftingListing serves one entry a page. Each walk, counted by its first page,
+// gets the next of walks; the last one repeats. The unpaged listing is whole.
+func shiftingListing(t *testing.T, walks [][]string, whole string) (string, *int) {
+	t.Helper()
+	walk := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "" {
+			_, _ = fmt.Fprint(w, whole)
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("_page"))
+		page = max(page, 1)
+		if page == 1 {
+			walk++
+		}
+		pages := walks[min(walk, len(walks))-1]
+		if page < len(pages) {
+			w.Header().Set("Link", fmt.Sprintf(`<?_page=%d>; rel="next"`, page+1))
+		}
+		_, _ = fmt.Fprint(w, pages[page-1])
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &walk
+}
+
+func TestWalkListing(t *testing.T) {
+	t.Parallel()
+	good := []string{`["a"]`, `["b"]`}
+	compared := func(row string) bool { return row != `"zz_other"` }
+
+	cases := []struct {
+		description string
+		walks       [][]string
+		tries       int
+		failed      bool
+	}{
+		{"a complete walk is accepted at once", [][]string{good}, 1, false},
+		{"a walk that a table change disturbs is tried again", [][]string{{`["a"]`, `["a"]`}, {`["a"]`, `[]`}, {`["a"]`}, good}, 4, false},
+		{"an entry missing from every walk fails", [][]string{{`["a"]`}}, listingTries, true},
+		{"an entry listed twice in every walk fails", [][]string{{`["a"]`, `["a"]`, `["b"]`}}, listingTries, true},
+		{"an empty page in every walk fails", [][]string{{`["a"]`, `["b"]`, `[]`}}, listingTries, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			// The unpaged listing also holds an entry that is not compared.
+			url, walks := shiftingListing(t, tc.walks, `["a","b","zz_other"]`)
+			require.Equal(t, tc.failed, fails(t, func(tb testing.TB) { WalkListing(tb, url, 1, 5, compared) }))
+			require.Equal(t, tc.tries, *walks)
+		})
+	}
+}
+
 func TestNextLink(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

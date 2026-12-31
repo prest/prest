@@ -137,7 +137,7 @@ Each row names the Postgres behaviour and what SQLite changes.
 - Idle connections equal the open limit when `pg.maxidleconn` is 0. Closing the last connection checkpoints and deletes the WAL on each request, so keeping connections open avoids that cost.
 - Rows: `http.max_rows`; a read it cuts answers with `Prest-Rows-Truncated: true`, as on the other engines. Records: `http.max_batch_records`. Bytes: the request-body budget. A batch keeps one prepared statement at a time.
 - Next page: a table with a primary key gets a `_cursor` link, and the cursor keeps the storage class of each value, so columns that mix numbers and text are walked in SQLite's own order. A table that uses `COLLATE` gets a `_cursor` only when its key columns are integers, and a `_page` link otherwise. A `REAL` or JSON column in the key or in `_order` also gets a `_page` link.
-- Memory: the driver gives each connection 256 MB. A read that needs more, such as an `_order` over values of tens of megabytes, answers with an error, and the pool opens a new connection.
+- Memory: the driver gives each connection 256 MB. A read that needs more, such as an `_order` over values of tens of megabytes, answers 503, and the pool opens a new connection.
 - pREST never changes `journal_mode`. Set WAL on the file yourself when several writers share it.
 - Removing or replacing the database file while pREST serves it is not supported. Open connections keep the old file, so reads can still answer from it. In WAL mode, writes on those connections can report success and be lost. Restart pREST after swapping the file.
 - Network filesystems are not supported, because WAL and locking do not work reliably on them.

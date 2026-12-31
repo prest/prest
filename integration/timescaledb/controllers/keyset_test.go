@@ -49,7 +49,9 @@ func TestTimescaleKeysetWalk(t *testing.T) {
 				// One large read, then the walk of the next links.
 				large := hyperRows(t, helpers.WalkLinks(t, base+tc.path+"&_page_size=100", "", 1))
 				answers := helpers.WalkLinks(t, base+tc.path+"&_page_size="+strconv.Itoa(size), "", 100)
+				require.Len(t, answers, (tc.rows+size-1)/size, "the page size is not applied")
 				for i, a := range answers[:len(answers)-1] {
+					require.Len(t, a.Rows(t), size, "page %d", i+1)
 					next := helpers.NextLink(a)
 					require.Equal(t, tc.cursor, strings.Contains(next, "_cursor="), "page %d: %s", i+1, next)
 					require.Equal(t, !tc.cursor, strings.Contains(next, "_page="), "page %d: %s", i+1, next)

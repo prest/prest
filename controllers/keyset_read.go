@@ -175,7 +175,7 @@ func (k keyedRead) stale(err error) bool {
 func (k keyedRead) refusal(err error) error {
 	state := sqlState(err)
 	misfit := errors.Is(err, keyset.ErrInvalid) || errors.Is(err, dberr.ErrValue) || valueState(state)
-	if !k.stale(err) && !misfit {
+	if errors.Is(err, dberr.ErrUnavailable) || !k.stale(err) && !misfit {
 		return err
 	}
 	slog.Warn("cursor refused by the database",

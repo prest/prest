@@ -136,10 +136,11 @@ func TestKeysetWalkUnderChanges(t *testing.T) {
 		require.Contains(t, []int{http.StatusOK, http.StatusCreated}, a.Status, "insert %d: %s", id, a.Body)
 	}
 	restore := func() {
-		for _, id := range []int{5, 20, 105} {
+		for _, id := range []int{5, 20, 30, 105} {
 			remove(t, id)
 		}
 		insert(t, 20, "mut-02")
+		insert(t, 30, "mut-03")
 	}
 	restore()
 	t.Cleanup(restore)
@@ -153,13 +154,14 @@ func TestKeysetWalkUnderChanges(t *testing.T) {
 	second := get(t, target+"?"+linkQuery(t, first).Encode(), "")
 	require.Equal(t, []int{60, 70, 80, 90, 100}, ids(second))
 
-	// Delete a row already read, insert one before the position and one after.
+	// Delete two rows already read, insert one before the position and one
+	// after. The count before the position changes, so an offset would skip 105.
 	remove(t, 20)
+	remove(t, 30)
 	insert(t, 5, "before")
 	insert(t, 105, "after")
 
-	// The rest of the walk: an offset would now skip or repeat a row. Expected
-	// 105 then 110..200, each once.
+	// The rest of the walk. Expected 105 then 110..200, each once.
 	rest, answers := walkRows(t, target+"?"+linkQuery(t, second).Encode(), "")
 	requireCursorLinks(t, answers)
 	var got []int
@@ -262,23 +264,12 @@ func TestCatalogNextLink(t *testing.T) {
 		t.Run(tc.description, func(t *testing.T) {
 			t.Parallel()
 			t.Log(tc.description)
-			// Follow the listing to its end. Expected page links only, no
-			// cursor, and no entry twice.
-			rows, answers := walkRows(t, base+tc.path+"?_page_size="+strconv.Itoa(tc.size), "")
-			requirePageLinks(t, answers)
-			seen := map[string]bool{}
-			for _, row := range rows {
-				require.False(t, seen[row], "listed twice: %s", row)
-				seen[row] = true
-			}
-			// Other tests may add tables meanwhile, so only the seeded ones
-			// are checked against the large read.
-			large := rawRows(t, get(t, base+tc.path, ""))
-			for _, row := range large {
-				if strings.Contains(row, "keyset_") || tc.size == 1 {
-					require.True(t, seen[row], "walk missed %s", row)
-				}
-			}
+			// Follow the listing to its end. Expected page links only, no cursor,
+			// every seeded entry, and no entry twice. Tables that other tests add
+			// are not compared.
+			requirePageLinks(t, helpers.WalkListing(t, base+tc.path, tc.size, keysetMaxPages, func(row string) bool {
+				return tc.size == 1 || strings.Contains(row, "keyset_") && !strings.Contains(row, "zz_")
+			}))
 		})
 	}
 }
