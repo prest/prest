@@ -91,3 +91,72 @@ CREATE TABLE conc (
 -- Scratch table of the lock and script tests; the lock tests write to it while
 -- a second connection holds the lock.
 CREATE TABLE lock_probe (id INTEGER PRIMARY KEY, v TEXT);
+
+-- Pagination walks (the same data as the other engines' keyset_ tables).
+CREATE TABLE keyset_items (
+  id INTEGER PRIMARY KEY,
+  grp INT,
+  amt DECIMAL(10,2),
+  created DATETIME,
+  label TEXT
+);
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 57
+)
+INSERT INTO keyset_items (id, grp, amt, created, label)
+SELECT n, CASE WHEN n % 7 = 0 THEN NULL ELSE n % 5 END, (n % 11) * 10.25,
+  datetime('2026-01-01 00:00:00', '+' || (n % 13) || ' minutes'), printf('item-%02d', n)
+FROM seq;
+
+-- The key is (b, a): key order differs from column order.
+CREATE TABLE keyset_pair (a INTEGER NOT NULL, b INTEGER NOT NULL, label TEXT, PRIMARY KEY (b, a));
+WITH RECURSIVE seq (n) AS (
+  SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 19
+)
+INSERT INTO keyset_pair (a, b, label)
+SELECT n / 4 + 1, n % 4 + 1, printf('pair-%02d', n + 1) FROM seq;
+
+CREATE TABLE keyset_float (id REAL PRIMARY KEY, label TEXT);
+CREATE TABLE keyset_plain (id INTEGER, label TEXT);
+CREATE TABLE keyset_ddl (id INTEGER PRIMARY KEY, alt INTEGER NOT NULL, label TEXT);
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 12
+)
+INSERT INTO keyset_float (id, label) SELECT n + 0.5, printf('float-%02d', n) FROM seq;
+INSERT INTO keyset_plain (id, label) SELECT CAST(id AS INTEGER), printf('plain-%02d', CAST(id AS INTEGER)) FROM keyset_float;
+INSERT INTO keyset_ddl (id, alt, label) SELECT CAST(id AS INTEGER), 100 - CAST(id AS INTEGER), printf('ddl-%02d', CAST(id AS INTEGER)) FROM keyset_float;
+
+-- Only the insert and delete test writes here; the gaps leave room on both
+-- sides of a position.
+CREATE TABLE keyset_mut (id INTEGER PRIMARY KEY, label TEXT);
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 20
+)
+INSERT INTO keyset_mut (id, label) SELECT n * 10, printf('mut-%02d', n) FROM seq;
+
+-- An untyped order column holding every storage class, with ties.
+CREATE TABLE keyset_mixed (id INTEGER PRIMARY KEY, v);
+INSERT INTO keyset_mixed (id, v) VALUES
+  (1, NULL), (2, 1), (3, 2), (4, 2), (5, 1.5), (6, 2.0), (7, -3), (8, 100),
+  (9, 'a'), (10, 'b'), (11, '1'), (12, '2026-10-07T13:45:01Z'),
+  (13, x'00'), (14, x'01'), (15, NULL), (16, 2.5);
+
+-- A SQLite text key can hold NULL.
+CREATE TABLE keyset_textkey (id TEXT PRIMARY KEY, label TEXT);
+INSERT INTO keyset_textkey (id, label) VALUES
+  ('alpha', 'k1'), ('beta', 'k2'), (NULL, 'k3'), ('delta', 'k4'),
+  ('epsilon', 'k5'), ('gamma', 'k6'), ('omega', 'k7'), ('zeta', 'k8');
+
+-- Values of 3000 bytes do not fit in a cursor. Their last letter decides the
+-- order, and the short values sort before, between and after them.
+CREATE TABLE keyset_long (id INTEGER PRIMARY KEY, label TEXT);
+INSERT INTO keyset_long (id, label) VALUES
+  (1, 'z'), (2, replace(hex(zeroblob(1500)), '0', 'm') || 'd'),
+  (3, replace(hex(zeroblob(1500)), '0', 'm') || 'c'),
+  (4, 'mn'), (5, replace(hex(zeroblob(1500)), '0', 'm') || 'b'),
+  (6, replace(hex(zeroblob(1500)), '0', 'm') || 'a'), (7, 'a'), (8, NULL);
+
+-- A key whose collation is not the default gets page links, not cursors.
+CREATE TABLE keyset_collate (id TEXT COLLATE NOCASE PRIMARY KEY, label TEXT);
+INSERT INTO keyset_collate (id, label) VALUES
+  ('a', 'c1'), ('B', 'c2'), ('c', 'c3'), ('D', 'c4'), ('e', 'c5'), ('F', 'c6');

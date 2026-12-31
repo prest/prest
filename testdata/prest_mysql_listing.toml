@@ -8,6 +8,14 @@ name = "items"
 permissions = ["read"]
 fields = ["*"]
 
+# Pagination: readable, but not its key (integration/mysql keyset_test.go).
+[[access.tables]]
+database = "shop"
+schema = "shop"
+name = "keyset_locked"
+permissions = ["read"]
+fields = ["label", "grp"]
+
 [[access.tables]]
 database = "shop"
 schema = "other"

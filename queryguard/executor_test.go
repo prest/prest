@@ -361,3 +361,44 @@ func TestSummarize(t *testing.T) {
 	qualified := &queryplan.Node{NodeType: "Seq Scan", Schema: "public", Relation: "orders"}
 	require.Equal(t, "Seq Scan(public.orders)", summarize(qualified))
 }
+
+// CheckCtx gives the verdict QueryCtx would give, without running the statement.
+// The mock has no QueryCtx expectation, so running it fails the test.
+func TestCheckCtx(t *testing.T) {
+	t.Parallel()
+
+	planErr := errors.New(`relation "missing" does not exist`)
+	policies := rejectSeqScan()
+	policies.Databases = map[string]Policy{"open": {}}
+	cases := map[string]struct {
+		database string
+		plan     *queryplan.Node
+		planErr  error
+		want     error
+		explains int
+	}{
+		"accepted plan":             {plan: indexScanPlan(), explains: 1},
+		"rejected plan":             {plan: seqScanPlan(), want: ErrRejected, explains: 1},
+		"statement without a plan":  {planErr: planErr, want: planErr, explains: 1},
+		"database without any rule": {database: "open", plan: seqScanPlan()},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inner := newPlannerExecutor(t, tc.plan, tc.planErr)
+			guarded, ok := NewEnforcer(policies).Wrap(inner).(*Executor)
+			require.True(t, ok)
+
+			ctx := context.WithValue(context.Background(), pctx.DBNameKey, tc.database)
+			err := guarded.CheckCtx(ctx, "SELECT * FROM orders WHERE id = $1", 7)
+
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, tc.explains, inner.calls)
+			if tc.explains > 0 {
+				require.Equal(t, "SELECT * FROM orders WHERE id = $1", inner.lastSQL)
+				require.Equal(t, []interface{}{7}, inner.lastParam)
+				require.Equal(t, ctx, inner.lastCtx)
+			}
+		})
+	}
+}

@@ -90,7 +90,7 @@ func loadCacheConfig(v *viper.Viper, cfg *Prest) {
 	cfg.Cache.SufixFile = v.GetString("cache.sufixfile")
 	cfg.Cache.MaxEntries = int(positiveOrDefault(v, "cache.maxentries", cache.DefaultMaxEntries))
 	cfg.Cache.MaxBytes = positiveOrDefault(v, "cache.maxbytes", cache.DefaultMaxBytes)
-	cfg.Cache.KeyScope = "truncation-flag;max_rows=" + strconv.Itoa(cfg.MaxRows())
+	cfg.Cache.KeyScope = "response-headers;max_rows=" + strconv.Itoa(cfg.MaxRows())
 
 	cfg.Cache.Endpoints = unmarshalKeyOrZero[[]cache.Endpoint](v, "cache.endpoints")
 	warnNonPositiveCacheTimes(cfg.Cache)

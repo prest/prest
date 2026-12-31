@@ -48,4 +48,20 @@ INSERT INTO public.max_rows_seed (ts, id)
 SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00' + (g || ' minutes')::interval, g
 FROM generate_series(1, 10001) AS g
 WHERE NOT EXISTS (SELECT 1 FROM public.max_rows_seed LIMIT 1);
+
+-- Pagination walk over a hypertable of several chunks. The key is (id, ts) and
+-- every id repeats. testdata/db-init.sh already applied the other keyset_ tables.
+CREATE TABLE IF NOT EXISTS public.keyset_hyper (
+    id INT NOT NULL,
+    ts TIMESTAMPTZ NOT NULL,
+    label TEXT,
+    PRIMARY KEY (id, ts)
+);
+
+SELECT create_hypertable('public.keyset_hyper', 'ts', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE);
+
+INSERT INTO public.keyset_hyper (id, ts, label)
+SELECT n % 10, TIMESTAMPTZ '2026-01-01 00:00:00+00' + n * INTERVAL '6 hours', 'hyper-' || lpad(n::text, 2, '0')
+FROM generate_series(1, 30) AS n
+WHERE NOT EXISTS (SELECT 1 FROM public.keyset_hyper LIMIT 1);
 SQL

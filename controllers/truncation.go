@@ -13,8 +13,8 @@ import (
 	"github.com/prest/prest/v2/template"
 )
 
-type truncatedCacher interface {
-	BuntSetTruncated(key, value string)
+type headerCacher interface {
+	BuntSetHeaders(key, value string, header http.Header)
 }
 
 type readCut struct {
@@ -22,14 +22,33 @@ type readCut struct {
 	fullAt     int
 }
 
-func pagedReadCut(ctx context.Context, values url.Values, maxRows int) (context.Context, readCut) {
-	limit := config.EffectiveMaxRows(maxRows)
-	page, err := template.ParsePage(values, limit)
-	if err != nil || !page.Capped {
-		return ctx, readCut{}
+type pageCut struct {
+	readCut
+	capped bool
+}
+
+func pagedReadCut(ctx context.Context, values url.Values, maxRows int) (context.Context, pageCut) {
+	page, err := template.ParsePage(values, config.EffectiveMaxRows(maxRows))
+	if err != nil {
+		return ctx, pageCut{}
 	}
-	t := rowbudget.NewTruncation(limit, page.Clause())
-	return rowbudget.WithTruncation(ctx, t), readCut{truncation: t, fullAt: limit}
+	return newPageCut(ctx, page)
+}
+
+func exactReadCut(ctx context.Context, values url.Values, maxRows int) (context.Context, pageCut) {
+	page, _ := template.ParsePage(values, config.EffectiveMaxRows(maxRows))
+	if page.Capped {
+		return newPageCut(ctx, page)
+	}
+	return ctx, pageCut{readCut: readCut{fullAt: page.Limit}}
+}
+
+func newPageCut(ctx context.Context, page template.Page) (context.Context, pageCut) {
+	if page.Limit <= 0 {
+		return ctx, pageCut{}
+	}
+	t := rowbudget.NewTruncation(page.Limit, page.Clause())
+	return rowbudget.WithTruncation(ctx, t), pageCut{readCut: readCut{truncation: t, fullAt: page.Limit}, capped: page.Capped}
 }
 
 func scriptReadCut(ctx context.Context, maxRows int, cuts *template.PageCuts) (context.Context, readCut) {
@@ -45,7 +64,7 @@ func scriptReadCut(ctx context.Context, maxRows int, cuts *template.PageCuts) (c
 	return rowbudget.WithTruncation(ctx, t), cut
 }
 
-func (c readCut) truncated(body []byte) bool {
+func (c readCut) more(body []byte) bool {
 	if c.truncation.Hit() {
 		return true
 	}
@@ -72,15 +91,15 @@ func markTruncated(w http.ResponseWriter, truncated bool) {
 	}
 }
 
-func cacheResponse(cacher ResponseCacher, r *http.Request, body []byte, truncated bool) {
+func cacheResponse(cacher ResponseCacher, r *http.Request, body []byte, header http.Header) {
 	if r.Method != http.MethodGet || cacher == nil {
 		return
 	}
-	if !truncated {
+	if header.Get(rowbudget.TruncatedHeader) == "" && header.Get(linkHeader) == "" {
 		cacher.BuntSet(middlewares.CacheKey(r), string(body))
 		return
 	}
-	if marking, ok := cacher.(truncatedCacher); ok {
-		marking.BuntSetTruncated(middlewares.CacheKey(r), string(body))
+	if keeper, ok := cacher.(headerCacher); ok {
+		keeper.BuntSetHeaders(middlewares.CacheKey(r), string(body), header)
 	}
 }

@@ -158,6 +158,7 @@ mockgen:
 	mockgen -destination=adapters/mockgen/database_registry.go -package=mockgen github.com/prest/prest/v2/adapters DatabaseRegistry
 	mockgen -destination=adapters/mockgen/database_pinger.go -package=mockgen github.com/prest/prest/v2/adapters DatabasePinger
 	mockgen -destination=adapters/mockgen/readiness_checker.go -package=mockgen github.com/prest/prest/v2/adapters ReadinessChecker
+	mockgen -destination=adapters/mockgen/keyset_reader.go -package=mockgen github.com/prest/prest/v2/adapters KeysetReader
 
 .PHONY: studio-install studio-dev studio-format studio-lint studio-typecheck studio-test studio-test-coverage studio-build studio-check studio-e2e studio-e2e-up studio-e2e-run studio-e2e-down studio-e2e-smoke test-studio check-all
 studio-install:

@@ -239,10 +239,10 @@ func TestNew_RequestID(t *testing.T) {
 		req.Header.Set("Origin", "https://app.example.com")
 		rec := serve(newApp(cfg), req)
 		require.Equal(t, http.StatusOK, rec.Code)
-		require.Equal(t, "Prest-Rows-Truncated, "+testRequestIDHeader, rec.Header().Get("Access-Control-Expose-Headers"))
+		require.Equal(t, "Prest-Rows-Truncated, Link, "+testRequestIDHeader, rec.Header().Get("Access-Control-Expose-Headers"))
 	})
 
-	t.Run("CORS exposes only the truncation flag without a request ID header", func(t *testing.T) {
+	t.Run("CORS exposes only the truncation flag and link without a request ID header", func(t *testing.T) {
 		t.Parallel()
 
 		cfg := &config.Prest{
@@ -253,6 +253,6 @@ func TestNew_RequestID(t *testing.T) {
 		req.Header.Set("Origin", "https://app.example.com")
 		rec := serve(newApp(cfg), req)
 		require.Equal(t, http.StatusOK, rec.Code)
-		require.Equal(t, "Prest-Rows-Truncated", rec.Header().Get("Access-Control-Expose-Headers"))
+		require.Equal(t, "Prest-Rows-Truncated, Link", rec.Header().Get("Access-Control-Expose-Headers"))
 	})
 }

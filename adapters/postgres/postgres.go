@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/prest/prest/v2/access"
@@ -30,6 +31,7 @@ import (
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/ident"
 	"github.com/prest/prest/v2/internal/logsafe"
+	"github.com/prest/prest/v2/keyset"
 	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
 	"github.com/prest/prest/v2/scanner"
@@ -47,6 +49,9 @@ type postgres struct {
 	stmts   *Stmt
 	stmtsMu sync.Mutex
 	planner queryplan.Planner
+	keys    *keyset.Cache
+
+	hypertables bool
 }
 
 type Option func(*postgres)
@@ -73,6 +78,7 @@ func New(cfg *config.Prest, opts ...Option) adapters.Adapter {
 	adapter := &postgres{
 		cfg:  cfg,
 		conn: connection.NewManager(cfg, otelManagerOptions(cfg)...),
+		keys: keyset.NewCache(time.Now),
 	}
 	adapter.planner = queryplan.NewPostgres(adapter)
 	for _, opt := range opts {
@@ -1093,23 +1099,30 @@ func (adapter *postgres) QueryCtx(ctx context.Context, SQL string, params ...int
 	}
 	wrapped := adapter.cappedAggregate(SQL)
 	return adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
-		sc, _ := adapter.query(ctx, db, tx, SQL, wrapped, false, params...)
-		return sc
+		return adapter.query(ctx, db, tx, SQL, wrapped, nil, params...)
 	})
 }
 
 func (adapter *postgres) budgetedQuery(ctx context.Context, db *sqlx.DB, b *rowbudget.Budget, SQL string, params ...interface{}) adapters.Scanner {
-	granted, err := b.Reserve(adapter.cfg.MaxRows())
+	truncation := rowbudget.TruncationFrom(ctx)
+	granted, err := b.Reserve(truncation.Want(adapter.cfg.MaxRows()))
 	if err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
-	truncation := rowbudget.TruncationFrom(ctx)
+	n := 0
+	var position []sql.NullString
+	extra := []interface{}{&n}
+	keyed, isKeyset := truncation.Expected(SQL)
 	SQL = truncation.Probe(SQL)
 	wrapped := budgetedSQL(adapter.cfg.JSONAggType, SQL, len(params))
+	if isKeyset {
+		wrapped = keysetBudgetedSQL(adapter.cfg.JSONAggType, SQL, len(params), keyed)
+		extra = append(extra, pq.Array(&position))
+	}
 	args := append(append(make([]interface{}, 0, len(params)+2), params...), granted+1, granted)
 	used := 0
 	sc := adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
-		sc, n := adapter.query(ctx, db, tx, SQL, wrapped, true, args...)
+		sc := adapter.query(ctx, db, tx, SQL, wrapped, extra, args...)
 		if sc.Err() == nil && n > granted {
 			if !truncation.Cut(granted) {
 				return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
@@ -1126,6 +1139,9 @@ func (adapter *postgres) budgetedQuery(ctx context.Context, db *sqlx.DB, b *rowb
 	if err := b.Settle(granted, used); err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
+	if isKeyset {
+		truncation.Keep(keysetPosition(position))
+	}
 	return sc
 }
 
@@ -1137,22 +1153,18 @@ func budgetedSQL(aggType, SQL string, nParams int) string {
 
 // query runs the aggregated SELECT built by QueryCtx on tx, or on db when tx
 // is nil.
-func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bare, SQL string, counted bool, params ...interface{}) (adapters.Scanner, int) {
+func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bare, SQL string, extra []interface{}, params ...interface{}) adapters.Scanner {
 	p, release, err := adapter.acquireGuardedStmt(ctx, db, tx, bare, SQL)
 	if err != nil {
 		logErr(slog.LevelError, "log details", err)
-		return &scanner.PrestScanner{Error: err}, 0
+		return &scanner.PrestScanner{Error: err}
 	}
 	defer release()
 	if err = chargeSend(ctx, params); err != nil {
-		return &scanner.PrestScanner{Error: err}, 0
+		return &scanner.PrestScanner{Error: err}
 	}
 	var jsonData []byte
-	var n int
-	dest := []interface{}{&jsonData}
-	if counted {
-		dest = append(dest, &n)
-	}
+	dest := append([]interface{}{&jsonData}, extra...)
 	err = p.QueryRowContext(ctx, params...).Scan(dest...)
 	if len(jsonData) == 0 {
 		jsonData = []byte("[]")
@@ -1161,7 +1173,7 @@ func (adapter *postgres) query(ctx context.Context, db *sqlx.DB, tx *sql.Tx, bar
 		Error:   err,
 		Buff:    bytes.NewBuffer(jsonData),
 		IsQuery: true,
-	}, n
+	}
 }
 
 func (adapter *postgres) Query(SQL string, params ...interface{}) (sc adapters.Scanner) {

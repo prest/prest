@@ -361,13 +361,13 @@ func TestNewMountsBodyLimit(t *testing.T) {
 	})
 }
 
-// Browsers may read the truncation flag cross-origin, with or without a
+// Browsers may read the truncation flag and the next link cross-origin, with or without a
 // configured request ID header.
 func TestExposedHeadersListTheTruncationFlag(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, []string{rowbudget.TruncatedHeader}, exposedHeaders(&config.Prest{}))
-	require.Equal(t, []string{rowbudget.TruncatedHeader, "X-Request-Id"},
+	require.Equal(t, []string{rowbudget.TruncatedHeader, "Link"}, exposedHeaders(&config.Prest{}))
+	require.Equal(t, []string{rowbudget.TruncatedHeader, "Link", "X-Request-Id"},
 		exposedHeaders(&config.Prest{HTTPRequestIDHeader: "X-Request-Id"}))
 
 	for _, requestID := range []string{"", "X-Request-Id"} {

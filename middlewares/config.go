@@ -85,7 +85,7 @@ func New(cfg *config.Prest) *negroni.Negroni {
 }
 
 func exposedHeaders(cfg *config.Prest) []string {
-	headers := []string{rowbudget.TruncatedHeader}
+	headers := []string{rowbudget.TruncatedHeader, "Link"}
 	if cfg.HTTPRequestIDHeader != "" {
 		headers = append(headers, cfg.HTTPRequestIDHeader)
 	}

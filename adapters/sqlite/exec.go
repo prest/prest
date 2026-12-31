@@ -18,6 +18,7 @@ const mainSchema = "main"
 
 type page struct {
 	buf  []byte
+	last []any
 	rows int
 	more bool
 }
@@ -31,10 +32,18 @@ func (a *Adapter) QueryCtx(ctx context.Context, query string, params ...any) ada
 	if _, ok := rowbudget.FromContext(ctx); ok {
 		truncation = rowbudget.TruncationFrom(ctx)
 	}
+	statement, expected := truncation.Expected(query)
 	query = truncation.Probe(query)
-	return a.boundedRead(ctx, truncation, func(tx *sql.Tx, limit int) (page, error) {
-		return readPage(ctx, tx, limit, query, params...)
+	var last []any
+	sc := a.boundedRead(ctx, truncation, func(tx *sql.Tx, limit int) (page, error) {
+		got, err := readKeyedPage(ctx, tx, limit, statement.Hidden, query, params...)
+		last = got.last
+		return got, err
 	})
+	if expected && sc.Err() == nil {
+		truncation.Keep(positionOf(last))
+	}
+	return sc
 }
 
 func (a *Adapter) QueryCount(query string, params ...any) adapters.Scanner {
@@ -76,7 +85,7 @@ func (a *Adapter) ShowColumnsCtx(ctx context.Context) adapters.Scanner {
 
 func (a *Adapter) boundedRead(ctx context.Context, truncation *rowbudget.Truncation, read func(tx *sql.Tx, limit int) (page, error)) adapters.Scanner {
 	budget, _ := rowbudget.FromContext(ctx)
-	limit, err := budget.Reserve(a.cfg.MaxRows())
+	limit, err := budget.Reserve(truncation.Want(a.cfg.MaxRows()))
 	if err != nil {
 		return scanErr(err)
 	}
@@ -111,13 +120,17 @@ func (a *Adapter) readTx(ctx context.Context, run func(tx *sql.Tx) error) error 
 }
 
 func readPage(ctx context.Context, tx *sql.Tx, limit int, query string, params ...any) (page, error) {
+	return readKeyedPage(ctx, tx, limit, 0, query, params...)
+}
+
+func readKeyedPage(ctx context.Context, tx *sql.Tx, limit, hidden int, query string, params ...any) (page, error) {
 	rows, err := queryRows(ctx, tx, query, params...)
 	if err != nil {
 		return page{}, err
 	}
 	defer func() { _ = rows.Close() }()
-	buf, n, more, err := rowjson.Array(rows, limit, rowjson.NoCharge)
-	return page{buf: buf, rows: n, more: more}, err
+	buf, last, n, more, err := rowjson.Keyed(rows, limit, hidden, rowjson.NoCharge)
+	return page{buf: buf, last: last, rows: n, more: more}, err
 }
 
 func readColumns(ctx context.Context, tx *sql.Tx, limit int, tables []string) (page, error) {

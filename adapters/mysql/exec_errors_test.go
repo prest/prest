@@ -215,3 +215,66 @@ func TestBatchFallbackOmitsDefaultMarkers(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `[{"a":1},{"b":2}]`, string(buf))
 }
+
+// A value the column cannot take is marked, so a cursor can be refused for it.
+// The text and every other class stay as they were.
+func TestWrapDriverValueErrors(t *testing.T) {
+	t.Parallel()
+	for number, message := range map[uint16]string{
+		1267: "Illegal mix of collations (latin1_swedish_ci,IMPLICIT) and (utf8mb4_0900_ai_ci,COERCIBLE) for operation '>'",
+		1292: "Incorrect datetime value: 'x' for column 'at' at row 1",
+		1525: "Incorrect DATE value: 'x'",
+		3854: "Cannot convert string 'forged...' from utf8mb4 to latin1",
+		3988: "Conversion from collation utf8mb4_0900_ai_ci into latin1_swedish_ci impossible for parameter",
+	} {
+		in := &mysql.MySQLError{Number: number, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}, Message: message}
+		for _, err := range []error{wrapDriver(in), wrapDriver(wrapDriver(in)), wrapDriver(fmt.Errorf("read: %w", in))} {
+			require.ErrorIs(t, err, dberr.ErrValue, number)
+			require.ErrorIs(t, err, in, number)
+			require.Contains(t, err.Error(), in.Error(), number)
+			require.Equal(t, number, mysqlErrorNumber(err))
+			require.Equal(t, dberr.IntegrityNone, dberr.Integrity(err), number)
+			require.NotErrorIs(t, err, dberr.ErrUnavailable, number)
+			require.NotErrorIs(t, err, dberr.ErrRelationNotFound, number)
+		}
+		require.EqualError(t, wrapDriver(in), in.Error())
+		once := wrapDriver(in)
+		require.Same(t, once, wrapDriver(once), "marked once, not twice")
+	}
+	for _, number := range []uint16{1038, 1054, 1062, 1064, 1143, 1146, 1205, 1213, 1317, 3024, 1040} {
+		require.NotErrorIs(t, wrapDriver(&mysql.MySQLError{Number: number}), dberr.ErrValue, number)
+	}
+	integrity := wrapDriver(&mysql.MySQLError{Number: 1292, SQLState: [5]byte{'2', '3', '0', '0', '0'}})
+	require.Equal(t, dberr.IntegrityOther, dberr.Integrity(integrity))
+	require.NotErrorIs(t, integrity, dberr.ErrValue)
+}
+
+// A read the server gave up on is marked; its text and other classes stay.
+func TestWrapDriverTimeouts(t *testing.T) {
+	t.Parallel()
+	for number, message := range map[uint16]string{
+		1205: "Lock wait timeout exceeded; try restarting transaction",
+		1317: "Query execution was interrupted",
+		3024: "Query execution was interrupted, maximum statement execution time exceeded",
+		3572: "Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.",
+	} {
+		in := &mysql.MySQLError{Number: number, SQLState: [5]byte{'H', 'Y', '0', '0', '0'}, Message: message}
+		for _, err := range []error{wrapDriver(in), wrapDriver(wrapDriver(in)), wrapDriver(fmt.Errorf("read: %w", in))} {
+			require.ErrorIs(t, err, dberr.ErrTimeout, number)
+			require.ErrorIs(t, err, in, number)
+			require.Contains(t, err.Error(), in.Error(), number)
+			require.Equal(t, number, mysqlErrorNumber(err))
+			require.Equal(t, dberr.IntegrityNone, dberr.Integrity(err), number)
+			require.NotErrorIs(t, err, dberr.ErrValue, number)
+			require.NotErrorIs(t, err, dberr.ErrUnavailable, number)
+			require.NotErrorIs(t, err, dberr.ErrRelationNotFound, number)
+			require.False(t, dberr.IsUnavailable(err), number)
+		}
+		require.EqualError(t, wrapDriver(in), in.Error())
+		once := wrapDriver(in)
+		require.Same(t, once, wrapDriver(once), "marked once, not twice")
+	}
+	for _, number := range []uint16{1038, 1040, 1054, 1062, 1064, 1143, 1146, 1213, 1267, 1292, 1525, 3988} {
+		require.NotErrorIs(t, wrapDriver(&mysql.MySQLError{Number: number}), dberr.ErrTimeout, number)
+	}
+}

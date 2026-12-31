@@ -2,6 +2,8 @@ package connection
 
 import (
 	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -156,9 +158,19 @@ func poolLimits(cfg *config.Prest) (open, idle int) {
 }
 
 func openHardened(dsn string) (*sqlx.DB, error) {
-	db, err := driver.Open(dsn, harden)
+	opener, err := (&driver.SQLite{}).OpenConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return sqlx.NewDb(db, sqlxDriverName), nil
+	return sqlx.NewDb(sql.OpenDB(&connector{Connector: opener, prepare: hardenOpened}), sqlxDriverName), nil
+}
+
+func hardenOpened(ctx context.Context, opened sqldriver.Conn) error {
+	conn, err := as[driver.Conn](opened)
+	if err != nil {
+		return err
+	}
+	raw := conn.Raw()
+	defer raw.SetInterrupt(raw.SetInterrupt(ctx))
+	return harden(raw)
 }

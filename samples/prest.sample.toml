@@ -75,9 +75,13 @@ timeout = 60 # seconds
 # Most rows any read returns. A larger _page_size is lowered to this value, and
 # the page offset uses the lowered size. When the limit leaves rows out, the
 # response has the header "Prest-Rows-Truncated: true". For tables and catalog
-# listings, get the rest with _page=2, _page=3 and so on, and send a _page_size
-# of at least this value on each request (without one, a page has 10 rows).
-# Scripts ignore _page unless they pass it to limitOffset. Missing, empty, 0,
+# listings, every response with more rows after it also has the header
+# 'Link: <?...>; rel="next"'. Resolve that link against the request URL and
+# follow it until a response has none. On a table with a primary key the link
+# has a _cursor, which stays correct when rows are added or removed meanwhile;
+# without an _order those reads are sorted by the primary key. Other reads get a
+# _page link. Do not build or change a _cursor yourself. Scripts have no link
+# and ignore _page unless they pass it to limitOffset. Missing, empty, 0,
 # negative or unparsable values use 10000; there is no unlimited value. Env: PREST_HTTP_MAX_ROWS=10000
 # max_rows = 10000
 # http.max_body_bytes: largest request body one request may carry, in bytes. Env: PREST_HTTP_MAX_BODY_BYTES

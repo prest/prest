@@ -36,20 +36,31 @@ type readFake struct {
 	err   error
 	probe bool
 	cut   bool
+	more  bool
+	// probeErr is what the extra row raises: only a widened statement meets it.
+	probeErr error
 
+	runs       int
 	sql        string
 	ran        string
 	truncation *rowbudget.Truncation
 }
 
 func (f *readFake) read(ctx context.Context, sql string) adapters.Scanner {
+	f.runs++
 	f.sql, f.ran = sql, sql
 	f.truncation = rowbudget.TruncationFrom(ctx)
 	if f.probe {
 		f.ran = f.truncation.Probe(sql)
 	}
+	if f.probeErr != nil && f.ran != sql {
+		return &prestscanner.PrestScanner{Error: f.probeErr}
+	}
 	if f.cut {
 		f.truncation.Cut(cutMax)
+	}
+	if f.more {
+		f.truncation.Cut(f.truncation.Want(cutMax))
 	}
 	return &prestscanner.PrestScanner{Buff: bytes.NewBufferString(f.body), Error: f.err}
 }
@@ -168,8 +179,9 @@ func TestSQLPagedReadsSignalTruncation(t *testing.T) {
 		{"unprobed short page", "?_page_size=100", readFake{body: twoRows}, 200, "LIMIT 3 OFFSET 0", true, false},
 		{"unprobed count object", "", readFake{body: `{"count":9}`}, 200, "LIMIT 3 OFFSET 0", true, false},
 		{"unprobed empty body", "", readFake{body: ``}, 200, "LIMIT 3 OFFSET 0", true, false},
-		{"size at the limit", "?_page_size=3", readFake{body: threeRows}, 200, "LIMIT 3 OFFSET 0", false, false},
-		{"size within the limit", "?_page=1&_page_size=2", readFake{body: twoRows}, 200, "LIMIT 2 OFFSET 0", false, false},
+		{"size at the limit", "?_page_size=3", readFake{body: threeRows}, 200, "LIMIT 3 OFFSET 0", true, false},
+		{"size within the limit", "?_page=1&_page_size=2", readFake{body: twoRows}, 200, "LIMIT 2 OFFSET 0", true, false},
+		{"size zero", "?_page_size=0", readFake{body: `[]`}, 200, "LIMIT 0 OFFSET 0", false, false},
 		{"budget partly spent", "?_page_size=100", readFake{err: dberr.ErrTooManyRows, cut: true}, 400, "LIMIT 3 OFFSET 0", true, false},
 	}
 	for route, call := range routes {
@@ -235,24 +247,34 @@ func (c *plainCacher) BuntSet(_, value string) { c.stored = append(c.stored, val
 
 type markingCacher struct {
 	plainCacher
-	truncated []string
+	bodies  []string
+	headers []http.Header
 }
 
-func (c *markingCacher) BuntSetTruncated(_, value string) { c.truncated = append(c.truncated, value) }
+func (c *markingCacher) BuntSetHeaders(_, value string, header http.Header) {
+	c.bodies = append(c.bodies, value)
+	c.headers = append(c.headers, header.Clone())
+}
 
-func TestTruncatedResponsesAreCachedWithTheFlag(t *testing.T) {
+func TestPagedResponsesAreCachedWithTheirHeaders(t *testing.T) {
 	t.Parallel()
 
 	cut := func() *readFake { return &readFake{body: threeRows, probe: true, cut: true} }
 
 	marking := &markingCacher{}
 	tableSelect(t, "", cut(), marking, nil)
-	require.Equal(t, []string{threeRows}, marking.truncated)
+	require.Equal(t, []string{threeRows}, marking.bodies)
+	require.Equal(t, "true", marking.headers[0].Get(rowbudget.TruncatedHeader))
+	require.NotEmpty(t, marking.headers[0].Get("Link"))
 	require.Empty(t, marking.stored)
 
-	tableSelect(t, "?_page_size=2", &readFake{body: twoRows}, marking, nil)
+	tableSelect(t, "?_page_size=2", &readFake{body: twoRows, probe: true, more: true}, marking, nil)
+	require.Equal(t, []string{threeRows, twoRows}, marking.bodies)
+	require.Empty(t, marking.headers[1].Get(rowbudget.TruncatedHeader))
+
+	tableSelect(t, "?_page_size=2", &readFake{body: twoRows, probe: true}, marking, nil)
 	require.Equal(t, []string{twoRows}, marking.stored)
-	require.Len(t, marking.truncated, 1)
+	require.Len(t, marking.bodies, 2)
 
 	plain := &plainCacher{}
 	rec := tableSelect(t, "", cut(), plain, nil)
@@ -371,7 +393,8 @@ func TestScriptTruncatedResponseIsCachedWithTheFlag(t *testing.T) {
 	h, req, rec := scriptRun(t, "GET", "", wholeScript, &readFake{body: threeRows, probe: true, cut: true}, cacher)
 	h.Execute(rec, req)
 
-	require.Equal(t, []string{threeRows}, cacher.truncated)
+	require.Equal(t, []string{threeRows}, cacher.bodies)
+	require.Equal(t, "true", cacher.headers[0].Get(rowbudget.TruncatedHeader))
 	require.Empty(t, cacher.stored)
 }
 
@@ -523,6 +546,6 @@ func TestScriptReadCutFlagsASingleRow(t *testing.T) {
 
 	ctx, cut := scriptReadCut(context.Background(), 5, cuts)
 	require.Equal(t, sql, rowbudget.TruncationFrom(ctx).Probe(sql))
-	require.True(t, cut.truncated([]byte(`[{"count":5}]`)))
-	require.False(t, cut.truncated([]byte(`[]`)))
+	require.True(t, cut.more([]byte(`[{"count":5}]`)))
+	require.False(t, cut.more([]byte(`[]`)))
 }

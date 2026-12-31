@@ -12,11 +12,8 @@ import (
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
-	"github.com/prest/prest/v2/internal/logsafe"
-	"github.com/prest/prest/v2/queryguard"
+	"github.com/prest/prest/v2/keyset"
 	"github.com/prest/prest/v2/rowbudget"
-
-	"github.com/structy/log"
 )
 
 // CRUDHandler serves table CRUD endpoints.
@@ -220,29 +217,25 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
-	ctx, cut := pagedReadCut(ctx, queries, h.maxRows)
-
-	executor := guardedExecutor(h.queryGuard, h.executor)
-	runQuery := executor.QueryCtx
-	if countFirst {
-		runQuery = executor.QueryCountCtx
-	}
-	sc := runQuery(ctx, sqlSelect, values...)
-	if err = sc.Err(); err != nil {
-		if rejection, ok := queryguard.Rejection(err); ok {
-			jsonGuardError(w, rejection)
-			return
-		}
-		log.Errorln(logsafe.Error(err))
-		writeStatementError(w, err, schema, table, "", "")
+	answer, err := h.readTable(ctx, tableRead{
+		request:    r,
+		query:      queries,
+		ref:        keyset.Ref{Database: database, Schema: schema, Table: table},
+		userName:   userName,
+		fields:     cols,
+		where:      requestWhere,
+		sql:        sqlSelect,
+		values:     values,
+		countFirst: countFirst,
+	})
+	if err != nil {
+		writeReadError(w, err, schema, table)
 		return
 	}
-
-	body := sc.Bytes()
-	truncated := cut.truncated(body)
-	markTruncated(w, truncated)
-	cacheResponse(h.cache, r, body, truncated)
-	writeBody(w, body)
+	markTruncated(w, answer.truncated)
+	markNext(w, answer.next)
+	cacheResponse(h.cache, r, answer.body, w.Header())
+	writeBody(w, answer.body)
 }
 
 // Insert performs an INSERT on a table.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/prest/prest/v2/keyset"
 )
 
 const TruncatedHeader = "Prest-Rows-Truncated"
@@ -11,10 +13,12 @@ const TruncatedHeader = "Prest-Rows-Truncated"
 type truncationKey struct{}
 
 type Truncation struct {
-	limit   int
-	clauses []string
-	probed  bool
-	hit     bool
+	limit    int
+	clauses  []string
+	probed   bool
+	hit      bool
+	expected *keyset.Statement
+	last     keyset.Position
 }
 
 func NewTruncation(limit int, clauses ...string) *Truncation {
@@ -62,4 +66,37 @@ func (t *Truncation) Hit() bool {
 
 func (t *Truncation) Probed() bool {
 	return t != nil && t.probed
+}
+
+func (t *Truncation) Want(maxRows int) int {
+	if t == nil || t.limit <= 0 {
+		return maxRows
+	}
+	return min(t.limit, maxRows)
+}
+
+func (t *Truncation) Expect(st keyset.Statement) {
+	if t != nil {
+		t.expected = &st
+	}
+}
+
+func (t *Truncation) Expected(sql string) (keyset.Statement, bool) {
+	if t == nil || t.expected == nil || t.expected.SQL != sql {
+		return keyset.Statement{}, false
+	}
+	return *t.expected, true
+}
+
+func (t *Truncation) Keep(last keyset.Position) {
+	if t != nil {
+		t.last = last
+	}
+}
+
+func (t *Truncation) Last() keyset.Position {
+	if t == nil {
+		return nil
+	}
+	return t.last
 }

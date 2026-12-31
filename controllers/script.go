@@ -98,7 +98,7 @@ func (h *ScriptHandler) Execute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	markTruncated(w, truncated)
-	cacheResponse(h.cache, r, result, truncated)
+	cacheResponse(h.cache, r, result, w.Header())
 	writeBody(w, result)
 }
 
@@ -176,7 +176,7 @@ func (h *ScriptHandler) runScript(rq *http.Request, queriesPath string, script s
 	}
 
 	result := sc.Bytes()
-	return result, cut.truncated(result), nil
+	return result, cut.more(result), nil
 }
 
 // scriptError carries a message safe to return to the caller while keeping the

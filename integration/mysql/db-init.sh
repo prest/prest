@@ -118,6 +118,122 @@ CREATE TABLE IF NOT EXISTS readback_enum_keys (
 );
 INSERT INTO readback_enum_keys (id, v)
 SELECT '1', 'seed-1' WHERE NOT EXISTS (SELECT 1 FROM readback_enum_keys);
+-- Pagination walks (integration/mysql keyset_test.go).
+CREATE TABLE IF NOT EXISTS keyset_items (
+  id INT PRIMARY KEY,
+  grp INT,
+  amt DECIMAL(10,2),
+  created DATETIME,
+  label VARCHAR(64)
+);
+INSERT INTO keyset_items (id, grp, amt, created, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 57
+)
+SELECT n, IF(n % 7 = 0, NULL, n % 5), (n % 11) * 10.25,
+  TIMESTAMP('2026-01-01 00:00:00') + INTERVAL (n % 13) MINUTE, CONCAT('item-', LPAD(n, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_items);
+-- The key is (b, a): key order differs from column order.
+CREATE TABLE IF NOT EXISTS keyset_pair (
+  a INT,
+  b INT,
+  label VARCHAR(64),
+  PRIMARY KEY (b, a)
+);
+INSERT INTO keyset_pair (a, b, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 19
+)
+SELECT n DIV 4 + 1, n % 4 + 1, CONCAT('pair-', LPAD(n + 1, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_pair);
+CREATE TABLE IF NOT EXISTS keyset_float (id DOUBLE PRIMARY KEY, label VARCHAR(64));
+INSERT INTO keyset_float (id, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 12
+)
+SELECT n + 0.5, CONCAT('float-', LPAD(n, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_float);
+CREATE TABLE IF NOT EXISTS keyset_plain (id INT, label VARCHAR(64));
+INSERT INTO keyset_plain (id, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 12
+)
+SELECT n, CONCAT('plain-', LPAD(n, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_plain);
+-- prest_mysql_listing.toml leaves the key out of this table's readable fields.
+CREATE TABLE IF NOT EXISTS keyset_locked (id INT PRIMARY KEY, grp INT, label VARCHAR(64));
+INSERT INTO keyset_locked (id, grp, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 23
+)
+SELECT n, n % 4, CONCAT('locked-', LPAD(n, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_locked);
+-- Only the insert and delete test writes here; the gaps leave room on both
+-- sides of a position.
+CREATE TABLE IF NOT EXISTS keyset_mut (id INT PRIMARY KEY, label VARCHAR(64));
+INSERT INTO keyset_mut (id, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 20
+)
+SELECT n * 10, CONCAT('mut-', LPAD(n, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_mut);
+-- Only the stale-key test alters this table.
+CREATE TABLE IF NOT EXISTS keyset_ddl (id INT PRIMARY KEY, alt INT NOT NULL, label VARCHAR(64));
+INSERT INTO keyset_ddl (id, alt, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 12
+)
+SELECT n, 100 - n, CONCAT('ddl-', LPAD(n, 2, '0')) FROM seq
+WHERE NOT EXISTS (SELECT 1 FROM keyset_ddl);
+-- TIMESTAMP values on both sides of the 2024-11-03 06:00 UTC clock change,
+-- written in UTC.
+CREATE TABLE IF NOT EXISTS keyset_timestamp (id INT PRIMARY KEY, seen_at TIMESTAMP(6) NULL);
+SET time_zone = '+00:00';
+INSERT INTO keyset_timestamp (id, seen_at)
+SELECT * FROM (
+  SELECT 1 AS id, '2024-11-03 04:30:00' AS seen_at UNION ALL SELECT 2, '2024-11-03 05:00:00'
+  UNION ALL SELECT 3, '2024-11-03 05:30:00' UNION ALL SELECT 4, '2024-11-03 05:30:00'
+  UNION ALL SELECT 5, '2024-11-03 05:59:59.999999' UNION ALL SELECT 6, '2024-11-03 06:00:00'
+  UNION ALL SELECT 7, '2024-11-03 06:30:00' UNION ALL SELECT 8, '2024-11-03 06:30:00.000001'
+  UNION ALL SELECT 9, '2024-11-03 07:00:00' UNION ALL SELECT 10, NULL
+  UNION ALL SELECT 11, '2024-11-03 07:30:00' UNION ALL SELECT 12, NULL
+) seeds
+WHERE NOT EXISTS (SELECT 1 FROM keyset_timestamp);
+CREATE TABLE IF NOT EXISTS keyset_bigint (id BIGINT UNSIGNED PRIMARY KEY, label VARCHAR(64));
+INSERT INTO keyset_bigint (id, label)
+SELECT * FROM (
+  SELECT 1 AS id, 'u1' AS label UNION ALL SELECT 2, 'u2' UNION ALL SELECT 9007199254740993, 'u3'
+  UNION ALL SELECT 9223372036854775806, 'u4' UNION ALL SELECT 9223372036854775807, 'u5'
+  UNION ALL SELECT 9223372036854775808, 'u6' UNION ALL SELECT 9223372036854775809, 'u7'
+  UNION ALL SELECT 18446744073709551614, 'u8' UNION ALL SELECT 18446744073709551615, 'u9'
+) seeds
+WHERE NOT EXISTS (SELECT 1 FROM keyset_bigint);
+-- Neighbouring keys that a double cannot tell apart.
+CREATE TABLE IF NOT EXISTS keyset_decimal (id DECIMAL(20,5) PRIMARY KEY, label VARCHAR(64));
+INSERT INTO keyset_decimal (id, label)
+SELECT * FROM (
+  SELECT CAST('-123456789012345.00002' AS DECIMAL(20,5)) AS id, 'd1' AS label
+  UNION ALL SELECT CAST('-123456789012345.00001' AS DECIMAL(20,5)), 'd2'
+  UNION ALL SELECT CAST('-0.00001' AS DECIMAL(20,5)), 'd3' UNION ALL SELECT CAST('0' AS DECIMAL(20,5)), 'd4'
+  UNION ALL SELECT CAST('0.00001' AS DECIMAL(20,5)), 'd5'
+  UNION ALL SELECT CAST('123456789012345.00001' AS DECIMAL(20,5)), 'd6'
+  UNION ALL SELECT CAST('123456789012345.00002' AS DECIMAL(20,5)), 'd7'
+  UNION ALL SELECT CAST('123456789012345.00003' AS DECIMAL(20,5)), 'd8'
+  UNION ALL SELECT CAST('999999999999999.99999' AS DECIMAL(20,5)), 'd9'
+) seeds
+WHERE NOT EXISTS (SELECT 1 FROM keyset_decimal);
+-- 16 byte keys, two of them differing only in the last byte.
+CREATE TABLE IF NOT EXISTS keyset_binary (id BINARY(16) PRIMARY KEY, label VARCHAR(64));
+INSERT INTO keyset_binary (id, label)
+WITH RECURSIVE seq (n) AS (
+  SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 10
+)
+SELECT * FROM (
+  SELECT UNHEX(LEFT(SHA2(n, 256), 32)) AS id, CONCAT('bin-', LPAD(n, 2, '0')) AS label FROM seq
+  UNION ALL SELECT UNHEX('00000000000000000000000000000000'), 'bin-zero'
+  UNION ALL SELECT UNHEX('00000000000000000000000000000001'), 'bin-one'
+) seeds
+WHERE NOT EXISTS (SELECT 1 FROM keyset_binary);
 SQL
 
 mysql -h "$host" -P "$port" -u "${PREST_PG_USER}" other <<'SQL'

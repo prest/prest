@@ -29,12 +29,19 @@ func requestRowWindow(r *http.Request, maxRows int) (rowWindow, error) {
 	return rowWindow{offset: page.Offset, limit: page.Limit, capped: page.Capped}, nil
 }
 
-func (w rowWindow) cuts(total int) bool {
-	return w.capped && total-w.offset > w.limit
+func (w rowWindow) more(total int) bool {
+	return w.limit > 0 && total-w.offset > w.limit
 }
 
-func writeWindow(w http.ResponseWriter, window rowWindow, rows []map[string]any) {
-	markTruncated(w, window.cuts(len(rows)))
+func (h *CatalogHandler) markWindow(w http.ResponseWriter, r *http.Request, window rowWindow, total int) {
+	if window.more(total) {
+		markTruncated(w, window.capped)
+		markNext(w, pageNumberLink(r.URL.Query(), h.maxRows))
+	}
+}
+
+func (h *CatalogHandler) writeWindow(w http.ResponseWriter, r *http.Request, window rowWindow, rows []map[string]any) {
+	h.markWindow(w, r, window, len(rows))
 	writeReadableRows(w, window.apply(rows))
 }
 

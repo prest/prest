@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/prest/prest/v2/keyset"
 )
 
 const lastPage = "LIMIT 5 OFFSET 10"
@@ -74,4 +76,58 @@ func TestTruncationContext(t *testing.T) {
 	trunc := NewTruncation(5)
 	require.Same(t, trunc, TruncationFrom(WithTruncation(context.Background(), trunc)))
 	require.Nil(t, TruncationFrom(WithTruncation(context.Background(), nil)))
+}
+
+// Want is what a read reserves: its own page, or everything when it did not opt in.
+func TestTruncationWant(t *testing.T) {
+	t.Parallel()
+
+	var none *Truncation
+	require.Equal(t, 10000, none.Want(10000))
+	require.Equal(t, 10000, NewTruncation(0).Want(10000), "a zero limit has no page")
+	require.Equal(t, 10000, NewTruncation(-1).Want(10000))
+	require.Equal(t, 7, NewTruncation(7).Want(10000))
+	require.Equal(t, 10000, NewTruncation(10000).Want(10000))
+	require.Equal(t, 50, NewTruncation(51).Want(50), "never over max_rows")
+}
+
+func TestTruncationExpected(t *testing.T) {
+	t.Parallel()
+
+	st := keyset.Statement{SQL: "SELECT a LIMIT 5 OFFSET 0", Values: []any{1}, Hidden: 2, Row: "r", Position: "p"}
+	trunc := NewTruncation(5, "LIMIT 5 OFFSET 0")
+	_, ok := trunc.Expected("")
+	require.False(t, ok, "nothing was expected")
+
+	trunc.Expect(st)
+	got, ok := trunc.Expected(st.SQL)
+	require.True(t, ok)
+	require.Equal(t, st, got)
+	for _, sql := range []string{"", "SELECT b LIMIT 5 OFFSET 0", st.SQL + " ", st.SQL + ";", trunc.Probe(st.SQL)} {
+		got, ok = trunc.Expected(sql)
+		require.False(t, ok, sql)
+		require.Zero(t, got)
+	}
+
+	var none *Truncation
+	none.Expect(st)
+	_, ok = none.Expected(st.SQL)
+	require.False(t, ok)
+}
+
+func TestTruncationKeepsPosition(t *testing.T) {
+	t.Parallel()
+
+	trunc := NewTruncation(5)
+	require.Nil(t, trunc.Last())
+	last := keyset.Position{nil, new("7")}
+	trunc.Keep(last)
+	require.Equal(t, last, trunc.Last())
+	require.False(t, trunc.Hit(), "a position alone does not mean more rows")
+	trunc.Keep(nil)
+	require.Nil(t, trunc.Last(), "a row that cannot be a position clears the one before")
+
+	var none *Truncation
+	none.Keep(last)
+	require.Nil(t, none.Last())
 }

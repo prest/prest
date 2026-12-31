@@ -3,6 +3,7 @@ package template
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"strconv"
@@ -17,9 +18,14 @@ var ErrInvalidPage = errors.New("invalid page")
 
 var ErrInvalidPageSize = errors.New("invalid page size")
 
+var ErrInvalidCursor = errors.New("invalid cursor")
+
 const (
 	pageKey     = "_page"
 	pageSizeKey = "_page_size"
+	cursorKey   = "_cursor"
+	selectKey   = "_select"
+	rendererKey = "_renderer"
 )
 
 type Page struct {
@@ -61,6 +67,63 @@ func Paginate(values url.Values, maxRows int) (string, error) {
 		return "", err
 	}
 	return page.Clause(), nil
+}
+
+func CursorParam(values url.Values) (raw string, present bool, err error) {
+	cursors, present := values[cursorKey]
+	if !present {
+		return "", false, nil
+	}
+	if len(cursors) != 1 || cursors[0] == "" || values.Has(pageKey) {
+		return "", true, ErrInvalidCursor
+	}
+	return cursors[0], true, nil
+}
+
+func NextPage(values url.Values, maxRows int) (url.Values, bool) {
+	page, err := ParsePage(values, maxRows)
+	if err != nil || page.Limit == 0 {
+		return nil, false
+	}
+	sent, _ := strconv.Atoi(values.Get(pageKey))
+	number := max(sent, 1)
+	if number == math.MaxInt {
+		return nil, false
+	}
+	next := withPageSize(values)
+	next.Set(pageKey, strconv.Itoa(number+1))
+	if !next.Has(pageSizeKey) {
+		next.Set(pageSizeKey, strconv.Itoa(maxRows))
+	}
+	if _, err := ParsePage(next, maxRows); err != nil {
+		return nil, false
+	}
+	return next, true
+}
+
+func NextCursor(values url.Values, cursor string) url.Values {
+	next := withPageSize(values)
+	next.Del(pageKey)
+	next.Set(cursorKey, cursor)
+	return next
+}
+
+func ReadFilters(values url.Values) url.Values {
+	filters := url.Values{}
+	maps.Copy(filters, values)
+	for _, key := range []string{pageKey, pageSizeKey, cursorKey, selectKey, rendererKey} {
+		filters.Del(key)
+	}
+	return filters
+}
+
+func withPageSize(values url.Values) url.Values {
+	next := url.Values{}
+	maps.Copy(next, values)
+	if next.Has(pageKey) && !next.Has(pageSizeKey) {
+		next.Set(pageSizeKey, strconv.Itoa(DefaultPageSize))
+	}
+	return next
 }
 
 func window(page, size *string, maxRows int) (Page, error) {

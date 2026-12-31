@@ -53,7 +53,7 @@ The middleware empty-key guards (refuse tokens when verification material is mis
 | `pg.request_settings` not a boolean | Warn and leave request settings off |
 | `cache.maxentries` / `cache.maxbytes` `<= 0` or invalid | Warn and use the default (10000 / 67108864); never unlimited |
 | `cache.time` or `cache.endpoints[].time` `<= 0` | Warn and keep it; nothing is stored for that scope (not raised to the default, which would start caching) |
-| `http.max_rows` missing or empty | 10000. There is no unlimited value. A larger `_page_size` is lowered to it, and a read it cuts answers with `Prest-Rows-Truncated: true`. A write script with a larger `limitOffset` size, a `_returning` write over it and a budget that earlier statements partly spent still answer 400: those cuts could not be continued with a next page |
+| `http.max_rows` missing or empty | 10000. There is no unlimited value. A larger `_page_size` is lowered to it, and a read it cuts answers with `Prest-Rows-Truncated: true`. Table reads and catalog listings with another page also answer with `Link: <?…>; rel="next"`: a `_cursor` on a table with a primary key, a `_page` otherwise. A write script with a larger `limitOffset` size, a `_returning` write over it and a budget that earlier statements partly spent still answer 400: those cuts could not be continued with a next page |
 | `http.max_rows` 0, negative or unparsable | Warn and use 10000; a bad value must not switch the row cap off |
 | `http.max_rows` above 2147483647 | Warn and use 10000, so `granted+1` can never overflow |
 | `query_guard.max_cost`, `max_rows` or `max_joins` negative | Warn and disable that limit; a negative ceiling would refuse every read |
