@@ -51,9 +51,9 @@ func isInfraKey(key string) bool {
 }
 
 // loadConfigJSONFromEnv merges the application config in PREST_CONFIG_JSON,
-// or PREST_CONFIG_JSON_B64, into v. Both unset or empty is a no-op. A value
-// that cannot be decoded fails, because a misconfigured ACL or JWT section
-// must not fall back to a weaker posture.
+// or PREST_CONFIG_JSON_B64, into v. Both unset is a no-op. A value that is
+// empty, or that cannot be decoded, fails, because a misconfigured ACL or
+// JWT section must not fall back to a weaker posture.
 func loadConfigJSONFromEnv(v *viper.Viper) error {
 	raw, source, err := configJSONFromEnv()
 	if err != nil || raw == nil {
@@ -66,18 +66,26 @@ func loadConfigJSONFromEnv(v *viper.Viper) error {
 }
 
 // configJSONFromEnv returns the JSON document and the env var it came from.
-// It returns nil when neither variable holds a value.
+// It returns nil when neither variable is set. A variable that is set but
+// empty, or only whitespace, is a configuration error: Getenv cannot tell
+// that apart from unset, so LookupEnv is used.
 func configJSONFromEnv() ([]byte, string, error) {
-	plain := strings.TrimSpace(os.Getenv(EnvConfigJSON))
-	encoded := strings.TrimSpace(os.Getenv(EnvConfigJSONB64))
+	plain, plainSet := os.LookupEnv(EnvConfigJSON)
+	encoded, encodedSet := os.LookupEnv(EnvConfigJSONB64)
+	plain = strings.TrimSpace(plain)
+	encoded = strings.TrimSpace(encoded)
 	switch {
-	case plain != "":
-		if encoded != "" {
+	case plainSet && plain == "":
+		return nil, EnvConfigJSON, fmt.Errorf("%s is set but empty", EnvConfigJSON)
+	case encodedSet && encoded == "":
+		return nil, EnvConfigJSONB64, fmt.Errorf("%s is set but empty", EnvConfigJSONB64)
+	case plainSet:
+		if encodedSet {
 			slog.Warn("config json: both env vars set, using the plain one",
 				"used", EnvConfigJSON, "ignored", EnvConfigJSONB64)
 		}
 		return []byte(plain), EnvConfigJSON, nil
-	case encoded != "":
+	case encodedSet:
 		raw, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
 			return nil, EnvConfigJSONB64, fmt.Errorf("decode %s: %w", EnvConfigJSONB64, err)

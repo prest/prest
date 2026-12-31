@@ -216,10 +216,42 @@ func TestApplyConfigJSON_Base64(t *testing.T) {
 	})
 }
 
-func TestApplyConfigJSON_EmptyIsUnset(t *testing.T) {
-	cfg, err := loadWithConfigJSON(t, configJSONTestTOML, "  \n")
+func TestApplyConfigJSON_UnsetKeepsTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prest.toml")
+	require.NoError(t, os.WriteFile(path, []byte(configJSONTestTOML), 0600))
+	t.Setenv("PREST_CONF", path)
+	unsetEnvForTest(t, EnvConfigJSON)
+	unsetEnvForTest(t, EnvConfigJSONB64)
+	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, "/api", cfg.ContextPath)
+	require.True(t, cfg.AccessConf.Restrict)
+}
+
+func TestApplyConfigJSON_EmptyFailsClosed(t *testing.T) {
+	cases := map[string]struct {
+		key  string
+		doc  string
+		want string
+	}{
+		"plain empty":      {EnvConfigJSON, "", "PREST_CONFIG_JSON is set but empty"},
+		"plain whitespace": {EnvConfigJSON, "  \n", "PREST_CONFIG_JSON is set but empty"},
+		"b64 empty":        {EnvConfigJSONB64, "", "PREST_CONFIG_JSON_B64 is set but empty"},
+		"b64 whitespace":   {EnvConfigJSONB64, " \t", "PREST_CONFIG_JSON_B64 is set but empty"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "prest.toml")
+			require.NoError(t, os.WriteFile(path, []byte(configJSONTestTOML), 0600))
+			t.Setenv("PREST_CONF", path)
+			unsetEnvForTest(t, EnvConfigJSON)
+			unsetEnvForTest(t, EnvConfigJSONB64)
+			t.Setenv(tc.key, tc.doc)
+			cfg, err := Load()
+			require.ErrorContains(t, err, tc.want)
+			require.Nil(t, cfg)
+		})
+	}
 }
 
 func TestApplyConfigJSON_FilelessBoot(t *testing.T) {
