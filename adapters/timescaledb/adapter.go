@@ -24,7 +24,7 @@ type Adapter struct {
 // and override only TimescaleDB-specific methods like schema filtering.
 func New(cfg *config.Prest) adapters.Adapter {
 	return &Adapter{
-		Adapter: postgres.New(cfg),
+		Adapter: postgres.New(cfg, postgres.WithHypertables()),
 	}
 }
 

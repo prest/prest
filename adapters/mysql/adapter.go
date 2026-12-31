@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/prest/prest/v2/adapters"
 	"github.com/prest/prest/v2/adapters/mysql/internal/connection"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/keyset"
 )
 
 // Adapter is the MySQL 8.0+ dialect adapter (8.0.19 or newer; see integration/mysql/DIFFERENCES.md).
@@ -19,6 +21,7 @@ type Adapter struct {
 	conn    *connection.Manager
 	pkMu    sync.Mutex
 	pkCache map[string][]pkColumn
+	keys    *keyset.Cache
 }
 
 // New creates a MySQL adapter without connecting.
@@ -27,6 +30,7 @@ func New(cfg *config.Prest) adapters.Adapter {
 		cfg:     cfg,
 		conn:    connection.NewManager(cfg),
 		pkCache: map[string][]pkColumn{},
+		keys:    keyset.NewCache(time.Now),
 	}
 }
 

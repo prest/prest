@@ -72,9 +72,20 @@ pluginpath = "./lib"
 host = "0.0.0.0"
 port = 3000
 timeout = 60 # seconds
-# Most rows any read returns and the largest accepted _page_size. Missing,
-# empty, 0, negative or unparsable values use 10000; there is no unlimited
-# value. Env: PREST_HTTP_MAX_ROWS=10000
+# Most rows any read returns. A larger _page_size is lowered to this value, and
+# the page offset uses the lowered size. When the limit leaves rows out, the
+# response has the header "Prest-Rows-Truncated: true". For tables and catalog
+# listings, every response with more rows after it also has the header
+# 'Link: <?...>; rel="next"'. Resolve that link against the request URL and
+# follow it until a response has none. Most reads of a table with a primary key
+# get a _cursor link. It continues after the last row, so rows added or removed
+# meanwhile do not shift the next page, except after a row whose sort value is
+# too long for a cursor: that step counts rows. Without an _order those reads
+# are sorted by the primary key. Views, joins, aggregates and keys the caller
+# may not read get a _page link. Do not build or change a _cursor yourself.
+# Scripts have no link and ignore _page unless they pass it to limitOffset.
+# Missing, empty, 0, negative or unparsable values use 10000; there is no
+# unlimited value. Env: PREST_HTTP_MAX_ROWS=10000
 # max_rows = 10000
 # http.max_body_bytes: largest request body one request may carry, in bytes. Env: PREST_HTTP_MAX_BODY_BYTES
 # max_body_bytes = 10485760

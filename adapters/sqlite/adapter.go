@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/ncruces/go-sqlite3"
@@ -17,6 +18,7 @@ import (
 	"github.com/prest/prest/v2/adapters/sqlite/internal/sqlgen"
 	"github.com/prest/prest/v2/config"
 	pctx "github.com/prest/prest/v2/context"
+	"github.com/prest/prest/v2/keyset"
 )
 
 const probeSQL = `SELECT COUNT(*) FROM sqlite_schema`
@@ -28,6 +30,7 @@ type Adapter struct {
 
 	cfg  *config.Prest
 	conn *connection.Manager
+	keys *keyset.Cache
 }
 
 func New(cfg *config.Prest) adapters.Adapter {
@@ -40,6 +43,7 @@ func New(cfg *config.Prest) adapters.Adapter {
 		Checker: acl.New(cfg),
 		cfg:     cfg,
 		conn:    connection.NewManager(cfg),
+		keys:    keyset.NewCache(time.Now),
 	}
 }
 

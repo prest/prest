@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/buntdb"
 )
@@ -927,4 +930,198 @@ func TestBuntCacheKeyScopedByMaxRows(t *testing.T) {
 	unscoped := *cfg
 	unscoped.KeyScope = ""
 	require.False(t, unscoped.BuntGet(key, httptest.NewRecorder()))
+}
+
+func nextPageHeader() http.Header {
+	h := http.Header{}
+	h.Set("Link", `<?_page=2>; rel="next"`)
+	h.Set(rowbudget.TruncatedHeader, "true")
+	return h
+}
+
+func storeRaw(t *testing.T, cfg *Config, key, stored string) {
+	t.Helper()
+	db, err := cfg.BuntConnect(key)
+	require.NoError(t, err)
+	require.NoError(t, db.Update(func(tx *buntdb.Tx) error {
+		_, _, err := tx.Set(cfg.scopedKey(key), stored, nil)
+		return err
+	}))
+}
+
+func loadRaw(t *testing.T, cfg *Config, key string) (stored string) {
+	t.Helper()
+	db, err := cfg.BuntConnect(key)
+	require.NoError(t, err)
+	require.NoError(t, db.View(func(tx *buntdb.Tx) error {
+		stored, err = tx.Get(cfg.scopedKey(key))
+		return err
+	}))
+	return stored
+}
+
+// Both replayed headers and the exact body survive reopening the store.
+func TestBuntSetHeadersReplaysTheHeaders(t *testing.T) {
+	t.Parallel()
+
+	cfg := buntCacheConfig(t)
+	cfg.BuntSetHeaders("/k?cut", "[1]\n\x00tail", nextPageHeader())
+	cfg.BuntSet("/k?whole", `[2]`)
+	require.NoError(t, cfg.Close())
+
+	cut := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet("/k?cut", cut))
+	require.Equal(t, "[1]\n\x00tail", cut.Body.String())
+	require.Equal(t, []string{`<?_page=2>; rel="next"`}, cut.Header().Values("Link"))
+	require.Equal(t, "true", cut.Header().Get(rowbudget.TruncatedHeader))
+	require.Equal(t, "prestd", cut.Header().Get("Cache-Server"))
+
+	whole := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet("/k?whole", whole))
+	require.Equal(t, `[2]`, whole.Body.String())
+	require.Empty(t, whole.Header().Values("Link"))
+	require.Empty(t, whole.Header().Values(rowbudget.TruncatedHeader))
+}
+
+// Only Link and the truncation flag are stored, and only they are replayed
+// even when a stored envelope names more.
+func TestBuntSetHeadersDropsOtherHeaders(t *testing.T) {
+	t.Parallel()
+
+	cfg := buntCacheConfig(t)
+	header := nextPageHeader()
+	header.Set("Set-Cookie", "session=secret")
+	cfg.BuntSetHeaders("/k?a", `[1]`, header)
+	require.NotContains(t, loadRaw(t, cfg, "/k?a"), "secret")
+
+	storeRaw(t, cfg, "/k?b", "\x00headers\x00"+`{"Link":["<?a>"],"Set-Cookie":["s=1"]}`+"\x00[1]")
+	rec := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet("/k?b", rec))
+	require.Equal(t, `[1]`, rec.Body.String())
+	require.Equal(t, "<?a>", rec.Header().Get("Link"))
+	require.Empty(t, rec.Header().Values("Set-Cookie"))
+}
+
+// An envelope that cannot be read is a miss: nothing is written.
+func TestBuntGetBrokenEnvelopeIsAMiss(t *testing.T) {
+	t.Parallel()
+
+	cfg := buntCacheConfig(t)
+	for name, stored := range map[string]string{
+		"no terminator":  "\x00headers\x00{}[1]",
+		"bad json":       "\x00headers\x00{\x00[1]",
+		"null headers":   "\x00headers\x00null\x00[1]",
+		"unknown frame":  "\x00truncated\x00[1]",
+		"truncated mark": "\x00head",
+	} {
+		key := "/k?" + name
+		storeRaw(t, cfg, key, stored)
+		rec := httptest.NewRecorder()
+		require.False(t, cfg.BuntGet(key, rec), name)
+		require.Empty(t, rec.Body.String(), name)
+		require.Empty(t, rec.Header(), name)
+	}
+}
+
+// Plugins may store any string: it comes back byte for byte, also when it
+// looks like a frame.
+func TestBuntSetBodyComesBackByteForByte(t *testing.T) {
+	t.Parallel()
+
+	cfg := buntCacheConfig(t)
+	bodies := []string{
+		"",
+		"\x00",
+		"\x00headers\x00" + `{"Link":["<?evil>"]}` + "\x00[1]",
+		"\x00headers\x00",
+		"\x00plain\x00[1]",
+		"\x00truncated\x00[1]",
+		"\xff\xfe binary \x00 tail",
+	}
+	for i, body := range bodies {
+		plain := fmt.Sprintf("/k?plain=%d", i)
+		cfg.BuntSet(plain, body)
+		rec := httptest.NewRecorder()
+		require.True(t, cfg.BuntGet(plain, rec), "%q", body)
+		require.Equal(t, body, rec.Body.String())
+		require.Empty(t, rec.Header().Values("Link"), "%q", body)
+
+		framed := fmt.Sprintf("/k?framed=%d", i)
+		cfg.BuntSetHeaders(framed, body, nextPageHeader())
+		rec = httptest.NewRecorder()
+		require.True(t, cfg.BuntGet(framed, rec), "%q", body)
+		require.Equal(t, body, rec.Body.String())
+		require.Equal(t, "true", rec.Header().Get(rowbudget.TruncatedHeader))
+	}
+}
+
+// serial: the two tests below measure the allocations of the whole process.
+// A refused entry must not cost a copy of the body.
+func TestBuntSetHeadersDoesNotCopyARefusedBody(t *testing.T) {
+	cfg := Config{Enabled: false}
+	body := strings.Repeat("x", 1<<16)
+	header := nextPageHeader()
+	plain := testing.AllocsPerRun(10, func() { cfg.BuntSet("/k?big", body) })
+	framed := testing.AllocsPerRun(10, func() { cfg.BuntSetHeaders("/k?big", body, header) })
+	require.Equal(t, plain, framed)
+}
+
+func TestBuntSetOverTheCapDoesNotCopyTheBody(t *testing.T) {
+	cfg := Config{Enabled: true, Time: 5, MaxBytes: 16}
+	body := "\x00" + strings.Repeat("x", 1<<20)
+	header := nextPageHeader()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range 10 {
+		cfg.BuntSet("/k?big", body)
+		cfg.BuntSetHeaders("/k?big", body, header)
+	}
+	runtime.ReadMemStats(&after)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(len(body)))
+}
+
+// The byte budget covers the envelope that is stored with the body.
+func TestBuntSetHeadersCountsTheEnvelope(t *testing.T) {
+	t.Parallel()
+
+	body := strings.Repeat("v", 50)
+	key := "/k?1"
+	cfg := boundedConfig(t, 10, int64(len(key)+len(body)))
+
+	cfg.BuntSetHeaders(key, body, nextPageHeader())
+	require.False(t, cfg.BuntGet(key, httptest.NewRecorder()))
+	cfg.BuntSet(key, body)
+	require.True(t, cfg.BuntGet(key, httptest.NewRecorder()))
+}
+
+// A value JSON would alter is not stored: a miss, never a changed header.
+func TestBuntSetHeadersRefusesInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	cfg := buntCacheConfig(t)
+	for i, name := range []string{"Link", rowbudget.TruncatedHeader} {
+		header := nextPageHeader()
+		header.Add(name, "<?a=\xff>")
+		key := fmt.Sprintf("/k?u=%d", i)
+		cfg.BuntSetHeaders(key, "b", header)
+		require.False(t, cfg.BuntGet(key, httptest.NewRecorder()), name)
+	}
+
+	header := nextPageHeader()
+	header.Set("X-Other", "\xff")
+	cfg.BuntSetHeaders("/k?other", "b", header)
+	require.True(t, cfg.BuntGet("/k?other", httptest.NewRecorder()), "a dropped header does not refuse the entry")
+}
+
+func TestBuntSetHeadersReplaysEveryValue(t *testing.T) {
+	t.Parallel()
+
+	cfg := buntCacheConfig(t)
+	links := []string{`<?_page=2>; rel="next"`, `<?_page=1>; rel="first"`}
+	cfg.BuntSetHeaders("/k?two", "b", http.Header{"Link": links})
+
+	rec := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet("/k?two", rec))
+	require.Equal(t, links, rec.Header().Values("Link"))
 }

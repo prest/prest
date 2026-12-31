@@ -67,10 +67,7 @@ func (e *Executor) Query(SQL string, params ...interface{}) adapters.Scanner {
 }
 
 func (e *Executor) QueryCtx(ctx context.Context, SQL string, params ...interface{}) adapters.Scanner {
-	err := e.verify(databaseFromContext(ctx), func(planner queryplan.Planner) (*queryplan.Node, error) {
-		return planner.ExplainCtx(ctx, SQL, params...)
-	})
-	if err != nil {
+	if err := e.CheckCtx(ctx, SQL, params...); err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
 	return e.QueryExecutor.QueryCtx(ctx, SQL, params...)
@@ -87,13 +84,16 @@ func (e *Executor) QueryCount(SQL string, params ...interface{}) adapters.Scanne
 }
 
 func (e *Executor) QueryCountCtx(ctx context.Context, SQL string, params ...interface{}) adapters.Scanner {
-	err := e.verify(databaseFromContext(ctx), func(planner queryplan.Planner) (*queryplan.Node, error) {
-		return planner.ExplainCtx(ctx, SQL, params...)
-	})
-	if err != nil {
+	if err := e.CheckCtx(ctx, SQL, params...); err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
 	return e.QueryExecutor.QueryCountCtx(ctx, SQL, params...)
+}
+
+func (e *Executor) CheckCtx(ctx context.Context, SQL string, params ...interface{}) error {
+	return e.verify(databaseFromContext(ctx), func(planner queryplan.Planner) (*queryplan.Node, error) {
+		return planner.ExplainCtx(ctx, SQL, params...)
+	})
 }
 
 func (e *Executor) verify(database string, explain func(queryplan.Planner) (*queryplan.Node, error)) error {

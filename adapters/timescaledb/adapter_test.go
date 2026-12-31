@@ -37,11 +37,11 @@ func TestTimescalePaginateMaxRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "LIMIT 10000 OFFSET 0", page)
 
-	req, err = http.NewRequest(http.MethodGet, "/db/public/metrics?_page_size=10001", nil)
+	req, err = http.NewRequest(http.MethodGet, "/db/public/metrics?_page=2&_page_size=12000", nil)
 	require.NoError(t, err)
 	page, err = a.PaginateIfPossible(req)
-	require.Error(t, err)
-	require.Empty(t, page)
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10000 OFFSET 10000", page)
 
 	capped := New(&config.Prest{HTTPMaxRows: 25})
 	req, err = http.NewRequest(http.MethodGet, "/db/public/metrics", nil)

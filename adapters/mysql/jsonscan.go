@@ -9,21 +9,19 @@ import (
 	"time"
 )
 
-func scanCountedRows(rows *sql.Rows, names []string, maxRows int) ([]byte, int, error) {
+func scanCountedRows(rows *sql.Rows, names []string, maxRows int, keys *hiddenKeys) ([]byte, int, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, 0, err
 	}
-	width := len(cols) - 1
-	if width < 0 {
-		return nil, 0, errBoundedRead
-	}
 	if names == nil {
-		names = cols[:width]
+		names = cols[:max(len(cols)-1, 0)]
 	}
-	if len(names) != width {
+	width := len(cols) - 1 - keys.count()
+	if width < 0 || len(names) != len(cols)-1 {
 		return nil, 0, errBoundedRead
 	}
+	names = names[:width]
 	types, err := columnTypeNames(rows, width)
 	if err != nil {
 		return nil, 0, err
@@ -36,9 +34,10 @@ func scanCountedRows(rows *sql.Rows, names []string, maxRows int) ([]byte, int, 
 		}
 		vals := make([]any, width)
 		var total int64
-		if err := rows.Scan(append(pointersTo(vals), &total)...); err != nil {
+		if err := rows.Scan(append(append(pointersTo(vals), keys.pointers()...), &total)...); err != nil {
 			return nil, 0, err
 		}
+		keys.scanned()
 		count = int(total)
 		out = append(out, rowMap(names, types, vals))
 	}

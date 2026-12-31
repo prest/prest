@@ -56,8 +56,7 @@ func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table,
 		return "", nil
 	}
 	readable := func(col string) (bool, error) {
-		fields, err := h.perms.FieldsPermissions(columnRequest(r, col), database, schema, table, "read", userName)
-		return len(fields) > 0, err
+		return h.columnReadable(r, database, schema, table, userName, col)
 	}
 	// A queried table granting "*" lets a bare name through, but SQL resolves
 	// an unqualified name to whichever joined table has the column, so it must
@@ -91,6 +90,11 @@ func (h *CRUDHandler) unreadableColumn(r *http.Request, database, schema, table,
 		}
 	}
 	return "", nil
+}
+
+func (h *CRUDHandler) columnReadable(r *http.Request, database, schema, table, userName, col string) (bool, error) {
+	fields, err := h.perms.FieldsPermissions(columnRequest(r, col), database, schema, table, "read", userName)
+	return len(fields) > 0, err
 }
 
 // unreadableJoin returns the first _join target userName could not read with a

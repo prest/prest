@@ -213,5 +213,5 @@ func TestCacheKeyScopeFollowsMaxRows(t *testing.T) {
 	v, configPath := viperCfg()
 	cfg := &Prest{}
 	require.NoError(t, Parse(v, cfg, configPath))
-	require.Equal(t, "max_rows=500", cfg.Cache.KeyScope)
+	require.Equal(t, "response-headers;max_rows=500", cfg.Cache.KeyScope)
 }

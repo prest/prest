@@ -32,14 +32,53 @@ func TestSQLiteMaxRows(t *testing.T) {
 	t.Parallel()
 	base := helpers.ServerURL(t)
 	// No page: the first 10000 rows.
-	require.Len(t, rows(t, base+seedRows, "no page"), 10000)
-	// A page above the cap is refused.
-	expect(t, http.MethodGet, base+seedRows+"?_page=1&_page_size=10001", nil, http.StatusBadRequest, "oversize page")
-	// A page of exactly the cap keeps the requested order.
-	got := rows(t, base+seedRows+"?_order=-id&_page=1&_page_size=10000", "page at the cap")
+	require.Len(t, helpers.GetRows(t, base+seedRows, "", true, "no page"), 10000)
+	// A page above the cap is capped and marked.
+	first := helpers.GetRows(t, base+seedRows+"?_order=id&_page=1&_page_size=12000", "", true, "oversize page")
+	require.Equal(t, helpers.Sequence(1, 10000), helpers.Ints(t, first, "id"))
+	// Page 2 of that size starts at row 10001 and is complete: no header.
+	second := helpers.GetRows(t, base+seedRows+"?_order=id&_page=2&_page_size=12000", "", false, "second page")
+	require.Equal(t, []int{10001}, helpers.Ints(t, second, "id"))
+	// A non-numeric page size stays refused.
+	expect(t, http.MethodGet, base+seedRows+"?_page_size=abc", nil, http.StatusBadRequest, "invalid page size")
+	// A page of exactly the cap keeps the requested order and is not marked.
+	got := helpers.GetRows(t, base+seedRows+"?_order=-id&_page=1&_page_size=10000", "", false, "page at the cap")
 	require.Len(t, got, 10000)
 	require.EqualValues(t, 10001, got[0]["id"])
 	require.EqualValues(t, 2, got[len(got)-1]["id"])
+}
+
+// GET scripts over the cap are capped and marked.
+func TestSQLiteScriptMaxRows(t *testing.T) {
+	t.Parallel()
+	base := helpers.QueriesServerURL(t)
+	token := helpers.LoginToken(t, base, adminUser, adminPass)
+	script := base + "/_QUERIES/max_rows/"
+
+	// A script selecting all 10001 rows answers the first 10000, marked.
+	all := helpers.GetRows(t, script+"seed_all", token, true, "script over the cap")
+	require.Equal(t, helpers.Sequence(1, 10000), helpers.Ints(t, all, "id"))
+	// A limitOffset of 12000 is capped to 10000 and marked.
+	first := helpers.GetRows(t, script+"limit_seed?page=1&size=12000", token, true, "oversize limitOffset")
+	require.Equal(t, helpers.Sequence(1, 10000), helpers.Ints(t, first, "id"))
+	// Page 2 continues at row 10001, with no header.
+	second := helpers.GetRows(t, script+"limit_seed?page=2&size=12000", token, false, "second page")
+	require.Equal(t, []int{10001}, helpers.Ints(t, second, "id"))
+}
+
+// The /databases listing of a registry is marked when the cap leaves an alias
+// out. SQLite has one schema and database per file, so two aliases and
+// http.max_rows=1 are what make a catalog listing exceed the cap.
+func TestSQLiteRegistryDatabasesTruncated(t *testing.T) {
+	t.Parallel()
+	base := lowMaxRowsServer(t, 1, "store", "archive")
+
+	// Unpaged: one of the two aliases, marked.
+	require.Len(t, helpers.GetRows(t, base+"/databases", "", true, "unpaged"), 1)
+	// A size above the cap: capped to one alias, marked.
+	require.Len(t, helpers.GetRows(t, base+"/databases?_page=1&_page_size=5", "", true, "oversize page 1"), 1)
+	// Page 2 holds the last alias: nothing left out, no header.
+	require.Len(t, helpers.GetRows(t, base+"/databases?_page=2&_page_size=5", "", false, "oversize page 2"), 1)
 }
 
 // A write whose RETURNING set is over the cap is refused and changes nothing.
@@ -52,9 +91,10 @@ func TestSQLiteReturningOverMaxRowsRollsBack(t *testing.T) {
 }
 
 // lowMaxRowsServer runs the stack's prestd binary with http.max_rows on its own
-// copy of the seeded file, and returns its URL. Every service of the stack keeps
+// copy of the seeded file, and returns its URL. With aliases it serves a
+// [[databases]] registry instead, one copy per alias. Every service of the stack keeps
 // the default of 10000, where http.max_batch_records refuses a batch first.
-func lowMaxRowsServer(t *testing.T, maxRows int) string {
+func lowMaxRowsServer(t *testing.T, maxRows int, aliases ...string) string {
 	t.Helper()
 	bin := os.Getenv("PRESTD_BIN")
 	if bin == "" {
@@ -67,7 +107,13 @@ func lowMaxRowsServer(t *testing.T, maxRows int) string {
 	db := filepath.Join(dir, "shop.db")
 	require.NoError(t, os.WriteFile(db, raw, 0o600))
 	conf := filepath.Join(dir, "prest.toml")
-	require.NoError(t, os.WriteFile(conf, []byte("[access]\nrestrict = false\n"), 0o600))
+	toml := "[access]\nrestrict = false\n"
+	for _, alias := range aliases {
+		file := filepath.Join(dir, alias+".db")
+		require.NoError(t, os.WriteFile(file, raw, 0o600))
+		toml += fmt.Sprintf("\n[[databases]]\nalias = %q\nengine = \"sqlite\"\npath = %q\n", alias, file)
+	}
+	require.NoError(t, os.WriteFile(conf, []byte(toml), 0o600))
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -84,9 +130,11 @@ func lowMaxRowsServer(t *testing.T, maxRows int) string {
 		"PREST_CONF=" + conf,
 		"PREST_JWT_DEFAULT=false",
 		"PREST_ENGINE=sqlite",
-		"PREST_SQLITE_PATH=" + db,
 		"PREST_HTTP_PORT=" + strconv.Itoa(address.Port),
 		"PREST_HTTP_MAX_ROWS=" + strconv.Itoa(maxRows),
+	}
+	if len(aliases) == 0 {
+		cmd.Env = append(cmd.Env, "PREST_SQLITE_PATH="+db)
 	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

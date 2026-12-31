@@ -17,7 +17,7 @@ func NewCollector(charge func(int64) error) *Collector {
 }
 
 func (c *Collector) Add(rows *sql.Rows) (int, error) {
-	out, _, err := scan(rows, math.MaxInt, c.header, c.charge)
+	out, _, _, err := scan(rows, math.MaxInt, 0, c.header, c.charge)
 	if err != nil {
 		return 0, err
 	}

@@ -871,9 +871,9 @@ func TestExecuteFromScripts_UnEscapeCannotReintroduceQuotes(t *testing.T) {
 }
 
 // TestExecuteFromScripts_LimitOffsetRefusesBadPagination pins the fail-closed
-// behavior: limitOffset aborts the render when its arguments do not parse or
-// exceed http.max_rows, so a bad page never turns a paginated script into a
-// full-table read.
+// behavior: limitOffset aborts the render when its arguments do not parse, so a
+// bad page never turns a paginated script into a full-table read. A size above
+// http.max_rows is capped on GET.
 func TestExecuteFromScripts_LimitOffsetRefusesBadPagination(t *testing.T) {
 	t.Parallel()
 	base := helpers.ServerURL(t)
@@ -891,11 +891,11 @@ func TestExecuteFromScripts_LimitOffsetRefusesBadPagination(t *testing.T) {
 	require.NotContains(t, body, `"name"`,
 		"a refused page must not return rows")
 
-	// Page size above the cap: expected to fail with 400 for the same reason.
-	status, body = scriptBody(t,
-		base+"/_QUERIES/fulltable/get_limitoffset_params?page=1&size=10001", "GET", nil)
-	require.Equal(t, http.StatusBadRequest, status)
-	require.NotContains(t, body, `"name"`)
+	// Page size above the cap: a GET script caps it instead of refusing it.
+	// Expected 200 with rows and no header, because test7 is far below the cap.
+	rows := helpers.GetRows(t,
+		base+"/_QUERIES/fulltable/get_limitoffset_params?page=1&size=10001", "", false, "LimitOffsetCapped")
+	require.NotEmpty(t, rows)
 }
 
 // TestExecuteFromScripts_DefaultOrValueWithRejectedParam covers an interaction that

@@ -1,0 +1,16 @@
+DROP TABLE IF EXISTS public.keyset_child;
+DROP TABLE IF EXISTS public.keyset_parent;
+DROP TABLE IF EXISTS public.keyset_part;
+DROP TABLE IF EXISTS public.keyset_dropped;
+DROP TABLE IF EXISTS public.keyset_numeric;
+DROP TABLE IF EXISTS public.keyset_tstz;
+DROP TABLE IF EXISTS public.keyset_uuid;
+DROP TABLE IF EXISTS public.keyset_notvalid;
+DROP TABLE IF EXISTS public.keyset_wide;
+DROP TABLE IF EXISTS public.keyset_ddl;
+DROP TABLE IF EXISTS public.keyset_mut;
+DROP TABLE IF EXISTS public.keyset_secret;
+DROP TABLE IF EXISTS public.keyset_plain;
+DROP TABLE IF EXISTS public.keyset_float;
+DROP TABLE IF EXISTS public.keyset_pair;
+DROP TABLE IF EXISTS public.keyset_items;

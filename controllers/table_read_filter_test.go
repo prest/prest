@@ -90,7 +90,7 @@ func TestPageWindow(t *testing.T) {
 		{query: "_page=x", err: true},
 		{query: "_page=", err: true},
 		{query: "_page=1&_page_size=x", err: true},
-		{query: "_page=1&_page_size=101", err: true},
+		{query: "_page=1&_page_size=101", offset: 0, limit: 100},
 		{query: "_page=9223372036854775807&_page_size=2", err: true},
 		{query: "_page_size=10&_page_size=11", err: true},
 		{query: "_page=1&_page=2", err: true},
@@ -99,14 +99,14 @@ func TestPageWindow(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
 			t.Parallel()
-			offset, limit, err := pageWindow(pageRequest(tc.query), 100)
+			window, err := requestRowWindow(pageRequest(tc.query), 100)
 			if tc.err {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.offset, offset)
-			require.Equal(t, tc.limit, limit)
+			require.Equal(t, tc.offset, window.offset)
+			require.Equal(t, tc.limit, window.limit)
 		})
 	}
 }
@@ -133,7 +133,7 @@ func TestPageWindowMaxRows(t *testing.T) {
 	require.Equal(t, rowWindow{}, w)
 }
 
-func TestPageWindowRefusesOversizePage(t *testing.T) {
+func TestPageWindowCapsOversizePage(t *testing.T) {
 	t.Parallel()
 
 	for _, query := range []string{
@@ -141,8 +141,10 @@ func TestPageWindowRefusesOversizePage(t *testing.T) {
 		"_page=3&_page_size=4611686018427387904",
 		"_page=1&_page_size=4",
 	} {
-		_, _, err := pageWindow(pageRequest(query), 3)
-		require.Error(t, err, query)
+		window, err := requestRowWindow(pageRequest(query), 3)
+		require.NoError(t, err, query)
+		require.Equal(t, 3, window.limit, query)
+		require.True(t, window.capped, query)
 	}
 }
 

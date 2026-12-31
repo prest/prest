@@ -63,6 +63,12 @@ name = "test3"
 permissions = ["read"]
 fields = ["id", "name"]
 
+# Pagination: readable, but not its key (suites keyset_test.go).
+[[access.tables]]
+name = "keyset_secret"
+permissions = ["read"]
+fields = ["label", "grp"]
+
 [[access.tables]]
 database = "main"
 schema = "join-api"

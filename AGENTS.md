@@ -79,6 +79,7 @@ Integration targets need Docker.
 | `registry/` | Adapter registry implementation |
 | `querystore/`, `scriptsource/`, `requestcolumns/` | Value types the ports name |
 | `dberr/`, `batchvalues/`, `requestquery/` | Shared adapter helpers: database errors, batch default values and limits, `_join` and `_groupby` request parsing |
+| `keyset/` | Cursor pagination rules shared by handlers and engines: order terms, cursor encoding, query fingerprint, key cache |
 | `requestbudget/` | Request-scoped charger for the in-flight request-body memory budget, installed by the body-limit middleware and used by decoders |
 | `scanner/`, `access/` | Result scanning and table access rules used by the engines |
 | `cache/`, `plugins/` | Response cache and runtime plugins |

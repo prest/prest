@@ -39,6 +39,8 @@ type FuncRegistry struct {
 	// question placeholders and backtick identifiers for the MySQL dialect.
 	mysql  bool
 	sqlite bool
+
+	pageCuts *PageCuts
 }
 
 // NewFuncRegistry builds a registry for templateData, moving the reserved raw
@@ -47,6 +49,7 @@ func NewFuncRegistry(templateData map[string]interface{}) *FuncRegistry {
 	fr := &FuncRegistry{TemplateData: templateData}
 	fr.rawParams = takeRawMap(templateData, rawParamKey)
 	fr.rawHeaders = takeRawMap(templateData, rawHeaderKey)
+	fr.pageCuts = takePageCuts(templateData)
 	return fr
 }
 
@@ -129,15 +132,25 @@ func LimitOffset(pageNumberStr, pageSizeStr string) (string, error) {
 
 // OFFSET is computed here: MySQL rejects an expression in OFFSET.
 func LimitOffsetMax(pageNumberStr, pageSizeStr string, maxRows int) (string, error) {
-	offset, limit, err := window(&pageNumberStr, &pageSizeStr, maxRows)
-	if err != nil {
-		return "", err
-	}
-	return clause(offset, limit), nil
+	return limitOffset(pageNumberStr, pageSizeStr, maxRows, nil)
 }
 
 func (fr *FuncRegistry) limitOffset(pageNumber, pageSize string) (string, error) {
-	return LimitOffsetMax(pageNumber, pageSize, fr.MaxRows)
+	return limitOffset(pageNumber, pageSize, fr.MaxRows, fr.pageCuts)
+}
+
+func limitOffset(pageNumber, pageSize string, maxRows int, cuts *PageCuts) (string, error) {
+	page, err := window(&pageNumber, &pageSize, maxRows)
+	if err != nil {
+		return "", err
+	}
+	if page.Capped {
+		if cuts == nil {
+			return "", ErrInvalidPageSize
+		}
+		cuts.clauses = append(cuts.clauses, page.Clause())
+	}
+	return page.Clause(), nil
 }
 
 // boundValue resolves the value to bind for key.

@@ -13,6 +13,7 @@ TimescaleDB-specific features (time_bucket, continuous aggregates) are supported
 | DDL | Standard SQL | Hypertable conversion (`create_hypertable`), policies — use `/_QUERIES` custom SQL |
 | Time-series operators | N/A | `_groupby=time_bucket('interval', column)` supported for time-based aggregation |
 | Continuous aggregates | N/A | Materialized views appear as queryable tables; create via `/_QUERIES` custom SQL |
+| Next page link | A table with a primary key gets a `_cursor`, sorted by the key when there is no `_order` | The same for ordinary tables. A hypertable gets a `_cursor` only when the request has an `_order`: sorting every chunk by the primary key is too slow to be the default. Without one it gets a `_page` link |
 | Wire / driver | `lib/pq` + postgres adapter | Same `lib/pq` + postgres adapter (Timescale is wire-compatible) |
 | System schemas | `pg_catalog` / `information_schema` | Extra `_timescaledb_*` schemas visible; can be filtered with ACL later |
 | Optional adapter ports | Implemented directly by `adapters/postgres` | The wrapper embeds the `adapters.Adapter` interface, which does not promote optional ports, so `adapters/timescaledb/adapter_helpers.go` forwards `Connect`, `DB`, `QueryRegistry` and `ScriptPermissionsChecker` to the wrapped postgres adapter. Without them `queries.storage = "database"` failed at startup and `/_QUERIES` scripts were denied. |

@@ -444,6 +444,7 @@ func TestCatalogRegistryDatabasesMaxRows(t *testing.T) {
 		t.Parallel()
 		rec := get(newHandler(t, 1, 0, 1), "")
 		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "true", rec.Header().Get(rowbudget.TruncatedHeader))
 		require.JSONEq(t, `[{"datname":"analytics","name":"analytics","physical_name":"warehouse"}]`, rec.Body.String())
 	})
 
@@ -457,14 +458,27 @@ func TestCatalogRegistryDatabasesMaxRows(t *testing.T) {
 			rec := get(newHandler(t, 5, 0, 0), q)
 			require.Equal(t, http.StatusOK, rec.Code, q)
 			require.JSONEq(t, `[]`, rec.Body.String(), q)
+			require.Empty(t, rec.Header().Values(rowbudget.TruncatedHeader), q)
 		}
+	})
+
+	t.Run("oversize is capped", func(t *testing.T) {
+		t.Parallel()
+		for _, q := range []string{"?_page_size=6", "?_page=1&_page_size=6"} {
+			rec := get(newHandler(t, 1, 0, 1), q)
+			require.Equal(t, http.StatusOK, rec.Code, q)
+			require.JSONEq(t, `[{"datname":"analytics","name":"analytics","physical_name":"warehouse"}]`, rec.Body.String(), q)
+			require.Equal(t, "true", rec.Header().Get(rowbudget.TruncatedHeader), q)
+		}
+		rec := get(newHandler(t, 5, 1, 1), "?_page_size=6")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Empty(t, rec.Header().Values(rowbudget.TruncatedHeader))
 	})
 
 	t.Run("invalid", func(t *testing.T) {
 		t.Parallel()
 		cases := map[string]string{
 			"?_page_size=abc":            template.ErrInvalidPageSize.Error(),
-			"?_page_size=6":              template.ErrInvalidPageSize.Error(),
 			"?_page_size=-1":             template.ErrInvalidPageSize.Error(),
 			"?_page=x":                   template.ErrInvalidPage.Error(),
 			"?_page_size=1&_page_size=2": template.ErrInvalidPageSize.Error(),
@@ -975,8 +989,8 @@ func TestCatalogOversizePageRefused(t *testing.T) {
 		},
 	}
 	queries := []string{
-		"_page_size=4611686018427387904",
-		"_page=3&_page_size=4611686018427387904",
+		"_page_size=abc",
+		"_page_size=-1",
 		"_page=9223372036854775807&_page_size=2",
 		"_page_size=10&_page_size=11",
 	}
@@ -989,7 +1003,6 @@ func TestCatalogOversizePageRefused(t *testing.T) {
 				call(f.handler(mockgen.NewMockPermissionsChecker(f.ctrl), true), rec, query)
 
 				require.Equal(t, http.StatusBadRequest, rec.Code)
-				require.NotContains(t, rec.Body.String(), "4611686018427387904")
 				require.Empty(t, f.statements())
 			})
 		}
@@ -2474,4 +2487,23 @@ func FuzzListingQueryIsRowIndependent(f *testing.F) {
 			require.Equal(t, accepted[0].values, accepted[1].values)
 		}
 	})
+}
+
+func TestCatalogOversizePageCapped(t *testing.T) {
+	t.Parallel()
+
+	for query, want := range map[string][]string{
+		"_page_size=4611686018427387904":         {"t1", "t2", "t3"},
+		"_page=2&_page_size=4611686018427387904": {"t4", "t5"},
+	} {
+		f := newCatalogFilterFixture(t)
+		f.maxRows = 3
+		f.respond("SELECT tables", maxRowsTables(5), nil)
+		rec := httptest.NewRecorder()
+		f.handler(permsDeciding(f.ctrl, "prest-test", "alice", allowAll), true).ListTables(rec, tablesRequest(query, "alice"))
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, want, bodyValues(t, rec.Body.Bytes(), "name"), query)
+		require.Equal(t, len(want) == 3, rec.Header().Get(rowbudget.TruncatedHeader) == "true", query)
+	}
 }

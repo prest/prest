@@ -417,6 +417,14 @@ func closer(body io.Closer) {
 }
 
 func (a *Adapter) SelectFields(fields []string) (string, error) {
+	list, err := selectList(fields)
+	if err != nil {
+		return "", err
+	}
+	return "SELECT " + list + " FROM", nil
+}
+
+func selectList(fields []string) (string, error) {
 	if len(fields) == 0 {
 		return "", errMustSelectOneField
 	}
@@ -428,7 +436,7 @@ func (a *Adapter) SelectFields(fields []string) (string, error) {
 		}
 		aux[i] = q
 	}
-	return "SELECT " + strings.Join(aux, ",") + " FROM", nil
+	return strings.Join(aux, ","), nil
 }
 
 func (a *Adapter) SelectSQL(selectStr, database, schema, table string) string {

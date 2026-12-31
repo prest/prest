@@ -11,19 +11,24 @@ import (
 )
 
 func Array(rows *sql.Rows, maxRows int, charge func(int64) error) (buf []byte, n int, more bool, err error) {
-	out, more, err := scan(rows, maxRows, headerOnce(charge), charge)
+	buf, _, n, more, err = Keyed(rows, maxRows, 0, charge)
+	return buf, n, more, err
+}
+
+func Keyed(rows *sql.Rows, maxRows, hidden int, charge func(int64) error) (buf []byte, last []any, n int, more bool, err error) {
+	out, last, more, err := scan(rows, maxRows, hidden, headerOnce(charge), charge)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, nil, 0, false, err
 	}
 	buf, err = Marshal(out, charge)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, nil, 0, false, err
 	}
-	return buf, len(out), more, nil
+	return buf, last, len(out), more, nil
 }
 
 func Object(rows *sql.Rows, charge func(int64) error) ([]byte, error) {
-	out, _, err := scan(rows, 1, headerOnce(charge), charge)
+	out, _, _, err := scan(rows, 1, 0, headerOnce(charge), charge)
 	if err != nil {
 		return nil, err
 	}
@@ -39,23 +44,24 @@ func headerOnce(charge func(int64) error) func([]string) error {
 	return func(cols []string) error { return charge(headerCost(len(cols))) }
 }
 
-func scan(rows *sql.Rows, maxRows int, header func([]string) error, charge func(int64) error) ([]map[string]any, bool, error) {
+func scan(rows *sql.Rows, maxRows, hidden int, header func([]string) error, charge func(int64) error) (out []map[string]any, last []any, more bool, err error) {
 	names, err := rows.Columns()
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	cols := slices.Clone(names)
 	if err := header(cols); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	kinds, err := columnKinds(rows)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	out := make([]map[string]any, 0)
+	shown := len(cols) - hidden
+	out = make([]map[string]any, 0)
 	for rows.Next() {
 		if len(out) >= maxRows {
-			return out, true, nil
+			return out, last, true, nil
 		}
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -63,21 +69,24 @@ func scan(rows *sql.Rows, maxRows int, header func([]string) error, charge func(
 			ptrs[i] = &vals[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		if err := charge(rowCost(vals, kinds)); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
-		row := make(map[string]any, len(cols))
-		for i, name := range cols {
+		row := make(map[string]any, shown)
+		for i, name := range cols[:shown] {
 			row[name] = normalize(vals[i], kinds[i])
 		}
 		out = append(out, row)
+		if hidden > 0 {
+			last = vals[shown:]
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	return out, false, nil
+	return out, last, false, nil
 }
 
 func columnKinds(rows *sql.Rows) ([]string, error) {

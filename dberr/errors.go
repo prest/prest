@@ -22,6 +22,30 @@ var ErrIntegrityViolation = errors.New("integrity constraint violation")
 
 var ErrTooManyRows = errors.New("result exceeds the maximum number of rows")
 
+var ErrValue = errors.New("value does not fit the column")
+
+type ValueError struct {
+	Err error
+}
+
+func (e *ValueError) Error() string { return e.Err.Error() }
+
+func (e *ValueError) Unwrap() error { return e.Err }
+
+func (e *ValueError) Is(target error) bool { return target == ErrValue }
+
+var ErrTimeout = errors.New("statement timed out")
+
+type TimeoutError struct {
+	Err error
+}
+
+func (e *TimeoutError) Error() string { return e.Err.Error() }
+
+func (e *TimeoutError) Unwrap() error { return e.Err }
+
+func (e *TimeoutError) Is(target error) bool { return target == ErrTimeout }
+
 type IntegrityKind int
 
 const (

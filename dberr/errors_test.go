@@ -149,3 +149,35 @@ func TestIsUnavailable(t *testing.T) {
 		require.Equal(t, tc.want, IsUnavailable(tc.err), tc.name)
 	}
 }
+
+// ValueError marks the cause without changing its text, so today's messages stay.
+func TestValueErrorKeepsTextAndCause(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("Incorrect DATE value")
+	err := fmt.Errorf("query: %w", &ValueError{Err: cause})
+
+	if got, want := err.Error(), "query: Incorrect DATE value"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+	if !errors.Is(err, ErrValue) || !errors.Is(err, cause) {
+		t.Fatal("a ValueError must match ErrValue and its cause")
+	}
+	if errors.Is(cause, ErrValue) || errors.Is(err, ErrUnavailable) || IsIntegrityViolation(err) {
+		t.Fatal("a ValueError must not match other classes")
+	}
+}
+
+func TestTimeoutErrorKeepsTextAndCause(t *testing.T) {
+	t.Parallel()
+
+	cause := errors.New("Query execution was interrupted, maximum statement execution time exceeded")
+	err := fmt.Errorf("read: %w", &TimeoutError{Err: cause})
+
+	require.EqualError(t, err, "read: "+cause.Error())
+	require.ErrorIs(t, err, ErrTimeout)
+	require.ErrorIs(t, err, cause)
+	require.NotErrorIs(t, err, ErrUnavailable)
+	require.NotErrorIs(t, err, ErrValue)
+	require.NotErrorIs(t, cause, ErrTimeout)
+}

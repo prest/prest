@@ -22,6 +22,10 @@ var errBoundedRead = errors.New("statement cannot run as a bounded read")
 
 var unboundableErrors = map[uint16]bool{1060: true, 1064: true, 1235: true, 1248: true}
 
+var valueErrors = map[uint16]bool{1267: true, 1292: true, 1525: true, 3854: true, 3988: true}
+
+var timeoutErrors = map[uint16]bool{1205: true, 1317: true, 3024: true, 3572: true}
+
 var scriptUnwrappableErrors = withErrorNumbers(unboundableErrors, 1234, 3954)
 
 func scanErr(err error) adapters.Scanner {
@@ -39,7 +43,7 @@ func wrapDriver(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, dberr.ErrUnavailable) {
+	if errors.Is(err, dberr.ErrUnavailable) || errors.Is(err, dberr.ErrValue) || errors.Is(err, dberr.ErrTimeout) {
 		return err
 	}
 	if errors.Is(err, mysql.ErrInvalidConn) || dberr.IsUnavailable(err) {
@@ -57,6 +61,12 @@ func wrapDriver(err error) error {
 		}
 		if kind := mysqlIntegrityKind(me); kind != dberr.IntegrityNone {
 			return &dberr.IntegrityError{Kind: kind}
+		}
+		if valueErrors[me.Number] {
+			return &dberr.ValueError{Err: err}
+		}
+		if timeoutErrors[me.Number] {
+			return &dberr.TimeoutError{Err: err}
 		}
 	}
 	return err
@@ -124,22 +134,33 @@ func (a *Adapter) QueryCtx(ctx context.Context, query string, params ...any) ada
 }
 
 func (a *Adapter) budgetedQuery(ctx context.Context, db queryer, b *rowbudget.Budget, query string, params ...any) adapters.Scanner {
-	granted, err := b.Reserve(a.cfg.MaxRows())
+	truncation := rowbudget.TruncationFrom(ctx)
+	granted, err := b.Reserve(truncation.Want(a.cfg.MaxRows()))
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, count, err := a.boundedRead(ctx, db, query, granted, params)
+	var keys *hiddenKeys
+	if st, ok := truncation.Expected(query); ok {
+		keys = newHiddenKeys(st)
+	}
+	buf, count, err := a.boundedRead(ctx, db, truncation.Probe(query), granted, params, keys)
 	if err != nil {
 		_ = b.Settle(granted, 0)
 		return scanErr(err)
 	}
+	if buf != nil && count > granted && truncation.Cut(granted) {
+		count = granted
+	}
 	if err := b.Settle(granted, count); err != nil {
 		return scanErr(err)
+	}
+	if keys != nil {
+		truncation.Keep(keys.position())
 	}
 	return scanBuf(buf, nil, true)
 }
 
-func (a *Adapter) boundedRead(ctx context.Context, db queryer, query string, granted int, params []any) ([]byte, int, error) {
+func (a *Adapter) boundedRead(ctx context.Context, db queryer, query string, granted int, params []any, keys *hiddenKeys) ([]byte, int, error) {
 	if err := guardBare(ctx, db, query); err != nil {
 		if unpreparable(err) {
 			return nil, 0, errBoundedRead
@@ -149,13 +170,22 @@ func (a *Adapter) boundedRead(ctx context.Context, db queryer, query string, gra
 	if granted == 0 {
 		return a.existsRead(ctx, db, query, params)
 	}
-	buf, count, err := a.countedRead(ctx, db, boundedSQL(query, ""), nil, granted, params)
+	buf, count, err := a.sortedRead(ctx, db, query, granted, params, keys)
+	if err != nil || !keys.sortWasCut() {
+		return buf, count, err
+	}
+	*keys = *keys.sortedWhole()
+	return a.sortedRead(ctx, db, query, granted, params, keys)
+}
+
+func (a *Adapter) sortedRead(ctx context.Context, db queryer, query string, granted int, params []any, keys *hiddenKeys) ([]byte, int, error) {
+	buf, count, err := a.countedRead(ctx, db, keys.pinSortLength(boundedSQL(query, "")), nil, granted, params, keys)
 	if mysqlErrorNumber(err) == 1060 {
 		names, nerr := a.metadataColumns(ctx, db, query, params)
 		if nerr != nil {
 			return nil, 0, nerr
 		}
-		buf, count, err = a.countedRead(ctx, db, boundedSQL(query, columnList(len(names))), names, granted, params)
+		buf, count, err = a.countedRead(ctx, db, keys.pinSortLength(boundedSQL(query, columnList(len(names)))), names, granted, params, keys)
 	}
 	if unboundableErrors[mysqlErrorNumber(err)] {
 		return nil, 0, errBoundedRead
@@ -192,14 +222,14 @@ func columnList(n int) string {
 	return " (" + strings.Join(cols, ", ") + ")"
 }
 
-func (a *Adapter) countedRead(ctx context.Context, db queryer, stmt string, names []string, granted int, params []any) ([]byte, int, error) {
+func (a *Adapter) countedRead(ctx context.Context, db queryer, stmt string, names []string, granted int, params []any, keys *hiddenKeys) ([]byte, int, error) {
 	args := append(append(make([]any, 0, len(params)+2), params...), granted+1, granted)
 	rows, err := a.execQuery(ctx, db, stmt, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	return scanCountedRows(rows, names, granted)
+	return scanCountedRows(rows, names, granted, keys)
 }
 
 func (a *Adapter) metadataColumns(ctx context.Context, db queryer, query string, params []any) ([]string, error) {

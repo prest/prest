@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
@@ -9,14 +10,21 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tidwall/buntdb"
+
+	"github.com/prest/prest/v2/rowbudget"
 )
 
 const (
 	storeFilePrefix = "prestd"
 	retryInterval   = time.Minute
 	sweepInterval   = time.Second
+	frameStart      = "\x00"
+	plainFrame      = "\x00plain\x00"
+	headersFrame    = "\x00headers\x00"
+	headersEnd      = "\x00"
 )
 
 var (
@@ -193,13 +201,83 @@ func (c Config) BuntGet(key string, w http.ResponseWriter) bool {
 	if err != nil || !found {
 		return false
 	}
+	header, body, ok := unframe(val)
+	if !ok {
+		return false
+	}
 	w.Header().Set("Cache-Server", "prestd")
+	for name, values := range header {
+		w.Header()[name] = values
+	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(val))
+	_, _ = w.Write([]byte(body))
 	return true
 }
 
+func (c Config) BuntSetHeaders(key, value string, header http.Header) {
+	c.put(key, value, func() (string, bool) {
+		kept := replayable(header)
+		meta, err := json.Marshal(kept)
+		if err != nil || !validUTF8(kept) {
+			return "", false
+		}
+		return headersFrame + string(meta) + headersEnd, true
+	})
+}
+
 func (c Config) BuntSet(key, value string) {
+	c.put(key, value, func() (string, bool) {
+		if strings.HasPrefix(value, frameStart) {
+			return plainFrame, true
+		}
+		return "", true
+	})
+}
+
+func replayable(header http.Header) http.Header {
+	kept := http.Header{}
+	for _, name := range [...]string{"Link", rowbudget.TruncatedHeader} {
+		if values := header.Values(name); len(values) > 0 {
+			kept[name] = values
+		}
+	}
+	return kept
+}
+
+func validUTF8(header http.Header) bool {
+	for _, values := range header {
+		for _, value := range values {
+			if !utf8.ValidString(value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func unframe(stored string) (http.Header, string, bool) {
+	if !strings.HasPrefix(stored, frameStart) {
+		return nil, stored, true
+	}
+	if body, ok := strings.CutPrefix(stored, plainFrame); ok {
+		return nil, body, true
+	}
+	rest, ok := strings.CutPrefix(stored, headersFrame)
+	if !ok {
+		return nil, "", false
+	}
+	meta, body, ok := strings.Cut(rest, headersEnd)
+	if !ok {
+		return nil, "", false
+	}
+	var header http.Header
+	if err := json.Unmarshal([]byte(meta), &header); err != nil || header == nil {
+		return nil, "", false
+	}
+	return replayable(header), body, true
+}
+
+func (c Config) put(key, value string, frame func() (string, bool)) {
 	uri := strings.Split(key, "?")
 	cacheRule, cacheTime := c.EndpointRules(uri[0])
 	if !c.Enabled || !cacheRule {
@@ -208,8 +286,12 @@ func (c Config) BuntSet(key, value string) {
 	if cacheTime <= 0 {
 		return
 	}
+	prefix, ok := frame()
+	if !ok {
+		return
+	}
 	key = c.scopedKey(key)
-	size := int64(len(key) + len(value))
+	size := int64(len(key) + len(prefix) + len(value))
 	maxBytes := c.effectiveMaxBytes()
 	if size > maxBytes {
 		return
@@ -217,7 +299,7 @@ func (c Config) BuntSet(key, value string) {
 	lim := limits{entries: c.effectiveMaxEntries(), bytes: maxBytes}
 	ttl := clampedTTL(cacheTime)
 	_ = c.withStore(func(st *store) error {
-		return st.set(key, value, size, ttl, lim)
+		return st.set(key, prefix+value, size, ttl, lim)
 	})
 }
 

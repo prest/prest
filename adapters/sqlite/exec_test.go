@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/requestbudget"
 	"github.com/prest/prest/v2/rowbudget"
+	"github.com/prest/prest/v2/template"
 )
 
 // recorder is a driver that writes down what reaches it. sqlmock ignores
@@ -362,4 +364,120 @@ func TestShowColumns_RowLimitCoversAllTables(t *testing.T) {
 	ctx := rowbudget.WithBudget(context.Background(), budget)
 	require.ErrorIs(t, a.ShowColumnsCtx(ctx).Err(), dberr.ErrTooManyRows)
 	require.Equal(t, 3, budget.Remaining())
+}
+
+func truncatedCtx(budget int) (context.Context, *rowbudget.Budget, *rowbudget.Truncation) {
+	b := rowbudget.New(budget)
+	truncation := rowbudget.NewTruncation(2, "LIMIT 2 OFFSET 0")
+	return rowbudget.WithTruncation(rowbudget.WithBudget(context.Background(), b), truncation), b, truncation
+}
+
+func TestQuery_Truncation(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		budget, rows  int
+		body          string
+		tooMany       bool
+		hit           bool
+		wantRemaining int
+	}{
+		"one row more than the limit is cut to the limit": {budget: 2, rows: 3, body: `[{"id":1},{"id":1}]`, hit: true},
+		"exactly the limit is not a cut":                  {budget: 2, rows: 2, body: `[{"id":1},{"id":1}]`},
+		"a partly spent budget still refuses":             {budget: 1, rows: 3, tooMany: true, wantRemaining: 1},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, _ := withRecorder(t, tc.rows)
+			a.cfg.HTTPMaxRows = 2
+			ctx, budget, truncation := truncatedCtx(tc.budget)
+
+			sc := a.QueryCtx(ctx, "SELECT id FROM t LIMIT 2 OFFSET 0")
+
+			if tc.tooMany {
+				require.ErrorIs(t, sc.Err(), dberr.ErrTooManyRows)
+			} else {
+				require.NoError(t, sc.Err())
+				require.JSONEq(t, tc.body, string(sc.Bytes()))
+			}
+			require.Equal(t, tc.hit, truncation.Hit())
+			require.True(t, truncation.Probed())
+			require.Equal(t, tc.wantRemaining, budget.Remaining())
+		})
+	}
+}
+
+func TestQuery_TruncationSQLAndErrors(t *testing.T) {
+	t.Parallel()
+	a, mock := withMock(t)
+	a.cfg.HTTPMaxRows = 2
+	ctx, budget, truncation := truncatedCtx(2)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM t LIMIT 3 OFFSET 0").WillReturnError(sqlite3.BUSY)
+	mock.ExpectRollback()
+	require.ErrorIs(t, a.QueryCtx(ctx, "SELECT id FROM t LIMIT 2 OFFSET 0").Err(), dberr.ErrUnavailable)
+	require.False(t, truncation.Hit())
+	require.Equal(t, 2, budget.Remaining())
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM t LIMIT 2 OFFSET 0").WillReturnRows(probeRows())
+	mock.ExpectRollback()
+	plain := rowbudget.WithBudget(context.Background(), rowbudget.New(2))
+	require.NoError(t, a.QueryCtx(plain, "SELECT id FROM t LIMIT 2 OFFSET 0").Err())
+
+	unlooked := rowbudget.NewTruncation(2, "LIMIT 2 OFFSET 0")
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM t LIMIT 2 OFFSET 0").WillReturnRows(probeRows())
+	mock.ExpectRollback()
+	require.NoError(t, a.QueryCtx(rowbudget.WithTruncation(context.Background(), unlooked), "SELECT id FROM t LIMIT 2 OFFSET 0").Err())
+	require.False(t, unlooked.Probed())
+}
+
+func TestShowColumns_TruncationStillRefuses(t *testing.T) {
+	t.Parallel()
+	a, mock := withMock(t)
+	a.cfg.HTTPMaxRows = 2
+	ctx, budget, truncation := truncatedCtx(2)
+	expectTables(mock, "a")
+	expectColumns(mock, "a", "x", "y", "z")
+	mock.ExpectRollback()
+
+	require.ErrorIs(t, a.ShowColumnsCtx(ctx).Err(), dberr.ErrTooManyRows)
+	require.False(t, truncation.Hit())
+	require.Equal(t, 2, budget.Remaining())
+}
+
+func TestShowTable_TruncationStillRefuses(t *testing.T) {
+	t.Parallel()
+	a, _ := withRecorder(t, 3)
+	a.cfg.HTTPMaxRows = 2
+	ctx, budget, truncation := truncatedCtx(2)
+
+	require.ErrorIs(t, a.ShowTableCtx(ctx, "main", "t").Err(), dberr.ErrTooManyRows)
+	require.False(t, truncation.Hit())
+	require.Equal(t, 2, budget.Remaining())
+}
+
+func TestPaginateIfPossible_CapsOversizePage(t *testing.T) {
+	t.Parallel()
+	a, _ := withMock(t)
+	req, err := http.NewRequest(http.MethodGet, "/t?_page=2&_page_size=12000", nil)
+	require.NoError(t, err)
+
+	page, err := a.PaginateIfPossible(req)
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10000 OFFSET 10000", page)
+}
+
+func TestParseScriptTemplate_RecordsCappedPage(t *testing.T) {
+	t.Parallel()
+	a, _ := withMock(t)
+	a.cfg.HTTPMaxRows = 5
+	cuts := &template.PageCuts{}
+
+	sql, _, err := a.ParseScriptTemplate("q", `SELECT 1 {{limitOffset "2" "6"}}`, map[string]any{template.PageCutsKey: cuts})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 1 LIMIT 5 OFFSET 5", sql)
+	require.Equal(t, []string{"LIMIT 5 OFFSET 5"}, cuts.Clauses())
 }

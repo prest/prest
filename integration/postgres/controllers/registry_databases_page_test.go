@@ -33,9 +33,9 @@ func TestRegistryDatabasesPaging(t *testing.T) {
 	testutils.DoRequest(t, url+"?_page_size=abc", nil, "GET", http.StatusBadRequest,
 		"RegistryDatabasesPageSizeInvalid", "invalid page size")
 
-	// Page size above the default max_rows (10000): rejected with 400.
-	testutils.DoRequest(t, url+"?_page_size=10001", nil, "GET", http.StatusBadRequest,
-		"RegistryDatabasesPageSizeAboveMax", "invalid page size")
+	// Page size above the default max_rows (10000): capped, so both aliases are
+	// listed and no truncation header is set, because no alias was left out.
+	require.Len(t, helpers.GetRows(t, url+"?_page_size=10001", "", false, "RegistryDatabasesPageSizeAboveMax"), 2)
 
 	// No query: regression guard, both aliases still listed.
 	testutils.DoRequest(t, url, nil, "GET", http.StatusOK, "RegistryDatabasesNoQuery",

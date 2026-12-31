@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,7 +47,7 @@ func (h *CatalogHandler) writeReadableTables(w http.ResponseWriter, r *http.Requ
 		jsonError(w, errCatalogFilter.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeReadableRows(w, window.apply(query.apply(readableTableRows(h.perms, catalogRowDatabases(database, h.db), r, rows))))
+	h.writeWindow(w, r, window, query.apply(readableTableRows(h.perms, catalogRowDatabases(database, h.db), r, rows)))
 }
 
 func catalogRowDatabases(served string, db adapters.DatabaseRegistry) rowDatabases {
@@ -91,7 +92,7 @@ func (h *CatalogHandler) writeReadableSchemas(w http.ResponseWriter, r *http.Req
 			kept = append(kept, row)
 		}
 	}
-	writeReadableRows(w, window.apply(query.apply(kept)))
+	h.writeWindow(w, r, window, query.apply(kept))
 }
 
 // NewCatalogHandler creates a CatalogHandler.
@@ -129,6 +130,7 @@ func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter, r *http.Re
 	}
 	aliases := append([]string(nil), h.registry.GetAll()...)
 	sort.Strings(aliases)
+	total := len(aliases)
 	if window.offset < 0 || window.limit <= 0 || window.offset >= len(aliases) {
 		aliases = nil
 	} else {
@@ -148,11 +150,15 @@ func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	h.markWindow(w, r, window, total)
 	writeBody(w, body)
 }
 
 // ListDatabases lists all (or filter) databases.
 func (h *CatalogHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
+	if refuseCursor(w, r.URL.Query()) {
+		return
+	}
 	if h.registryMode && h.registry != nil {
 		h.listRegistryDatabases(w, r)
 		return
@@ -192,19 +198,14 @@ func (h *CatalogHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sqlDatabases = fmt.Sprint(sqlDatabases, " ", page)
-	ctx, cancel := listingContext(r)
-	defer cancel()
-	sc := h.executor.QueryCtx(ctx, sqlDatabases, values...)
-	if err := sc.Err(); err != nil {
-		writeStatementError(w, err, "", "", "", "")
-		return
-	}
-	writeBody(w, sc.Bytes())
+	h.writePagedListing(w, r, fmt.Sprint(sqlDatabases, " ", page), values)
 }
 
 // ListSchemas lists all (or filter) schemas.
 func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
+	if refuseCursor(w, r.URL.Query()) {
+		return
+	}
 	h = h.bound(r)
 	if h.restrict {
 		h.listReadableSchemas(w, r)
@@ -222,14 +223,25 @@ func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.writePagedListing(w, r, fmt.Sprint(sqlSchemas, " ", page), values)
+}
+
+func (h *CatalogHandler) writePagedListing(w http.ResponseWriter, r *http.Request, sql string, values []interface{}) {
 	ctx, cancel := listingContext(r)
 	defer cancel()
-	sc := h.executor.QueryCtx(ctx, fmt.Sprint(sqlSchemas, " ", page), values...)
-	if err := sc.Err(); err != nil {
+	read := pageRead{query: r.URL.Query(), maxRows: h.maxRows, run: func(ctx context.Context) adapters.Scanner {
+		return h.executor.QueryCtx(ctx, sql, values...)
+	}}
+	page, err := read.probed(ctx)
+	if err != nil {
 		writeStatementError(w, err, "", "", "", "")
 		return
 	}
-	writeBody(w, sc.Bytes())
+	if page.cut.more(page.body) {
+		markTruncated(w, page.cut.capped)
+		markNext(w, pageNumberLink(r.URL.Query(), h.maxRows))
+	}
+	writeBody(w, page.body)
 }
 
 func (h *CatalogHandler) schemaListingSQL(r *http.Request) (string, []interface{}, error) {
@@ -283,6 +295,9 @@ func (h *CatalogHandler) listReadableSchemas(w http.ResponseWriter, r *http.Requ
 
 // ListTables lists all (or filter) tables.
 func (h *CatalogHandler) ListTables(w http.ResponseWriter, r *http.Request) {
+	if refuseCursor(w, r.URL.Query()) {
+		return
+	}
 	h = h.bound(r)
 	window, err := h.listingWindow(r)
 	if err != nil {
@@ -335,6 +350,9 @@ func (h *CatalogHandler) ListTablesByDatabaseAndSchema(w http.ResponseWriter, r 
 
 	if !validatePathSegments(database, schema) {
 		jsonError(w, "invalid identifier in path", http.StatusBadRequest)
+		return
+	}
+	if refuseCursor(w, r.URL.Query()) {
 		return
 	}
 

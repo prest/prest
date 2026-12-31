@@ -222,6 +222,17 @@ location = "itest"
 name = "ddl"
 permissions = ["write"]
 
+# Row-cap fixtures (integration/*/controllers max rows tests).
+[[queries.scripts]]
+location = "max_rows"
+name = "seed_all"
+permissions = ["read"]
+
+[[queries.scripts]]
+location = "max_rows"
+name = "limit_seed"
+permissions = ["read"]
+
 [[queries.users]]
 name = "test@postgres.rest"
   [[queries.users.scripts]]

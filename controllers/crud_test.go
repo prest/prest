@@ -541,7 +541,7 @@ func TestCRUDHandler_Select_WithCache(t *testing.T) {
 
 	scanner := mockgen.NewMockScanner(ctrl)
 	scanner.EXPECT().Err().Return(nil)
-	scanner.EXPECT().Bytes().Return([]byte(`[{"name":"cached"}]`)).Times(2)
+	scanner.EXPECT().Bytes().Return([]byte(`[{"name":"cached"}]`))
 
 	executor := mockgen.NewMockQueryExecutor(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner)
@@ -631,7 +631,7 @@ func TestCRUDSelectCacheBounded(t *testing.T) {
 
 	scanner := mockgen.NewMockScanner(ctrl)
 	scanner.EXPECT().Err().Return(nil).Times(n)
-	scanner.EXPECT().Bytes().Return([]byte(`[{"name":"row"}]`)).Times(2 * n)
+	scanner.EXPECT().Bytes().Return([]byte(`[{"name":"row"}]`)).Times(n)
 
 	executor := mockgen.NewMockQueryExecutor(ctrl)
 	executor.EXPECT().QueryCtx(gomock.Any(), gomock.Any()).Return(scanner).Times(n)
