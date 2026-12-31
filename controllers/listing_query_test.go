@@ -157,7 +157,7 @@ func TestParseListingQuery(t *testing.T) {
 	aliases := map[string]string{
 		"name": "name", "c.relname": "name", "relname": "name", "t.tablename": "name", "tablename": "name", "TABLE_NAME": "name", "table_name": "name",
 		"schema": "schema", "n.nspname": "schema", "nspname": "schema", "t.schemaname": "schema", "schemaname": "schema", "TABLE_SCHEMA": "schema", "table_schema": "schema",
-		"type": "type", "owner": "owner", "database": "database",
+		"type": "type", "owner": "owner",
 	}
 	for alias, column := range aliases {
 		t.Run("alias "+alias, func(t *testing.T) {
@@ -196,6 +196,9 @@ func TestParseListingQuery(t *testing.T) {
 		{"_order outside the route", schemas, "_order=name", "_order"},
 		{"_distinct=maybe", tables, "_distinct=maybe", "_distinct"},
 		{"_korder", tables, "_korder=embedding:l2:[1]", "_korder"},
+		{"database on tables", tables, "database=t", "database"},
+		{"database operator on tables", tables, "database=$ne.zzz", "database"},
+		{"_order=database on tables", tables, "_order=database", "_order"},
 		{"table column on schemas", schemas, "name=$eq.x", "name"},
 		{"type on schema tables", schemaTables, "type=$eq.x", "type"},
 		{"first key in sorted order", tables, "zzz=1&aaa=1", "aaa"},
@@ -273,7 +276,7 @@ func TestListingQueryApply(t *testing.T) {
 		{"owner=$like.%25", []string{"prest_users", "test", `back\`, "line\nbreak", "a%b"}},
 		{"owner=$nlike.bob", []string{"prest_users", "test"}},
 		{"owner=$gt.alice", []string{"prest_users", `back\`, "line\nbreak", "a%b"}},
-		{"database=$null", []string{"prest_users", "Test", "test", `back\`, "line\nbreak", "a%b"}},
+		{"owner=$null", []string{"Test"}},
 		{"schema=public&_or=" + url.QueryEscape("name=$eq.test OR name=$like.prest%"), []string{"prest_users"}},
 		{"_or=" + url.QueryEscape("name=$eq.test OR name=$like.prest%"), []string{"prest_users", "test"}},
 		{"_or=name=$eq.test&_or=name=$eq.Test", []string{"Test", "test"}},

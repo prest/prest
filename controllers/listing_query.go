@@ -89,7 +89,12 @@ func columnsFor(route listingRoute) map[string]string {
 	if route == listingSchemasRoute {
 		return map[string]string{"schema_name": "schema_name", "nspname": "schema_name"}
 	}
-	columns := map[string]string{"database": "database"}
+	// /tables rows have no database field (TablesSelect). Accepting the key
+	// there matches nothing and answers 200 with an empty list (#1189).
+	columns := map[string]string{}
+	if route == listingSchemaTablesRoute {
+		columns["database"] = "database"
+	}
 	for _, alias := range listingNameAliases {
 		columns[alias] = "name"
 	}
