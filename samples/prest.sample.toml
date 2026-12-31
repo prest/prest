@@ -72,9 +72,11 @@ pluginpath = "./lib"
 host = "0.0.0.0"
 port = 3000
 timeout = 60 # seconds
-# Most rows any read returns and the largest accepted _page_size. Missing,
-# empty, 0, negative or unparsable values use 10000; there is no unlimited
-# value. Env: PREST_HTTP_MAX_ROWS=10000
+# Most rows any read returns. A larger _page_size is lowered to this value, and
+# the page offset uses the lowered size. When the limit leaves rows out, the
+# response has the header "Prest-Rows-Truncated: true": ask for the next _page
+# to get the rest. Missing, empty, 0, negative or unparsable values use 10000;
+# there is no unlimited value. Env: PREST_HTTP_MAX_ROWS=10000
 # max_rows = 10000
 # http.max_body_bytes: largest request body one request may carry, in bytes. Env: PREST_HTTP_MAX_BODY_BYTES
 # max_body_bytes = 10485760

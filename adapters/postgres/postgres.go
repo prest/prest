@@ -1103,13 +1103,18 @@ func (adapter *postgres) budgetedQuery(ctx context.Context, db *sqlx.DB, b *rowb
 	if err != nil {
 		return &scanner.PrestScanner{Error: err}
 	}
+	truncation := rowbudget.TruncationFrom(ctx)
+	SQL = truncation.Probe(SQL)
 	wrapped := budgetedSQL(adapter.cfg.JSONAggType, SQL, len(params))
 	args := append(append(make([]interface{}, 0, len(params)+2), params...), granted+1, granted)
 	used := 0
 	sc := adapter.inRequestTx(ctx, db, func(db *sqlx.DB, tx *sql.Tx) adapters.Scanner {
 		sc, n := adapter.query(ctx, db, tx, SQL, wrapped, true, args...)
 		if sc.Err() == nil && n > granted {
-			return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
+			if !truncation.Cut(granted) {
+				return &scanner.PrestScanner{Error: dberr.ErrTooManyRows}
+			}
+			n = granted
 		}
 		used = n
 		return sc

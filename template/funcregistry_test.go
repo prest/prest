@@ -159,6 +159,7 @@ func TestLimitOffsetOverflowRefused(t *testing.T) {
 func TestLimitOffsetMaxRows(t *testing.T) {
 	t.Parallel()
 
+	// these helpers cannot report a cut, so they refuse instead of shrinking the size
 	if _, err := LimitOffsetMax("1", "10001", 10000); !errors.Is(err, ErrInvalidPageSize) {
 		t.Fatalf("oversize err = %v", err)
 	}
@@ -168,8 +169,8 @@ func TestLimitOffsetMaxRows(t *testing.T) {
 	if _, err := LimitOffsetMax("1", "10", 0); err == nil {
 		t.Fatal("maxRows 0 must be refused")
 	}
-	if _, err := LimitOffset("1", "10001"); err == nil {
-		t.Fatal("LimitOffset must cap at DefaultMaxRows")
+	if _, err := LimitOffset("1", "10001"); !errors.Is(err, ErrInvalidPageSize) {
+		t.Fatalf("LimitOffset must refuse above DefaultMaxRows, err = %v", err)
 	}
 	if got, err := LimitOffset("2", "10"); err != nil || got != "LIMIT 10 OFFSET 10" {
 		t.Fatalf("got %q, %v", got, err)
@@ -197,7 +198,7 @@ func TestFuncRegistryLimitOffsetMaxRows(t *testing.T) {
 	}
 
 	if _, err := render(10000, `{{limitOffset "1" "20000"}}`); err == nil {
-		t.Fatal("oversize must abort the render")
+		t.Fatal("oversize must abort the render when nothing collects the cut")
 	}
 	if _, err := render(0, `{{limitOffset "1" "10"}}`); err == nil {
 		t.Fatal("unset MaxRows must abort the render")
@@ -205,6 +206,61 @@ func TestFuncRegistryLimitOffsetMaxRows(t *testing.T) {
 	got, err := render(10000, `{{limitOffset "2" "10"}}`)
 	if err != nil || got != "LIMIT 10 OFFSET 10" {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// The caller of a script learns which limitOffset sizes max_rows lowered, and
+// the template itself cannot reach the collector.
+func TestPageCutsCollectsCappedLimitOffset(t *testing.T) {
+	t.Parallel()
+
+	render := func(t *testing.T, data map[string]interface{}, text string) string {
+		t.Helper()
+		fr := NewFuncRegistry(data)
+		fr.MaxRows = 5
+		script, err := fr.Parse("q", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, err := script.SQL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sql
+	}
+
+	cuts := &PageCuts{}
+	data := map[string]interface{}{PageCutsKey: cuts}
+	render(t, data, `SELECT 1 {{limitOffset "1" "5"}}`)
+	if got := cuts.Clauses(); len(got) != 0 {
+		t.Fatalf("a size within the limit was recorded: %v", got)
+	}
+	if _, ok := data[PageCutsKey]; ok {
+		t.Fatal("the collector must not stay in the template data")
+	}
+
+	cuts = &PageCuts{}
+	sql := render(t, map[string]interface{}{PageCutsKey: cuts}, `SELECT 1 {{limitOffset "2" "6"}}`)
+	if sql != "SELECT 1 LIMIT 5 OFFSET 5" {
+		t.Fatalf("sql = %q", sql)
+	}
+	if got := cuts.Clauses(); len(got) != 1 || got[0] != "LIMIT 5 OFFSET 5" {
+		t.Fatalf("clauses = %v", got)
+	}
+
+	// Without a collector nobody learns of the cut, and an INSERT ... SELECT
+	// would write part of the rows and answer 200: keep refusing.
+	script, err := NewFuncRegistry(map[string]interface{}{}).Parse("q", `SELECT 1 {{limitOffset "1" "6"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script.registry.MaxRows = 5
+	if _, err := script.SQL(); !errors.Is(err, ErrInvalidPageSize) {
+		t.Fatalf("err = %v", err)
+	}
+	var none *PageCuts
+	if got := none.Clauses(); got != nil {
+		t.Fatalf("clauses of nil = %v", got)
 	}
 }
 

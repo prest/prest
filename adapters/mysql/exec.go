@@ -128,10 +128,14 @@ func (a *Adapter) budgetedQuery(ctx context.Context, db queryer, b *rowbudget.Bu
 	if err != nil {
 		return scanErr(err)
 	}
-	buf, count, err := a.boundedRead(ctx, db, query, granted, params)
+	truncation := rowbudget.TruncationFrom(ctx)
+	buf, count, err := a.boundedRead(ctx, db, truncation.Probe(query), granted, params)
 	if err != nil {
 		_ = b.Settle(granted, 0)
 		return scanErr(err)
+	}
+	if buf != nil && count > granted && truncation.Cut(granted) {
+		count = granted
 	}
 	if err := b.Settle(granted, count); err != nil {
 		return scanErr(err)

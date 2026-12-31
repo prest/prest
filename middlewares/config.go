@@ -5,6 +5,7 @@ import (
 	"github.com/urfave/negroni/v3"
 
 	"github.com/prest/prest/v2/config"
+	"github.com/prest/prest/v2/rowbudget"
 )
 
 // BaseStack returns the default middleware handlers without config-specific layers.
@@ -83,11 +84,10 @@ func New(cfg *config.Prest) *negroni.Negroni {
 	return negroni.New(stack...)
 }
 
-// exposedHeaders lists the response headers browser scripts may read on a
-// cross-origin response: the request ID header, when one is configured.
 func exposedHeaders(cfg *config.Prest) []string {
-	if cfg.HTTPRequestIDHeader == "" {
-		return nil
+	headers := []string{rowbudget.TruncatedHeader}
+	if cfg.HTTPRequestIDHeader != "" {
+		headers = append(headers, cfg.HTTPRequestIDHeader)
 	}
-	return []string{cfg.HTTPRequestIDHeader}
+	return headers
 }

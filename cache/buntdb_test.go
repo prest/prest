@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prest/prest/v2/rowbudget"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/buntdb"
 )
@@ -927,4 +928,37 @@ func TestBuntCacheKeyScopedByMaxRows(t *testing.T) {
 	unscoped := *cfg
 	unscoped.KeyScope = ""
 	require.False(t, unscoped.BuntGet(key, httptest.NewRecorder()))
+}
+
+// A truncated entry replays the header; reopening the store keeps the flag.
+func TestBuntSetTruncatedReplaysTheHeader(t *testing.T) {
+	cfg := &Config{Enabled: true, Time: 5, StoragePath: t.TempDir(), SufixFile: ".cache.prestd.db"}
+	t.Cleanup(func() { _ = cfg.Close() })
+
+	cfg.BuntSetTruncated("/k?cut", `[1]`)
+	cfg.BuntSet("/k?whole", `[2]`)
+	require.NoError(t, cfg.Close())
+
+	cut := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet("/k?cut", cut))
+	require.Equal(t, `[1]`, cut.Body.String())
+	require.Equal(t, "true", cut.Header().Get(rowbudget.TruncatedHeader))
+
+	whole := httptest.NewRecorder()
+	require.True(t, cfg.BuntGet("/k?whole", whole))
+	require.Equal(t, `[2]`, whole.Body.String())
+	require.Empty(t, whole.Header().Values(rowbudget.TruncatedHeader))
+}
+
+// The byte budget covers the marker that is stored with the body.
+func TestBuntSetTruncatedCountsTheMarker(t *testing.T) {
+	body := strings.Repeat("v", 50)
+	key := "/k?1"
+	cfg := &Config{Enabled: true, Time: 5, StoragePath: t.TempDir(), SufixFile: ".cache.prestd.db", MaxBytes: int64(len(key) + len(body))}
+	t.Cleanup(func() { _ = cfg.Close() })
+
+	cfg.BuntSetTruncated(key, body)
+	require.False(t, cfg.BuntGet(key, httptest.NewRecorder()))
+	cfg.BuntSet(key, body)
+	require.True(t, cfg.BuntGet(key, httptest.NewRecorder()))
 }

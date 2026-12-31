@@ -23,8 +23,15 @@ func TestPageWindow(t *testing.T) {
 	}{
 		{"no paging gives max", "", max, 0, max, nil},
 		{"size equal to max", "_page_size=10000", max, 0, max, nil},
-		{"size above max without page", "_page_size=10001", max, 0, 0, ErrInvalidPageSize},
-		{"size above max with page", "_page=1&_page_size=10001", max, 0, 0, ErrInvalidPageSize},
+		{"size above max without page", "_page_size=10001", max, 0, max, nil},
+		{"size above max with page", "_page=1&_page_size=10001", max, 0, max, nil},
+		// the offset uses the capped size: page 2 of 12000 starts at row 10001
+		{"size above max on page two", "_page=2&_page_size=12000", max, max, max, nil},
+		{"size above int64", "_page=2&_page_size=99999999999999999999", max, max, max, nil},
+		{"size below int64", "_page_size=-99999999999999999999", max, 0, 0, ErrInvalidPageSize},
+		{"empty size", "_page_size=", max, 0, 0, ErrInvalidPageSize},
+		{"page above int64", "_page=99999999999999999999&_page_size=10", max, 0, 0, ErrInvalidPage},
+		{"overflow with a capped size refused", "_page=9223372036854775807&_page_size=12000", max, 0, 0, ErrInvalidPage},
 		{"non numeric size", "_page_size=abc", max, 0, 0, ErrInvalidPageSize},
 		{"non numeric size with page", "_page=1&_page_size=abc", max, 0, 0, ErrInvalidPageSize},
 		{"negative size", "_page=1&_page_size=-1", max, 0, 0, ErrInvalidPageSize},
@@ -69,7 +76,7 @@ func TestPageWindow(t *testing.T) {
 func TestPageWindowErrorTextsAreNeutral(t *testing.T) {
 	t.Parallel()
 
-	_, _, err := PageWindow(url.Values{"_page_size": {"99999"}}, 10000)
+	_, _, err := PageWindow(url.Values{"_page_size": {"abc"}}, 10000)
 	if err == nil || err.Error() != "invalid page size" {
 		t.Fatalf("err = %v", err)
 	}
@@ -90,8 +97,66 @@ func TestPaginate(t *testing.T) {
 	if err != nil || got != "LIMIT 50 OFFSET 0" {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	if _, err = Paginate(url.Values{"_page_size": {"51"}}, 50); !errors.Is(err, ErrInvalidPageSize) {
+	got, err = Paginate(url.Values{"_page": {"3"}, "_page_size": {"51"}}, 50)
+	if err != nil || got != "LIMIT 50 OFFSET 100" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err = Paginate(url.Values{"_page_size": {"-1"}}, 50); !errors.Is(err, ErrInvalidPageSize) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The largest page whose offset still fits an int is served; the next one is not.
+func TestPageWindowLargestOffset(t *testing.T) {
+	t.Parallel()
+
+	const size = 10
+	last := math.MaxInt/size + 1
+	values := url.Values{"_page": {strconv.Itoa(last)}, "_page_size": {strconv.Itoa(size)}}
+	offset, limit, err := PageWindow(values, 10000)
+	if err != nil || offset != (last-1)*size || limit != size {
+		t.Fatalf("window = (%d,%d), %v", offset, limit, err)
+	}
+	values.Set("_page", strconv.Itoa(last+1))
+	if _, _, err = PageWindow(values, 10000); !errors.Is(err, ErrInvalidPage) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Capped says whether max_rows, and not the caller, set the page size.
+func TestParsePageCapped(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, query string
+		maxRows     int
+		want        Page
+	}{
+		{"no paging", "", 50, Page{Limit: 50, Capped: true}},
+		{"oversize", "_page_size=51", 50, Page{Limit: 50, Capped: true}},
+		{"oversize second page", "_page=2&_page_size=51", 50, Page{Offset: 50, Limit: 50, Capped: true}},
+		{"size equal to max is the caller's choice", "_page_size=50", 50, Page{Limit: 50}},
+		{"size below max", "_page=2&_page_size=10", 50, Page{Offset: 10, Limit: 10}},
+		{"size zero", "_page_size=0", 50, Page{}},
+		{"default size", "_page=1", 50, Page{Limit: DefaultPageSize}},
+		{"default size above max", "_page=2", 5, Page{Offset: 5, Limit: 5, Capped: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values, err := url.ParseQuery(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ParsePage(values, tc.maxRows)
+			if err != nil || got != tc.want {
+				t.Fatalf("page = %+v, %v, want %+v", got, err, tc.want)
+			}
+			clause, err := Paginate(values, tc.maxRows)
+			if err != nil || got.Clause() != clause {
+				t.Fatalf("clause = %q, Paginate = %q, %v", got.Clause(), clause, err)
+			}
+		})
 	}
 }
 
@@ -103,6 +168,7 @@ func FuzzPageWindow(f *testing.F) {
 	f.Add("-5", "10001", 10000)
 	f.Add("abc", "1", 5)
 	f.Add("2", "", 3)
+	f.Add("2", "99999999999999999999", 10000)
 	f.Fuzz(func(t *testing.T, page, size string, maxRows int) {
 		if maxRows < 1 {
 			maxRows = 1

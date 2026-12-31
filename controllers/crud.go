@@ -13,7 +13,6 @@ import (
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/controllers/auth"
 	"github.com/prest/prest/v2/internal/logsafe"
-	"github.com/prest/prest/v2/middlewares"
 	"github.com/prest/prest/v2/queryguard"
 	"github.com/prest/prest/v2/rowbudget"
 
@@ -32,6 +31,7 @@ type CRUDHandler struct {
 	allowUnscopedWrites bool
 	maxBatchRecords     int
 	queryGuard          QueryGuard
+	maxRows             int
 }
 
 func (h *CRUDHandler) ports(r *http.Request) (builder adapters.RequestQueryBuilder, sql adapters.SQLBuilder, executor adapters.QueryExecutor, perms adapters.PermissionsChecker, db adapters.DatabaseRegistry) {
@@ -65,6 +65,7 @@ func NewCRUDHandler(deps Deps) *CRUDHandler {
 		allowUnscopedWrites: deps.AllowUnscopedWrites,
 		maxBatchRecords:     maxBatchRecords,
 		queryGuard:          deps.QueryGuard,
+		maxRows:             deps.MaxRows,
 	}
 }
 
@@ -219,6 +220,7 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
+	ctx, cut := pagedReadCut(ctx, queries, h.maxRows)
 
 	executor := guardedExecutor(h.queryGuard, h.executor)
 	runQuery := executor.QueryCtx
@@ -236,10 +238,11 @@ func (h *CRUDHandler) Select(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method == "GET" && h.cache != nil {
-		h.cache.BuntSet(middlewares.CacheKey(r), string(sc.Bytes()))
-	}
-	writeBody(w, sc.Bytes())
+	body := sc.Bytes()
+	truncated := cut.truncated(body)
+	markTruncated(w, truncated)
+	cacheResponse(h.cache, r, body, truncated)
+	writeBody(w, body)
 }
 
 // Insert performs an INSERT on a table.

@@ -28,6 +28,16 @@ storagepath = "/tmp/prest-cache"
     endpoint = "/_QUERIES/timezone/session"
     time = 5
 
+    # Reads over http.max_rows (suites/controllers/max_rows_test.go): a cached
+    # answer must keep the truncation header.
+    [[cache.endpoints]]
+    endpoint = "/prest-test/public/max_rows_seed"
+    time = 5
+
+    [[cache.endpoints]]
+    endpoint = "/_QUERIES/max_rows/seed_all"
+    time = 5
+
 [access]
 restrict = true
 
@@ -36,6 +46,11 @@ restrict = true
 name = "test6"
 permissions = ["read", "write", "delete"]
 fields = ["id", "name"]
+
+[[access.tables]]
+name = "max_rows_seed"
+permissions = ["read"]
+fields = ["id"]
 
 # test@postgres.rest gets an extra column (celphone) on the same table, so a
 # response cached under their identity must never be served back to an
@@ -56,6 +71,11 @@ restrict = true
 [[queries.scripts]]
 location = "timezone"
 name = "session"
+permissions = ["read"]
+
+[[queries.scripts]]
+location = "max_rows"
+name = "seed_all"
 permissions = ["read"]
 
 [[queries.users]]

@@ -21,20 +21,50 @@ func TestMySQLSelectNoPageMaxRows(t *testing.T) {
 	base := helpers.ServerURL(t)
 
 	// Test a table read with no pagination parameters over a 10001-row seed.
-	// Expected to succeed with exactly 10000 objects.
-	var rows []map[string]any
-	helpers.DoAuthRequestJSON(t, base+mysqlMaxRowsSeed, nil, http.MethodGet, "", http.StatusOK, "MySQLMaxRowsNoPage", &rows)
-	require.Len(t, rows, 10000)
+	// Expected 200 with exactly 10000 objects and the truncation header.
+	require.Len(t, helpers.GetRows(t, base+mysqlMaxRowsSeed, "", true, "MySQLMaxRowsNoPage"), 10000)
 }
 
-// TestMySQLOversizePageRefused: a page size above the cap is refused on MySQL.
-func TestMySQLOversizePageRefused(t *testing.T) {
+// TestMySQLOversizePageCapped: a page size above the cap is capped on MySQL.
+func TestMySQLOversizePageCapped(t *testing.T) {
 	t.Parallel()
 	base := helpers.ServerURL(t)
 
-	// Test _page=1&_page_size=10001.
-	// Expected to fail with 400, because the size is above http.max_rows.
-	testutils.DoRequest(t, base+mysqlMaxRowsSeed+"?_page=1&_page_size=10001", nil, http.MethodGet, http.StatusBadRequest, "MySQLMaxRowsOversize")
+	// Test _page=1&_page_size=12000.
+	// Expected ids 1..10000 and the truncation header.
+	rows := helpers.GetRows(t, base+mysqlMaxRowsSeed+"?_order=id&_page=1&_page_size=12000", "", true, "MySQLMaxRowsPage1")
+	require.Equal(t, helpers.Sequence(1, 10000), helpers.Ints(t, rows, "id"))
+
+	// Test page 2 of the same size.
+	// Expected only row 10001 and no header, because nothing is left.
+	rows = helpers.GetRows(t, base+mysqlMaxRowsSeed+"?_order=id&_page=2&_page_size=12000", "", false, "MySQLMaxRowsPage2")
+	require.Equal(t, []int{10001}, helpers.Ints(t, rows, "id"))
+
+	// Test a non-numeric page size.
+	// Expected 400, as before.
+	testutils.DoRequest(t, base+mysqlMaxRowsSeed+"?_page_size=abc", nil, http.MethodGet, http.StatusBadRequest, "MySQLMaxRowsInvalid")
+}
+
+// TestMySQLScriptMaxRows: GET scripts over the cap are capped and marked on MySQL.
+func TestMySQLScriptMaxRows(t *testing.T) {
+	t.Parallel()
+	base := helpers.QueriesServerURL(t)
+	token := helpers.LoginToken(t, base, "test@postgres.rest", "123456")
+
+	// Test a GET script that selects all 10001 rows.
+	// Expected ids 1..10000 and the truncation header.
+	rows := helpers.GetRows(t, base+"/_QUERIES/max_rows/seed_all", token, true, "MySQLScriptAll")
+	require.Equal(t, helpers.Sequence(1, 10000), helpers.Ints(t, rows, "id"))
+
+	// Test a GET script whose limitOffset asks for 12000 rows.
+	// Expected the size capped to 10000 and the header.
+	rows = helpers.GetRows(t, base+"/_QUERIES/max_rows/limit_seed?page=1&size=12000", token, true, "MySQLScriptPage1")
+	require.Equal(t, helpers.Sequence(1, 10000), helpers.Ints(t, rows, "id"))
+
+	// Test page 2 of the same script.
+	// Expected to continue at row 10001, with no header.
+	rows = helpers.GetRows(t, base+"/_QUERIES/max_rows/limit_seed?page=2&size=12000", token, false, "MySQLScriptPage2")
+	require.Equal(t, []int{10001}, helpers.Ints(t, rows, "id"))
 }
 
 // TestMySQLDeleteReturningMaxRows: a DELETE with _returning over the cap is refused and removes nothing.

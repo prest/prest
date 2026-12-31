@@ -46,7 +46,7 @@ func (h *CatalogHandler) writeReadableTables(w http.ResponseWriter, r *http.Requ
 		jsonError(w, errCatalogFilter.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeReadableRows(w, window.apply(query.apply(readableTableRows(h.perms, catalogRowDatabases(database, h.db), r, rows))))
+	writeWindow(w, window, query.apply(readableTableRows(h.perms, catalogRowDatabases(database, h.db), r, rows)))
 }
 
 func catalogRowDatabases(served string, db adapters.DatabaseRegistry) rowDatabases {
@@ -91,7 +91,7 @@ func (h *CatalogHandler) writeReadableSchemas(w http.ResponseWriter, r *http.Req
 			kept = append(kept, row)
 		}
 	}
-	writeReadableRows(w, window.apply(query.apply(kept)))
+	writeWindow(w, window, query.apply(kept))
 }
 
 // NewCatalogHandler creates a CatalogHandler.
@@ -129,6 +129,7 @@ func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter, r *http.Re
 	}
 	aliases := append([]string(nil), h.registry.GetAll()...)
 	sort.Strings(aliases)
+	truncated := window.cuts(len(aliases))
 	if window.offset < 0 || window.limit <= 0 || window.offset >= len(aliases) {
 		aliases = nil
 	} else {
@@ -148,6 +149,7 @@ func (h *CatalogHandler) listRegistryDatabases(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	markTruncated(w, truncated)
 	writeBody(w, body)
 }
 
@@ -192,15 +194,7 @@ func (h *CatalogHandler) ListDatabases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sqlDatabases = fmt.Sprint(sqlDatabases, " ", page)
-	ctx, cancel := listingContext(r)
-	defer cancel()
-	sc := h.executor.QueryCtx(ctx, sqlDatabases, values...)
-	if err := sc.Err(); err != nil {
-		writeStatementError(w, err, "", "", "", "")
-		return
-	}
-	writeBody(w, sc.Bytes())
+	h.writePagedListing(w, r, fmt.Sprint(sqlDatabases, " ", page), values)
 }
 
 // ListSchemas lists all (or filter) schemas.
@@ -222,14 +216,21 @@ func (h *CatalogHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.writePagedListing(w, r, fmt.Sprint(sqlSchemas, " ", page), values)
+}
+
+func (h *CatalogHandler) writePagedListing(w http.ResponseWriter, r *http.Request, sql string, values []interface{}) {
 	ctx, cancel := listingContext(r)
 	defer cancel()
-	sc := h.executor.QueryCtx(ctx, fmt.Sprint(sqlSchemas, " ", page), values...)
+	ctx, cut := pagedReadCut(ctx, r.URL.Query(), h.maxRows)
+	sc := h.executor.QueryCtx(ctx, sql, values...)
 	if err := sc.Err(); err != nil {
 		writeStatementError(w, err, "", "", "", "")
 		return
 	}
-	writeBody(w, sc.Bytes())
+	body := sc.Bytes()
+	markTruncated(w, cut.truncated(body))
+	writeBody(w, body)
 }
 
 func (h *CatalogHandler) schemaListingSQL(r *http.Request) (string, []interface{}, error) {

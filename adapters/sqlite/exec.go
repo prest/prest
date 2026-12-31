@@ -27,7 +27,12 @@ func (a *Adapter) Query(query string, params ...any) adapters.Scanner {
 }
 
 func (a *Adapter) QueryCtx(ctx context.Context, query string, params ...any) adapters.Scanner {
-	return a.boundedRead(ctx, func(tx *sql.Tx, limit int) (page, error) {
+	var truncation *rowbudget.Truncation
+	if _, ok := rowbudget.FromContext(ctx); ok {
+		truncation = rowbudget.TruncationFrom(ctx)
+	}
+	query = truncation.Probe(query)
+	return a.boundedRead(ctx, truncation, func(tx *sql.Tx, limit int) (page, error) {
 		return readPage(ctx, tx, limit, query, params...)
 	})
 }
@@ -54,11 +59,13 @@ func (a *Adapter) ShowTable(schema, table string) adapters.Scanner {
 }
 
 func (a *Adapter) ShowTableCtx(ctx context.Context, schema, table string) adapters.Scanner {
-	return a.QueryCtx(ctx, catalog.ShowTable, table, schema)
+	return a.boundedRead(ctx, nil, func(tx *sql.Tx, limit int) (page, error) {
+		return readPage(ctx, tx, limit, catalog.ShowTable, table, schema)
+	})
 }
 
 func (a *Adapter) ShowColumnsCtx(ctx context.Context) adapters.Scanner {
-	return a.boundedRead(ctx, func(tx *sql.Tx, limit int) (page, error) {
+	return a.boundedRead(ctx, nil, func(tx *sql.Tx, limit int) (page, error) {
 		names, err := readNames(ctx, tx, catalog.TableNames)
 		if err != nil {
 			return page{}, err
@@ -67,7 +74,7 @@ func (a *Adapter) ShowColumnsCtx(ctx context.Context) adapters.Scanner {
 	})
 }
 
-func (a *Adapter) boundedRead(ctx context.Context, read func(tx *sql.Tx, limit int) (page, error)) adapters.Scanner {
+func (a *Adapter) boundedRead(ctx context.Context, truncation *rowbudget.Truncation, read func(tx *sql.Tx, limit int) (page, error)) adapters.Scanner {
 	budget, _ := rowbudget.FromContext(ctx)
 	limit, err := budget.Reserve(a.cfg.MaxRows())
 	if err != nil {
@@ -84,7 +91,7 @@ func (a *Adapter) boundedRead(ctx context.Context, read func(tx *sql.Tx, limit i
 		return jsonResult(ctx, nil, err, true)
 	}
 	used := got.rows
-	if got.more {
+	if got.more && !truncation.Cut(limit) {
 		used++
 	}
 	return jsonResult(ctx, got.buf, budget.Settle(limit, used), true)

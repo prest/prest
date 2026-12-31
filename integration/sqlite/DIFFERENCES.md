@@ -135,7 +135,7 @@ Each row names the Postgres behaviour and what SQLite changes.
 
 - Connection pool: `pg.maxopenconn` is the open-connection limit, and 10 when it is 0 or less.
 - Idle connections equal the open limit when `pg.maxidleconn` is 0. Closing the last connection checkpoints and deletes the WAL on each request, so keeping connections open avoids that cost.
-- Rows: `http.max_rows`. Records: `http.max_batch_records`. Bytes: the request-body budget. A batch keeps one prepared statement at a time.
+- Rows: `http.max_rows`; a read it cuts answers with `Prest-Rows-Truncated: true`, as on the other engines. Records: `http.max_batch_records`. Bytes: the request-body budget. A batch keeps one prepared statement at a time.
 - pREST never changes `journal_mode`. Set WAL on the file yourself when several writers share it.
 - Removing or replacing the database file while pREST serves it is not supported. Open connections keep the old file, so reads can still answer from it. In WAL mode, writes on those connections can report success and be lost. Restart pREST after swapping the file.
 - Network filesystems are not supported, because WAL and locking do not work reliably on them.

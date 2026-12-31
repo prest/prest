@@ -17,6 +17,7 @@ import (
 	"github.com/prest/prest/v2/cache"
 	"github.com/prest/prest/v2/config"
 	"github.com/prest/prest/v2/plugins"
+	"github.com/prest/prest/v2/rowbudget"
 )
 
 // cachedAuthConfig requires a token and caches endpoint in a directory of the
@@ -358,4 +359,23 @@ func TestNewMountsBodyLimit(t *testing.T) {
 		rec, _ = postBody(app, 0, config.DefaultHTTPMaxBodyBytes, "")
 		assert.Equal(t, http.StatusOK, rec.Code)
 	})
+}
+
+// Browsers may read the truncation flag cross-origin, with or without a
+// configured request ID header.
+func TestExposedHeadersListTheTruncationFlag(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, []string{rowbudget.TruncatedHeader}, exposedHeaders(&config.Prest{}))
+	require.Equal(t, []string{rowbudget.TruncatedHeader, "X-Request-Id"},
+		exposedHeaders(&config.Prest{HTTPRequestIDHeader: "X-Request-Id"}))
+
+	for _, requestID := range []string{"", "X-Request-Id"} {
+		app := New(&config.Prest{CORSAllowOrigin: []string{"https://example.com"}, HTTPRequestIDHeader: requestID, Debug: true})
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Origin", "https://example.com")
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		require.Contains(t, rec.Header().Get("Access-Control-Expose-Headers"), rowbudget.TruncatedHeader, requestID)
+	}
 }

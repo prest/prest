@@ -21,13 +21,28 @@ const (
 	pageSizeKey = "_page_size"
 )
 
+type Page struct {
+	Offset int
+	Limit  int
+	Capped bool
+}
+
+func (p Page) Clause() string {
+	return fmt.Sprintf("LIMIT %d OFFSET %d", p.Limit, p.Offset)
+}
+
 func PageWindow(values url.Values, maxRows int) (offset, limit int, err error) {
+	page, err := ParsePage(values, maxRows)
+	return page.Offset, page.Limit, err
+}
+
+func ParsePage(values url.Values, maxRows int) (Page, error) {
 	pages, sizes := values[pageKey], values[pageSizeKey]
 	if len(pages) > 1 {
-		return 0, 0, ErrInvalidPage
+		return Page{}, ErrInvalidPage
 	}
 	if len(sizes) > 1 {
-		return 0, 0, ErrInvalidPageSize
+		return Page{}, ErrInvalidPageSize
 	}
 	var page, size *string
 	if len(pages) == 1 {
@@ -40,45 +55,48 @@ func PageWindow(values url.Values, maxRows int) (offset, limit int, err error) {
 }
 
 func Paginate(values url.Values, maxRows int) (string, error) {
-	offset, limit, err := PageWindow(values, maxRows)
+	page, err := ParsePage(values, maxRows)
 	if err != nil {
 		return "", err
 	}
-	return clause(offset, limit), nil
+	return page.Clause(), nil
 }
 
-func clause(offset, limit int) string {
-	return fmt.Sprintf("LIMIT %d OFFSET %d", limit, offset)
-}
-
-func window(page, size *string, maxRows int) (offset, limit int, err error) {
+func window(page, size *string, maxRows int) (Page, error) {
 	if maxRows <= 0 {
-		return 0, 0, ErrInvalidPageSize
+		return Page{}, ErrInvalidPageSize
 	}
-	limit = maxRows
-	sizeGiven := size != nil
-	if sizeGiven {
-		n, perr := strconv.Atoi(*size)
-		if perr != nil || n < 0 || n > maxRows {
-			return 0, 0, ErrInvalidPageSize
+	requested := math.MaxInt
+	switch {
+	case size != nil:
+		n, err := pageSize(*size)
+		if err != nil {
+			return Page{}, err
 		}
-		limit = n
+		requested = n
+	case page != nil:
+		requested = DefaultPageSize
 	}
+	p := Page{Limit: min(requested, maxRows), Capped: requested > maxRows}
 	if page == nil {
-		return 0, limit, nil
+		return p, nil
 	}
-	pageNumber, perr := strconv.Atoi(*page)
-	if perr != nil {
-		return 0, 0, ErrInvalidPage
+	number, err := strconv.Atoi(*page)
+	if err != nil {
+		return Page{}, ErrInvalidPage
 	}
-	if pageNumber < 1 {
-		pageNumber = 1
+	skipped := max(number, 1) - 1
+	if p.Limit > 0 && skipped > math.MaxInt/p.Limit {
+		return Page{}, ErrInvalidPage
 	}
-	if !sizeGiven {
-		limit = min(DefaultPageSize, maxRows)
+	p.Offset = skipped * p.Limit
+	return p, nil
+}
+
+func pageSize(raw string) (int, error) {
+	n, err := strconv.Atoi(raw)
+	if n < 0 || (err != nil && !errors.Is(err, strconv.ErrRange)) {
+		return 0, ErrInvalidPageSize
 	}
-	if limit > 0 && pageNumber-1 > math.MaxInt/limit {
-		return 0, 0, ErrInvalidPage
-	}
-	return (pageNumber - 1) * limit, limit, nil
+	return n, nil
 }

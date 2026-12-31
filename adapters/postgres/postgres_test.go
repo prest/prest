@@ -30,6 +30,7 @@ import (
 	pctx "github.com/prest/prest/v2/context"
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/rowbudget"
+	"github.com/prest/prest/v2/template"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1478,8 +1479,6 @@ func TestPaginateRefusesOversizePage(t *testing.T) {
 		description string
 		url         string
 	}{
-		{description: "page size above max with a page", url: "/public/test?_page=1&_page_size=10001"},
-		{description: "page size above max without a page", url: "/public/test?_page_size=10001"},
 		{description: "non-numeric page size", url: "/public/test?_page_size=x"},
 		{description: "offset that overflows int", url: "/public/test?_page=" + strconv.Itoa(int(^uint(0)>>1)) + "&_page_size=10"},
 		{description: "repeated page size", url: "/public/test?_page_size=10&_page_size=10001"},
@@ -7152,4 +7151,124 @@ func TestInsertReturningCapped_NoContextEntryPoints(t *testing.T) {
 		require.EqualError(t, sc.Err(), "begin failed")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestQueryCtxTruncation(t *testing.T) {
+	t.Parallel()
+
+	const (
+		clause = "LIMIT 3 OFFSET 0"
+		sent   = "SELECT * FROM users " + clause
+		probed = "SELECT * FROM users LIMIT 4 OFFSET 0"
+	)
+	errBoom := errors.New("boom")
+
+	testCases := []struct {
+		description string
+		budget      int
+		body        string
+		count       int64
+		dbErr       error
+		wantErr     error
+		wantBody    string
+		wantHit     bool
+		wantLeft    int
+	}{
+		{description: "one row more than the limit is cut to the limit", budget: 3, body: `[1,2,3]`, count: 4, wantBody: `[1,2,3]`, wantHit: true, wantLeft: 0},
+		{description: "exactly the limit is not a cut", budget: 3, body: `[1,2,3]`, count: 3, wantBody: `[1,2,3]`, wantLeft: 0},
+		{description: "a partly spent budget still refuses", budget: 2, body: `[1,2]`, count: 3, wantErr: dberr.ErrTooManyRows, wantLeft: 2},
+		{description: "a database error records no cut", budget: 3, dbErr: errBoom, wantErr: errBoom, wantLeft: 3},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			t.Parallel()
+			adapter, mock := withSQLMock(t)
+			adapter.cfg.HTTPMaxRows = 3
+			b := rowbudget.New(tc.budget)
+			truncation := rowbudget.NewTruncation(3, clause)
+			ctx := rowbudget.WithTruncation(rowbudget.WithBudget(context.Background(), b), truncation)
+
+			query := expectGuarded(mock, budgetedWrap(probed, 0)).
+				ExpectQuery().
+				WithArgs(int64(tc.budget+1), int64(tc.budget))
+			if tc.dbErr != nil {
+				query.WillReturnError(tc.dbErr)
+			} else {
+				query.WillReturnRows(budgetedRows(tc.body, tc.count))
+			}
+
+			sc := adapter.QueryCtx(ctx, sent)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, sc.Err(), tc.wantErr)
+			} else {
+				require.NoError(t, sc.Err())
+				require.JSONEq(t, tc.wantBody, string(sc.Bytes()))
+			}
+			require.Equal(t, tc.wantHit, truncation.Hit())
+			require.True(t, truncation.Probed())
+			require.Equal(t, tc.wantLeft, b.Remaining())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestQueryCtxTruncationInRequestTx(t *testing.T) {
+	t.Parallel()
+	adapter, mock := withSQLMock(t)
+	adapter.cfg.HTTPMaxRows = 3
+	truncation := rowbudget.NewTruncation(3, "LIMIT 3 OFFSET 0")
+	ctx := rowbudget.WithTruncation(rowbudget.WithBudget(requestSettingsCtx(), rowbudget.New(3)), truncation)
+
+	expectRequestSettings(mock)
+	expectGuarded(mock, budgetedWrap("SELECT * FROM users LIMIT 4 OFFSET 0", 0)).
+		ExpectQuery().
+		WithArgs(int64(4), int64(3)).
+		WillReturnRows(budgetedRows(`[1,2,3]`, 4))
+	mock.ExpectCommit()
+
+	sc := adapter.QueryCtx(ctx, "SELECT * FROM users LIMIT 3 OFFSET 0")
+	require.NoError(t, sc.Err())
+	require.True(t, truncation.Hit())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestQueryCtxWithoutBudgetIgnoresTruncation(t *testing.T) {
+	t.Parallel()
+	adapter, mock := withSQLMock(t)
+	adapter.cfg.HTTPMaxRows = 3
+	truncation := rowbudget.NewTruncation(3, "LIMIT 3 OFFSET 0")
+
+	expectCapped(mock, "SELECT * FROM users LIMIT 3 OFFSET 0", 3).
+		ExpectQuery().
+		WillReturnRows(sqlmock.NewRows([]string{"json_agg"}).AddRow([]byte(`[1]`)))
+
+	sc := adapter.QueryCtx(rowbudget.WithTruncation(context.Background(), truncation), "SELECT * FROM users LIMIT 3 OFFSET 0")
+	require.NoError(t, sc.Err())
+	require.False(t, truncation.Probed())
+	require.False(t, truncation.Hit())
+}
+
+func TestPaginateIfPossibleCapsOversizePage(t *testing.T) {
+	t.Parallel()
+	adapter := testAdapter()
+
+	req, err := http.NewRequest(http.MethodGet, "/public/test?_page=2&_page_size=12000", nil)
+	require.NoError(t, err)
+	page, err := adapter.PaginateIfPossible(req)
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10000 OFFSET 10000", page)
+}
+
+func TestParseScriptTemplateRecordsCappedPage(t *testing.T) {
+	t.Parallel()
+	cfg := defaultTestConf()
+	cfg.HTTPMaxRows = 5
+	adapter := testAdapter(cfg)
+	cuts := &template.PageCuts{}
+
+	sql, _, err := adapter.ParseScriptTemplate("capped", `SELECT * FROM users {{limitOffset "2" "6"}}`,
+		map[string]interface{}{template.PageCutsKey: cuts})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT * FROM users LIMIT 5 OFFSET 5", sql)
+	require.Equal(t, []string{"LIMIT 5 OFFSET 5"}, cuts.Clauses())
 }

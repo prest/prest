@@ -12,7 +12,7 @@ import (
 	"github.com/prest/prest/v2/dberr"
 	"github.com/prest/prest/v2/internal/credheader"
 	"github.com/prest/prest/v2/internal/logsafe"
-	"github.com/prest/prest/v2/middlewares"
+	"github.com/prest/prest/v2/template"
 
 	"github.com/gorilla/mux"
 )
@@ -35,6 +35,7 @@ type ScriptHandler struct {
 	db       adapters.DatabaseRegistry
 	cache    ResponseCacher
 	pgDB     string
+	maxRows  int
 }
 
 func (h *ScriptHandler) ports(r *http.Request) (scripts adapters.ScriptRunner, executor adapters.QueryExecutor, db adapters.DatabaseRegistry) {
@@ -59,6 +60,7 @@ func NewScriptHandler(deps Deps) *ScriptHandler {
 		db:       deps.DB,
 		cache:    deps.Cache,
 		pgDB:     deps.PGDatabase,
+		maxRows:  deps.MaxRows,
 	}
 }
 
@@ -89,15 +91,14 @@ func (h *ScriptHandler) Execute(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := requestContext(r, database)
 	defer cancel()
 
-	result, err := h.ExecuteScriptQuery(r.WithContext(ctx), queriesPath, script)
+	result, truncated, err := h.runScript(r.WithContext(ctx), queriesPath, script)
 	if err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	if r.Method == "GET" && h.cache != nil {
-		h.cache.BuntSet(middlewares.CacheKey(r), string(result))
-	}
+	markTruncated(w, truncated)
+	cacheResponse(h.cache, r, result, truncated)
 	writeBody(w, result)
 }
 
@@ -114,6 +115,17 @@ func (h *ScriptHandler) Execute(w http.ResponseWriter, r *http.Request) {
 // detail to the operator, a safe summary to the caller. The cause stays
 // wrapped so errors.Is/As still work.
 func (h *ScriptHandler) ExecuteScriptQuery(rq *http.Request, queriesPath string, script string) ([]byte, error) {
+	result, truncated, err := h.runScript(rq, queriesPath, script)
+	if err != nil {
+		return nil, err
+	}
+	if truncated {
+		return nil, dberr.ErrTooManyRows
+	}
+	return result, nil
+}
+
+func (h *ScriptHandler) runScript(rq *http.Request, queriesPath string, script string) ([]byte, bool, error) {
 	h = h.bound(rq)
 	vars := mux.Vars(rq)
 	database := vars["database"] // empty = default prest_queries.database_alias
@@ -122,7 +134,7 @@ func (h *ScriptHandler) ExecuteScriptQuery(rq *http.Request, queriesPath string,
 	if err != nil {
 		slog.Error("could not load script",
 			"location", queriesPath, "script", script, "err", logsafe.Error(err))
-		return nil, scriptError{
+		return nil, false, scriptError{
 			public: fmt.Sprintf("could not load script %s/%s, check your prest logs", queriesPath, script),
 			cause:  err,
 		}
@@ -131,33 +143,40 @@ func (h *ScriptHandler) ExecuteScriptQuery(rq *http.Request, queriesPath string,
 	templateData := make(map[string]interface{})
 	extractHeaders(rq, templateData)
 	rejected := extractQueryParameters(rq, templateData)
+	var cuts *template.PageCuts
+	if rq.Method == http.MethodGet {
+		cuts = &template.PageCuts{}
+		templateData[template.PageCutsKey] = cuts
+	}
 
 	sql, values, err := h.scripts.ParseScriptTemplate(source.Name, source.Content, templateData)
 	if err != nil {
 		slog.Error("could not parse script",
 			"location", queriesPath, "script", script, "err", err)
-		return nil, scriptError{
+		return nil, false, scriptError{
 			public: fmt.Sprintf("could not parse script %s/%s, check your prest logs", queriesPath, script),
 			cause:  err,
 		}
 	}
 
 	if err := rejected.err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	sc := h.executor.ExecuteScriptsCtx(rq.Context(), rq.Method, sql, values)
+	ctx, cut := scriptReadCut(rq.Context(), h.maxRows, cuts)
+	sc := h.executor.ExecuteScriptsCtx(ctx, rq.Method, sql, values)
 	if execErr := sc.Err(); execErr != nil {
 		if errors.Is(execErr, dberr.ErrTooManyRows) {
-			return nil, dberr.ErrTooManyRows
+			return nil, false, dberr.ErrTooManyRows
 		}
 		slog.Error("could not execute script",
 			"location", queriesPath, "script", script, "err", logsafe.Error(execErr))
 		err = fmt.Errorf("could not execute sql, check your prest logs")
-		return nil, err
+		return nil, false, err
 	}
 
-	return sc.Bytes(), nil
+	result := sc.Bytes()
+	return result, cut.truncated(result), nil
 }
 
 // scriptError carries a message safe to return to the caller while keeping the
@@ -368,7 +387,7 @@ func extractQueryParameters(rq *http.Request, templateData map[string]interface{
 // binding helpers read. A caller-supplied value must never occupy one.
 func isReservedTemplateKey(key string) bool {
 	switch key {
-	case headerKey, rawHeaderKey, rawParamKey:
+	case headerKey, rawHeaderKey, rawParamKey, template.PageCutsKey:
 		return true
 	default:
 		return false

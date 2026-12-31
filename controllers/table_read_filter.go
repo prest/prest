@@ -18,14 +18,24 @@ var errCatalogFilter = errors.New("could not filter catalog rows")
 type rowWindow struct {
 	offset int
 	limit  int
+	capped bool
 }
 
 func requestRowWindow(r *http.Request, maxRows int) (rowWindow, error) {
-	offset, limit, err := pageWindow(r, maxRows)
+	page, err := template.ParsePage(r.URL.Query(), maxRows)
 	if err != nil {
 		return rowWindow{}, err
 	}
-	return rowWindow{offset: offset, limit: limit}, nil
+	return rowWindow{offset: page.Offset, limit: page.Limit, capped: page.Capped}, nil
+}
+
+func (w rowWindow) cuts(total int) bool {
+	return w.capped && total-w.offset > w.limit
+}
+
+func writeWindow(w http.ResponseWriter, window rowWindow, rows []map[string]any) {
+	markTruncated(w, window.cuts(len(rows)))
+	writeReadableRows(w, window.apply(rows))
 }
 
 func (w rowWindow) apply(rows []map[string]any) []map[string]any {
@@ -153,10 +163,6 @@ func readableSchemaSet(perms adapters.PermissionsChecker, rd rowDatabases, r *ht
 		schemas[schema] = true
 	}
 	return schemas
-}
-
-func pageWindow(r *http.Request, maxRows int) (offset, limit int, err error) {
-	return template.PageWindow(r.URL.Query(), maxRows)
 }
 
 func pageRows(rows []map[string]any, offset, limit int) []map[string]any {

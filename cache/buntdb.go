@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/tidwall/buntdb"
+
+	"github.com/prest/prest/v2/rowbudget"
 )
 
 const (
 	storeFilePrefix = "prestd"
 	retryInterval   = time.Minute
 	sweepInterval   = time.Second
+	truncatedMarker = "\x00truncated\x00"
 )
 
 var (
@@ -194,9 +197,17 @@ func (c Config) BuntGet(key string, w http.ResponseWriter) bool {
 		return false
 	}
 	w.Header().Set("Cache-Server", "prestd")
+	val, truncated := strings.CutPrefix(val, truncatedMarker)
+	if truncated {
+		w.Header().Set(rowbudget.TruncatedHeader, "true")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(val))
 	return true
+}
+
+func (c Config) BuntSetTruncated(key, value string) {
+	c.BuntSet(key, truncatedMarker+value)
 }
 
 func (c Config) BuntSet(key, value string) {

@@ -572,9 +572,8 @@ func TestMySQLPaginateMaxRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "LIMIT 10 OFFSET 10", page)
 
-	// Oversize, non-numeric, overflowing and repeated paging keys are refused.
+	// Non-numeric, overflowing and repeated paging keys are refused.
 	for _, raw := range []string{
-		"/t?_page_size=10001",
 		"/t?_page_size=x",
 		"/t?_page=9223372036854775807&_page_size=10",
 		"/t?_page=1&_page=2",
@@ -582,6 +581,10 @@ func TestMySQLPaginateMaxRows(t *testing.T) {
 		_, err := a.PaginateIfPossible(req(raw))
 		require.Error(t, err, raw)
 	}
+
+	page, err = a.PaginateIfPossible(req("/t?_page=2&_page_size=12000"))
+	require.NoError(t, err)
+	require.Equal(t, "LIMIT 10000 OFFSET 10000", page)
 
 	// A lower configured max narrows the default window.
 	cfg := testCfg()
